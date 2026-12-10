@@ -3,6 +3,8 @@ name = "nanoanalyzer"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.98"
+description = "Rust code intelligence for agent swarms, derived from content-addressed trees"
+license = "MIT"
 
 [dependencies]
 blake3 = "1"
