@@ -1,0 +1,645 @@
+//! Per-file outline: a pure function of a `.rs` file's bytes.
+
+use std::io;
+
+use ra_ap_syntax::{
+    AstNode, Edition, NodeOrToken, SourceFile, SyntaxKind, SyntaxNode, TextSize, WalkEvent,
+    ast::{self, HasAttrs, HasModuleItem, HasName},
+};
+
+use crate::codec::{Reader, Writer};
+
+const MAGIC: &[u8; 4] = b"NAOL";
+const FORMAT: u8 = 1;
+
+/// Every file is parsed with one fixed edition, because the edition is a crate-level fact that
+/// the bytes of a blob do not carry.
+const EDITION: Edition = Edition::Edition2024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Kind {
+    Fn,
+    Struct,
+    Enum,
+    Union,
+    Trait,
+    Impl,
+    Type,
+    Const,
+    Static,
+    Mod,
+    MacroRules,
+    Macro,
+    Use,
+}
+
+const KINDS: [Kind; 13] = [
+    Kind::Fn,
+    Kind::Struct,
+    Kind::Enum,
+    Kind::Union,
+    Kind::Trait,
+    Kind::Impl,
+    Kind::Type,
+    Kind::Const,
+    Kind::Static,
+    Kind::Mod,
+    Kind::MacroRules,
+    Kind::Macro,
+    Kind::Use,
+];
+
+impl Kind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Kind::Fn => "fn",
+            Kind::Struct => "struct",
+            Kind::Enum => "enum",
+            Kind::Union => "union",
+            Kind::Trait => "trait",
+            Kind::Impl => "impl",
+            Kind::Type => "type",
+            Kind::Const => "const",
+            Kind::Static => "static",
+            Kind::Mod => "mod",
+            Kind::MacroRules => "macro_rules",
+            Kind::Macro => "macro",
+            Kind::Use => "use",
+        }
+    }
+
+    fn from_u8(v: u8) -> io::Result<Kind> {
+        KINDS
+            .get(usize::from(v))
+            .copied()
+            .ok_or_else(|| crate::codec::invalid("unknown item kind"))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Item {
+    pub kind: Kind,
+    pub name: String,
+    /// Module-relative container path: inline modules, `Type` for an inherent impl,
+    /// `<Type as Trait>` for a trait impl, and the trait name for trait items.
+    pub container: Vec<String>,
+    /// Byte span of the whole item, including its doc comments and attributes.
+    pub start: u32,
+    pub end: u32,
+    /// 1-based line of the first token after the doc comments and attributes.
+    pub line: u32,
+    /// Item header without its body, whitespace-normalized.
+    pub signature: String,
+    /// First non-empty line of the outer doc comments.
+    pub doc: String,
+    /// Hash of the non-trivia tokens of the body: everything after the header. For `mod`,
+    /// `impl` and `trait`, the tokens of the indexed child items are left out.
+    pub body_hash: [u8; 16],
+    /// Hash of the doc comments and attributes.
+    pub attr_hash: [u8; 16],
+}
+
+impl Item {
+    /// `container::name`, with `::` between segments.
+    pub fn qualified_name(&self) -> String {
+        let mut s = self.container.join("::");
+        if !s.is_empty() {
+            s.push_str("::");
+        }
+        s.push_str(&self.name);
+        s
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModDecl {
+    pub container: Vec<String>,
+    pub name: String,
+    /// `mod foo { ... }` rather than `mod foo;`.
+    pub inline: bool,
+    pub line: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UseEdge {
+    pub container: Vec<String>,
+    /// Full path of one leaf of the use tree, such as `std::collections::BTreeMap`.
+    pub path: String,
+    pub alias: Option<String>,
+    pub glob: bool,
+    pub line: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Outline {
+    pub items: Vec<Item>,
+    pub mods: Vec<ModDecl>,
+    pub uses: Vec<UseEdge>,
+    /// Sorted, deduplicated identifiers the file mentions, raw prefixes removed.
+    pub idents: Vec<String>,
+}
+
+impl Outline {
+    pub fn mentions(&self, ident: &str) -> bool {
+        self.idents
+            .binary_search_by(|s| s.as_str().cmp(ident))
+            .is_ok()
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        let mut w = Writer::default();
+        w.fixed(MAGIC);
+        w.u8(FORMAT);
+        w.varint(self.items.len() as u64);
+        for it in &self.items {
+            w.u8(it.kind as u8);
+            w.str(&it.name);
+            w.strs(&it.container);
+            w.varint(it.start.into());
+            w.varint(it.end.into());
+            w.varint(it.line.into());
+            w.str(&it.signature);
+            w.str(&it.doc);
+            w.fixed(&it.body_hash);
+            w.fixed(&it.attr_hash);
+        }
+        w.varint(self.mods.len() as u64);
+        for m in &self.mods {
+            w.strs(&m.container);
+            w.str(&m.name);
+            w.u8(m.inline.into());
+            w.varint(m.line.into());
+        }
+        w.varint(self.uses.len() as u64);
+        for u in &self.uses {
+            w.strs(&u.container);
+            w.str(&u.path);
+            match &u.alias {
+                Some(a) => {
+                    w.u8(1);
+                    w.str(a);
+                }
+                None => w.u8(0),
+            }
+            w.u8(u.glob.into());
+            w.varint(u.line.into());
+        }
+        w.strs(&self.idents);
+        w.buf
+    }
+
+    pub fn decode(bytes: &[u8]) -> io::Result<Outline> {
+        let mut r = Reader::new(bytes);
+        r.header(MAGIC, FORMAT)?;
+        let n = r.count()?;
+        let mut items = Vec::with_capacity(n);
+        for _ in 0..n {
+            items.push(Item {
+                kind: Kind::from_u8(r.u8()?)?,
+                name: r.str()?,
+                container: r.strs()?,
+                start: r.u32()?,
+                end: r.u32()?,
+                line: r.u32()?,
+                signature: r.str()?,
+                doc: r.str()?,
+                body_hash: r.array()?,
+                attr_hash: r.array()?,
+            });
+        }
+        let n = r.count()?;
+        let mut mods = Vec::with_capacity(n);
+        for _ in 0..n {
+            mods.push(ModDecl {
+                container: r.strs()?,
+                name: r.str()?,
+                inline: r.u8()? != 0,
+                line: r.u32()?,
+            });
+        }
+        let n = r.count()?;
+        let mut uses = Vec::with_capacity(n);
+        for _ in 0..n {
+            uses.push(UseEdge {
+                container: r.strs()?,
+                path: r.str()?,
+                alias: if r.u8()? != 0 { Some(r.str()?) } else { None },
+                glob: r.u8()? != 0,
+                line: r.u32()?,
+            });
+        }
+        let idents = r.strs()?;
+        r.finish()?;
+        Ok(Outline {
+            items,
+            mods,
+            uses,
+            idents,
+        })
+    }
+}
+
+/// Parses a file and builds its outline. Invalid UTF-8 is replaced lossily, and the parser
+/// recovers from syntax errors, so this never fails.
+pub fn parse(bytes: &[u8]) -> Outline {
+    let text = String::from_utf8_lossy(bytes);
+    let file = SourceFile::parse(&text, EDITION).tree();
+    let mut b = Builder {
+        line_starts: line_starts(&text),
+        out: Outline::default(),
+    };
+    b.items(file.items(), &mut Vec::new());
+
+    let mut idents: Vec<String> = file
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(NodeOrToken::into_token)
+        .filter(|t| t.kind() == SyntaxKind::IDENT)
+        .map(|t| t.text().trim_start_matches("r#").to_string())
+        .collect();
+    idents.sort_unstable();
+    idents.dedup();
+    b.out.idents = idents;
+    b.out
+}
+
+/// 1-based line numbers of each IDENT token equal to `ident`, for reference lookups.
+pub fn ident_lines(bytes: &[u8], ident: &str) -> Vec<u32> {
+    let text = String::from_utf8_lossy(bytes);
+    let starts = line_starts(&text);
+    let lexed = ra_ap_parser::LexedStr::new(EDITION, &text);
+    let mut lines = Vec::new();
+    for i in 0..lexed.len() {
+        if lexed.kind(i) == SyntaxKind::IDENT && lexed.text(i).trim_start_matches("r#") == ident {
+            let line = line_of(&starts, lexed.text_start(i) as u32);
+            if lines.last() != Some(&line) {
+                lines.push(line);
+            }
+        }
+    }
+    lines
+}
+
+struct Builder {
+    line_starts: Vec<u32>,
+    out: Outline,
+}
+
+impl Builder {
+    fn items(&mut self, items: impl Iterator<Item = ast::Item>, container: &mut Vec<String>) {
+        for item in items {
+            match item {
+                ast::Item::Fn(it) => self.named(Kind::Fn, &it, container),
+                ast::Item::Struct(it) => self.named(Kind::Struct, &it, container),
+                ast::Item::Enum(it) => self.named(Kind::Enum, &it, container),
+                ast::Item::Union(it) => self.named(Kind::Union, &it, container),
+                ast::Item::TypeAlias(it) => self.named(Kind::Type, &it, container),
+                ast::Item::Const(it) => self.named(Kind::Const, &it, container),
+                ast::Item::Static(it) => self.named(Kind::Static, &it, container),
+                ast::Item::MacroRules(it) => self.named(Kind::MacroRules, &it, container),
+                ast::Item::MacroDef(it) => self.named(Kind::Macro, &it, container),
+                ast::Item::Module(it) => {
+                    let Some(name) = it.name().map(|n| n.text().to_string()) else {
+                        continue;
+                    };
+                    let line = self.push(Kind::Mod, name.clone(), it.syntax(), container);
+                    self.out.mods.push(ModDecl {
+                        container: container.clone(),
+                        name: name.clone(),
+                        inline: it.item_list().is_some(),
+                        line,
+                    });
+                    if let Some(list) = it.item_list() {
+                        container.push(name);
+                        self.items(list.items(), container);
+                        container.pop();
+                    }
+                }
+                ast::Item::Impl(it) => {
+                    let ty = it
+                        .self_ty()
+                        .map(|t| normalize(t.syntax()))
+                        .unwrap_or_default();
+                    let neg = if it.excl_token().is_some() { "!" } else { "" };
+                    let (name, segment) = match it.trait_() {
+                        Some(tr) => {
+                            let tr = normalize(tr.syntax());
+                            (
+                                format!("impl {neg}{tr} for {ty}"),
+                                format!("<{ty} as {neg}{tr}>"),
+                            )
+                        }
+                        None => (format!("impl {ty}"), ty),
+                    };
+                    self.push(Kind::Impl, name, it.syntax(), container);
+                    if let Some(list) = it.assoc_item_list() {
+                        container.push(segment);
+                        self.assoc_items(list.assoc_items(), container);
+                        container.pop();
+                    }
+                }
+                ast::Item::Trait(it) => {
+                    let Some(name) = it.name().map(|n| n.text().to_string()) else {
+                        continue;
+                    };
+                    self.push(Kind::Trait, name.clone(), it.syntax(), container);
+                    if let Some(list) = it.assoc_item_list() {
+                        container.push(name);
+                        self.assoc_items(list.assoc_items(), container);
+                        container.pop();
+                    }
+                }
+                ast::Item::ExternBlock(it) => {
+                    // Extern blocks are transparent: their items belong to the enclosing module.
+                    let Some(list) = it.extern_item_list() else {
+                        continue;
+                    };
+                    for ext in list.extern_items() {
+                        match ext {
+                            ast::ExternItem::Fn(it) => self.named(Kind::Fn, &it, container),
+                            ast::ExternItem::Static(it) => self.named(Kind::Static, &it, container),
+                            ast::ExternItem::TypeAlias(it) => {
+                                self.named(Kind::Type, &it, container)
+                            }
+                            ast::ExternItem::MacroCall(_) => {}
+                        }
+                    }
+                }
+                ast::Item::Use(it) => {
+                    let Some(tree) = it.use_tree() else { continue };
+                    let line =
+                        self.push(Kind::Use, normalize(tree.syntax()), it.syntax(), container);
+                    let mut leaves = Vec::new();
+                    flatten_use(&tree, "", &mut leaves);
+                    for (path, alias, glob) in leaves {
+                        self.out.uses.push(UseEdge {
+                            container: container.clone(),
+                            path,
+                            alias,
+                            glob,
+                            line,
+                        });
+                    }
+                }
+                ast::Item::MacroCall(_) | ast::Item::ExternCrate(_) | ast::Item::AsmExpr(_) => {}
+            }
+        }
+    }
+
+    fn assoc_items(&mut self, items: impl Iterator<Item = ast::AssocItem>, container: &[String]) {
+        for item in items {
+            match item {
+                ast::AssocItem::Fn(it) => self.named(Kind::Fn, &it, container),
+                ast::AssocItem::Const(it) => self.named(Kind::Const, &it, container),
+                ast::AssocItem::TypeAlias(it) => self.named(Kind::Type, &it, container),
+                ast::AssocItem::MacroCall(_) => {}
+            }
+        }
+    }
+
+    fn named(&mut self, kind: Kind, it: &impl HasName, container: &[String]) {
+        if let Some(name) = it.name() {
+            self.push(kind, name.text().to_string(), it.syntax(), container);
+        }
+    }
+
+    /// Records one item and returns its line.
+    fn push(&mut self, kind: Kind, name: String, node: &SyntaxNode, container: &[String]) -> u32 {
+        let range = node.text_range();
+        let head = node
+            .children_with_tokens()
+            .find(|el| !is_attr(el.kind()) && !el.kind().is_trivia())
+            .map_or(range.start(), |el| el.text_range().start());
+        let line = line_of(&self.line_starts, head.into());
+        let body = body_start(node, kind);
+        let (body_hash, attr_hash) = content_hashes(
+            node,
+            body,
+            matches!(kind, Kind::Mod | Kind::Impl | Kind::Trait),
+        );
+        self.out.items.push(Item {
+            kind,
+            name,
+            container: container.to_vec(),
+            start: range.start().into(),
+            end: range.end().into(),
+            line,
+            signature: signature(node, body),
+            doc: first_doc_line(node),
+            body_hash,
+            attr_hash,
+        });
+        line
+    }
+}
+
+fn is_attr(kind: SyntaxKind) -> bool {
+    matches!(kind, SyntaxKind::ATTR | SyntaxKind::DOC_COMMENT)
+}
+
+/// Node kinds that the outline lists as items. A container's body hash skips them.
+fn is_indexed(kind: SyntaxKind) -> bool {
+    use SyntaxKind::*;
+    matches!(
+        kind,
+        FN | STRUCT
+            | ENUM
+            | UNION
+            | TRAIT
+            | IMPL
+            | TYPE_ALIAS
+            | CONST
+            | STATIC
+            | MODULE
+            | MACRO_RULES
+            | MACRO_DEF
+            | USE
+    )
+}
+
+/// Offset where the item's body starts: the block, item list, field list or macro body, the
+/// `=` of a `const` or `static`, or the final `;`. Everything before it, minus attributes and
+/// doc comments, is the header.
+fn body_start(node: &SyntaxNode, kind: Kind) -> TextSize {
+    use SyntaxKind::*;
+    node.children_with_tokens()
+        .find(|el| {
+            let k = el.kind();
+            k == SEMICOLON
+                || match kind {
+                    Kind::Use | Kind::Type => false,
+                    Kind::Const | Kind::Static => k == EQ,
+                    _ => matches!(
+                        k,
+                        BLOCK_EXPR
+                            | ITEM_LIST
+                            | ASSOC_ITEM_LIST
+                            | VARIANT_LIST
+                            | RECORD_FIELD_LIST
+                            | EXTERN_ITEM_LIST
+                            | TOKEN_TREE
+                    ),
+                }
+        })
+        .map_or(node.text_range().end(), |el| el.text_range().start())
+}
+
+/// The item header, normalized by [`push_token`].
+fn signature(node: &SyntaxNode, body: TextSize) -> String {
+    let mut out = String::new();
+    let mut space = false;
+    for el in node.children_with_tokens() {
+        if el.text_range().start() >= body {
+            break;
+        }
+        if is_attr(el.kind()) {
+            continue;
+        }
+        match el {
+            NodeOrToken::Token(t) => {
+                push_token(&mut out, &mut space, t.kind().is_trivia(), t.text())
+            }
+            NodeOrToken::Node(n) => {
+                for t in n
+                    .descendants_with_tokens()
+                    .filter_map(NodeOrToken::into_token)
+                {
+                    push_token(&mut out, &mut space, t.kind().is_trivia(), t.text());
+                }
+            }
+        }
+    }
+    out.strip_suffix(',').map(str::to_string).unwrap_or(out)
+}
+
+/// The node's tokens, normalized by [`push_token`].
+fn normalize(node: &SyntaxNode) -> String {
+    let mut out = String::new();
+    let mut space = false;
+    for t in node
+        .descendants_with_tokens()
+        .filter_map(NodeOrToken::into_token)
+    {
+        push_token(&mut out, &mut space, t.kind().is_trivia(), t.text());
+    }
+    out
+}
+
+/// Appends a token so that one-line and rustfmt's multi-line layouts give the same text: a run
+/// of trivia becomes one space, except after an opening bracket and before a closing bracket
+/// or a comma, and a trailing comma before a closing bracket is dropped.
+fn push_token(out: &mut String, space: &mut bool, trivia: bool, text: &str) {
+    if trivia {
+        *space = !out.is_empty();
+        return;
+    }
+    let closing = matches!(text, ")" | "]" | "}");
+    if closing && out.ends_with(',') {
+        out.pop();
+    }
+    if *space && !closing && text != "," && !out.ends_with(['(', '[', '{']) {
+        out.push(' ');
+    }
+    *space = false;
+    out.push_str(text);
+}
+
+/// Hashes the body tokens (from `body` on) and the attribute and doc comment tokens. For a
+/// container, the indexed child items are left out of the body hash.
+fn content_hashes(node: &SyntaxNode, body: TextSize, container: bool) -> ([u8; 16], [u8; 16]) {
+    let mut body_h = blake3::Hasher::new();
+    let mut attrs = blake3::Hasher::new();
+    let mut in_attr: Option<SyntaxNode> = None;
+    let mut walk = node.preorder_with_tokens();
+    while let Some(event) = walk.next() {
+        match event {
+            WalkEvent::Enter(NodeOrToken::Node(n)) => {
+                if n.parent().as_ref() == Some(node) && is_attr(n.kind()) {
+                    in_attr = Some(n);
+                } else if container && n != *node && is_indexed(n.kind()) {
+                    walk.skip_subtree();
+                }
+            }
+            WalkEvent::Leave(NodeOrToken::Node(n)) => {
+                if in_attr.as_ref() == Some(&n) {
+                    in_attr = None;
+                }
+            }
+            WalkEvent::Enter(NodeOrToken::Token(t)) if !t.kind().is_trivia() => {
+                let h = if in_attr.is_some() {
+                    &mut attrs
+                } else if t.text_range().start() >= body {
+                    &mut body_h
+                } else {
+                    continue;
+                };
+                h.update(t.text().as_bytes());
+                h.update(&[0]);
+            }
+            WalkEvent::Enter(NodeOrToken::Token(_)) | WalkEvent::Leave(NodeOrToken::Token(_)) => {}
+        }
+    }
+    (truncate(&body_h), truncate(&attrs))
+}
+
+fn truncate(h: &blake3::Hasher) -> [u8; 16] {
+    h.finalize().as_bytes()[..16].try_into().expect("16 bytes")
+}
+
+fn first_doc_line(node: &SyntaxNode) -> String {
+    let Some(item) = ast::AnyHasAttrs::cast(node.clone()) else {
+        return String::new();
+    };
+    item.doc_comments()
+        .filter(|d| d.kind().is_outer())
+        .flat_map(|d| d.text().lines().map(str::to_string).collect::<Vec<_>>())
+        .map(|l| l.trim().trim_start_matches('*').trim().to_string())
+        .find(|l| !l.is_empty())
+        .unwrap_or_default()
+}
+
+/// Flattens a use tree into `(path, alias, glob)` leaves.
+fn flatten_use(tree: &ast::UseTree, prefix: &str, out: &mut Vec<(String, Option<String>, bool)>) {
+    let mut path = prefix.to_string();
+    if let Some(p) = tree.path() {
+        let p: String = p
+            .syntax()
+            .descendants_with_tokens()
+            .filter_map(NodeOrToken::into_token)
+            .filter(|t| !t.kind().is_trivia())
+            .map(|t| t.text().to_string())
+            .collect();
+        if !path.is_empty() {
+            path.push_str("::");
+        }
+        path.push_str(&p);
+    }
+    if let Some(list) = tree.use_tree_list() {
+        for t in list.use_trees() {
+            flatten_use(&t, &path, out);
+        }
+    } else if tree.star_token().is_some() {
+        out.push((path, None, true));
+    } else {
+        // `a::{self}` imports `a`.
+        let path = path
+            .strip_suffix("::self")
+            .map(str::to_string)
+            .unwrap_or(path);
+        let alias = tree.rename().map(|r| match r.name() {
+            Some(n) => n.text().to_string(),
+            None => "_".to_string(),
+        });
+        out.push((path, alias, false));
+    }
+}
+
+fn line_starts(text: &str) -> Vec<u32> {
+    std::iter::once(0)
+        .chain(text.match_indices('\n').map(|(i, _)| i as u32 + 1))
+        .collect()
+}
+
+fn line_of(starts: &[u32], offset: u32) -> u32 {
+    starts.partition_point(|&s| s <= offset) as u32
+}

@@ -1,0 +1,18 @@
+[package]
+name = "nanoanalyzer"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+
+[dependencies]
+blake3 = "1"
+ra_ap_parser = "=0.0.370"
+ra_ap_syntax = "=0.0.370"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
