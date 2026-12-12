@@ -8,8 +8,6 @@
 -	crates/stateless/src/error.rs	impl	impl From<alloy_rlp::Error> for WitnessDbError	-
 -	crates/stateless/src/error.rs	impl	impl core::error::Error for WitnessDbError	-
 -	crates/stateless/src/error.rs	impl	impl fmt::Display for WitnessDbError	-
--	crates/stateless/src/error.rs	impl	impl revm_database_interface::DBErrorMarker for WitnessDbError	-
--	crates/stateless/src/error.rs	enum	WitnessDbError	-
 -	crates/stateless/src/lib.rs	mod	error	-
 -	crates/stateless/src/lib.rs	mod	trie	-
 +	crates/stateless/src/validation.rs	fn	<StatelessValidationError as From<StatelessTrieError>>::from	-
@@ -18,23 +16,24 @@
 ~	crates/tries/src/default.rs	fn	<StatelessSparseTrie as StatelessTrie>::new	signature
 ~	crates/tries/src/default.rs	fn	StatelessSparseTrie::calculate_state_root	body,signature
 ~	crates/tries/src/default.rs	fn	StatelessSparseTrie::new	signature
--	crates/tries/src/default.rs	fn	StatelessTrie::account	-
--	crates/tries/src/default.rs	fn	StatelessTrie::calculate_state_root	-
--	crates/tries/src/default.rs	fn	StatelessTrie::new	-
--	crates/tries/src/default.rs	fn	StatelessTrie::storage	-
 ~	crates/tries/src/default.rs	fn	verify_execution_witness	attrs,body,signature
--	crates/tries/src/default.rs	trait	StatelessTrie	-
-+	crates/tries/src/error.rs	impl	impl revm_database_interface::DBErrorMarker for WitnessDbError	-
+# Moves (checked by hand against the diff): WitnessDbError and its DBErrorMarker impl
+# moved from crates/stateless/src/error.rs to crates/tries/src/error.rs with the same
+# variants; the docs, the derive and the #[error]/#[from] attributes changed. The trait
+# StatelessTrie moved from crates/stateless/src/trie.rs (renamed to tries/src/default.rs)
+# to crates/tries/src/lib.rs; every doc line changed, and new and calculate_state_root
+# now return StatelessTrieError. Each is one > entry under the new file, with no - entry.
+>	crates/tries/src/error.rs	impl	impl revm_database_interface::DBErrorMarker for WitnessDbError	-
 +	crates/tries/src/error.rs	enum	StatelessTrieError	-
-+	crates/tries/src/error.rs	enum	WitnessDbError	-
-+	crates/tries/src/lib.rs	fn	StatelessTrie::account	-
-+	crates/tries/src/lib.rs	fn	StatelessTrie::calculate_state_root	-
-+	crates/tries/src/lib.rs	fn	StatelessTrie::new	-
-+	crates/tries/src/lib.rs	fn	StatelessTrie::storage	-
+>	crates/tries/src/error.rs	enum	WitnessDbError	attrs
+>	crates/tries/src/lib.rs	fn	StatelessTrie::account	attrs
+>	crates/tries/src/lib.rs	fn	StatelessTrie::calculate_state_root	attrs,signature
+>	crates/tries/src/lib.rs	fn	StatelessTrie::new	attrs,signature
+>	crates/tries/src/lib.rs	fn	StatelessTrie::storage	attrs
 +	crates/tries/src/lib.rs	mod	default	-
 +	crates/tries/src/lib.rs	mod	error	-
 +	crates/tries/src/lib.rs	mod	zeth	-
-+	crates/tries/src/lib.rs	trait	StatelessTrie	-
+>	crates/tries/src/lib.rs	trait	StatelessTrie	attrs
 +	crates/tries/src/zeth.rs	fn	<SparseState as StatelessTrie>::account	-
 +	crates/tries/src/zeth.rs	fn	<SparseState as StatelessTrie>::calculate_state_root	-
 +	crates/tries/src/zeth.rs	fn	<SparseState as StatelessTrie>::new	-

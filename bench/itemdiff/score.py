@@ -50,7 +50,7 @@ def load_truth(path):
         if len(row) != 5:
             sys.exit(f"{path}: expected 5 tab-separated columns: {row}")
         op, file, kind, name, types = row
-        if op not in ("+", "-", "~", "R"):
+        if op not in ("+", "-", "~", ">", "R"):
             sys.exit(f"{path}: unknown op {op!r}")
         types = () if types == "-" else tuple(sorted(types.split(",")))
         if any(t not in CHANGE_TYPES for t in types):
@@ -95,7 +95,7 @@ def score(truth, got):
         for tv, gv in pairs:
             s["tp"] += 1
             s["op_ok"] += tv[0] == gv[0]
-            if tv[0] == "~" and gv[0] == "~":
+            if tv[0] == gv[0] and tv[0] in ("~", ">"):
                 s["changed_tp"] += 1
                 s["types_ok"] += tv[1] == gv[1]
             if tv != gv:

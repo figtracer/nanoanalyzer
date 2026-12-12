@@ -513,7 +513,7 @@
    "types_ok": 15
   },
   "stateless-ed189a5193": {
-   "changed_tp": 7,
+   "changed_tp": 14,
    "counters": {
     "blobs_parsed": 18,
     "blobs_reused": 8,
@@ -522,11 +522,11 @@
     "nodes_reused": 2,
     "outlines_read": 24
    },
-   "op_ok": 305,
-   "reported": 305,
-   "tp": 305,
-   "truth": 305,
-   "types_ok": 7
+   "op_ok": 298,
+   "reported": 298,
+   "tp": 298,
+   "truth": 298,
+   "types_ok": 14
   },
   "stateless-edc6685645": {
    "changed_tp": 0,
@@ -567,7 +567,7 @@
   "op_accuracy": 1.0,
   "precision": 1.0,
   "recall": 1.0,
-  "reported": 3524,
-  "truth": 3524
+  "reported": 3517,
+  "truth": 3517
  }
 }
