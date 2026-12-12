@@ -1,0 +1,55 @@
+name: proof
+on:
+  push:
+    branches: ['proof/**']
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [stateless, reth, deep, deepp]
+        bin: [fix]
+        include:
+          - part: deepp
+            bin: pre
+          - part: deepp
+            bin: tip
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - run: rustup toolchain install stable --profile minimal && rustc -vV && git --version && uname -a && nproc && free -m && cat /proc/sys/vm/max_map_count && ldd --version | head -1
+      - run: (sudo apt-get update -q >/dev/null && sudo apt-get install -y -q gdb >/dev/null || echo no gdb) && sudo mkdir -p /tmp/cores && sudo chmod 1777 /tmp/cores && sudo sysctl -w kernel.core_pattern=/tmp/cores/core.%p
+      - name: build
+        run: |
+          set -e
+          cp -r .github/r5 /tmp/r5
+          mkdir -p /tmp/bin
+          case ${{ matrix.bin }} in pre) rev=f11addb ;; tip) rev=9f93909 ;; *) rev=HEAD ;; esac
+          git worktree add --detach /tmp/src $rev
+          git -C /tmp/src log --oneline -1
+          (cd /tmp/src && CARGO_TARGET_DIR=/tmp/target cargo build --release --locked)
+          cp /tmp/target/release/nanoanalyzer /tmp/bin/na-${{ matrix.bin }}
+      - name: diag
+        run: |
+          set -e
+          case ${{ matrix.part }} in
+            stateless)
+              git clone -q --depth 30 --single-branch https://github.com/paradigmxyz/stateless /tmp/repo
+              DEFS=StatelessTrie REFS=WitnessDatabase /tmp/r5/r5diag.sh stateless /tmp/repo /tmp/r5/limits-fine.txt all /tmp/bin/na-${{ matrix.bin }} > /tmp/out.txt ;;
+            reth)
+              git clone -q --depth 30 --single-branch https://github.com/paradigmxyz/reth /tmp/repo
+              DEFS=BlockchainProvider REFS=SealedBlock /tmp/r5/r5diag.sh reth /tmp/repo /tmp/r5/limits-reth.txt all /tmp/bin/na-${{ matrix.bin }} > /tmp/out.txt ;;
+            deep)
+              /tmp/r5/mkdeep.sh /tmp/repo
+              /tmp/r5/r5diag.sh deep /tmp/repo /tmp/r5/limits-fine.txt index /tmp/bin/na-${{ matrix.bin }} > /tmp/out.txt ;;
+            deepp)
+              /tmp/r5/mkdeepp.sh /tmp/repo
+              /tmp/r5/r5diag.sh deepp /tmp/repo /tmp/r5/limits-fine.txt index /tmp/bin/na-${{ matrix.bin }} > /tmp/out.txt ;;
+          esac
+          git -C /tmp/repo log --oneline -1
+          echo "== all lines"; cat /tmp/out.txt
