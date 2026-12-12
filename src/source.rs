@@ -287,9 +287,16 @@ impl ObjectSource for GitSource {
 
 /// Fetches objects by id from `remote` the way git's on-demand fetch does, but without
 /// starting automatic maintenance. Returns git's error output if the fetch fails.
+///
+/// The fetch does not read the commit-graph. A `git gc` started by another process can write a
+/// new commit-graph and repack while the fetch runs; a fetch that reads that graph with its old
+/// pack list dies with "in the commit graph file but not in the object database". Without the
+/// graph, a lookup that misses rescans the packs.
 fn fetch(repo: &Path, remote: &str, ids: &[&str]) -> io::Result<Option<String>> {
     let mut child = git(repo)
         .args([
+            "-c",
+            "core.commitGraph=false",
             "-c",
             "fetch.negotiationAlgorithm=noop",
             "fetch",
