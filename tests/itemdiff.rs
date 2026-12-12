@@ -397,3 +397,14 @@ fn semicolon_after_a_final_return_is_not_a_change() {
         );
     }
 }
+
+#[test]
+fn unnamed_consts_are_compared() {
+    // Reported by na-queries: `const _` has no name node, so it was not listed and every edit
+    // to it, such as a static assertion, was lost.
+    let before = "const _: () = { assert!(1 == 1); };\nconst _: () = assert!(N > 0);\n";
+    let after = "const _: () = { assert!(2 == 3); };\nconst _: () = assert!(N > 0);\n";
+    assert_eq!(changes(before, after), ["~_ s=false b=true a=false"]);
+    assert_eq!(changes("", "const _: u8 = 0;\n"), ["+_"]);
+    assert_eq!(changes("const _: u8 = 0;\n", ""), ["-_"]);
+}
