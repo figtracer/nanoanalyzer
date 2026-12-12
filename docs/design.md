@@ -70,19 +70,27 @@ the blob bytes only.
 
 An outline holds, for each item (`fn`, `struct`, `enum`, `union`, `trait`, `impl`, `type`,
 `const`, `static`, `mod`, `macro_rules`, `macro`, `use`): kind, name, container path, byte span,
-line, signature and first doc line. It also holds a hash of the body tokens and a hash of the
+line, signature and first doc line. An unnamed `const _` is listed under the name `_`. It also holds a hash of the body tokens and a hash of the
 attribute and doc comment tokens. The container path has inline modules, `Type` for an inherent
 impl, `<Type as Trait>` for a trait impl, and the trait for trait items. The signature is the
 header without its body, normalized so that one-line and multi-line layouts give the same text.
 The attribute hash also covers the attributes and doc comments of fields and variants, and the
 inner attributes of an item list, so a doc edit on a field is not a body change. A trailing
-comma before a closing bracket is not hashed, so rustfmt's reflows are not changes. The outline
+comma before a closing bracket or the `>` of a generic list is not hashed, so rustfmt's
+reflows are not changes. The comma of a one-element tuple, `(x,)`, is hashed, because it
+changes the meaning. rustfmt also wraps a match arm or closure body in braces when it no longer
+fits, and adds or removes the `;` after a `return`, `break` or `continue` that ends a block
+(`trailing_semicolon`) and the comma after a match arm whose body ends in a block
+(`match_block_trailing_comma`), so a match arm `=> { x }` hashes like `=> x,`, a closure
+`|v| { x }` like `|v| x`, and that `;` and the commas that end match arms are not hashed. A block with a statement, an attribute, a label or a
+modifier such as `unsafe` or `async` keeps its braces. The outline
 also lists the `mod` declarations, the `use` edges (one per leaf of a use tree), the file-level
 code outside every item (each inner attribute, `extern crate`, macro call and extern block, with
-a label and a token hash), and the sorted set of identifiers in the file. For `defs`, it also
-lists the named fields, the enum variants and the items inside function bodies and other
-expressions, each with kind, name, container, line and signature. Their container is the struct,
-enum or variant, or the enclosing function. The encoding is a versioned binary format.
+a label and a token hash), the items that calls of the file's own `macro_rules!` generate, and
+the sorted set of identifiers in the file. For `defs`, it also lists the named fields, the enum
+variants and the items inside function bodies and other expressions, each with kind, name,
+container, line and signature. Their container is the struct, enum or variant, or the enclosing
+function. The encoding is a versioned binary format.
 
 A symbol tree node lists the `.rs` files and the subdirectories that contain `.rs` files, each
 with its object id and digest. A file's digest is the BLAKE3 hash of its encoded outline. A
@@ -120,13 +128,36 @@ the exact name sets of its subdirectories, so each node has a name record beside
   left over then match with generic arguments removed from the key, so `impl Foo` and
   `impl<T> Foo<T>` are one impl. This can also pair `impl Foo<A>` with `impl Foo<B>` when one
   replaces the other.
-- A renamed item, or an item moved to another file, is a removal and an addition. In a split,
-  only the new file with the largest share of the old file's item names is paired with it. A
-  file is paired only with an added file, so code moved into a file that already existed shows
-  as removed and added.
-- A trailing comma is not hashed, so `(x)` and `(x,)` give the same hash.
-- Items made by macros are not listed. Items inside function bodies and other expressions, named
-  fields and enum variants are recorded for `defs` only: `outline` and `item-diff` do not list
+- A renamed item is a removal and an addition. In a split, only the new file with the largest
+  share of the old file's item names is paired with it, and a file is paired only with an
+  added file.
+- An item removed from one file and added to another, with the same kind, container (generic
+  arguments aside), name and body hash, is a move, whatever the files' status. The pair must be
+  the only removed and the only added item with that key, so moves of several items that look
+  the same, such as two empty `fn new() {}` of the same container, stay removals and additions.
+  A move with a new body is a removal and an addition. A `mod` is never a move.
+- Inside a macro's token tree the syntax is unknown, so a one-element tuple is recognized by
+  shape: a parenthesized group with one comma at its end and no name, `>`, `)`, `]` or `!`
+  right before it. The `>` of `->` or `=>` does not count. A `>` there is a plain token, so a
+  comma before it is hashed. Other trailing commas in macro arguments are not hashed, because
+  rustfmt adds them to a vertical layout, so a macro whose rules tell `m!(x)` from `m!(x,)`
+  hides that edit (test `trailing_comma_in_macro_arguments_that_the_macro_distinguishes_is_a_change`,
+  ignored).
+  The braces of a match arm or closure and the `;` after a final `return` are kept there, so
+  rustfmt's layout changes inside macro arguments, such as a closure in `assert!(..)`, and
+  inside `macro_rules!` bodies count as body changes.
+- A call of a `macro_rules!` defined earlier in the same file, in the same module or an
+  enclosing one, is expanded to list the items it generates, and `item-diff` compares them like
+  written items. The expander handles literal tokens, groups, repetitions, and the fragments
+  `ident`, `lifetime`, `literal`, `tt`, `block`, `vis`, `ty`, `path`, `expr`, `stmt`, `pat` and
+  `pat_param`. A fragment that spans several tokens ends at the first token that may follow it
+  by the `macro_rules!` follow-set rules, outside groups, generic lists (in an `expr` or a
+  `pat`, those of a turbofish or a leading qualified path) and the parameters of a closure
+  that starts an `expr`. A call does not expand if a rule uses another fragment (such as
+  `item` or `meta`), if no rule matches, if an `expr` holds a `|` that may start a closure
+  elsewhere, or if the expansion does not parse. Calls inside an expansion are not expanded.
+- Other items made by macros are not listed. Items inside function bodies and other
+  expressions, named fields and enum variants are recorded for `defs` only: `outline` and `item-diff` do not list
   them, because the enclosing item's hashes cover them. A macro call inside a
   `mod`, `impl` or `trait` is part of that item's body. "May now be macro-generated" is a hint
   from the same file only: a macro defined or called in another file does not set it.

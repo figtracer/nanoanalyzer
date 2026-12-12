@@ -3,15 +3,18 @@
 use std::io;
 
 use ra_ap_syntax::{
-    AstNode, Edition, NodeOrToken, SourceFile, SyntaxElement, SyntaxKind, SyntaxNode, TextSize,
-    WalkEvent,
+    AstNode, Edition, NodeOrToken, SourceFile, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken,
+    TextSize, WalkEvent,
     ast::{self, HasAttrs, HasModuleItem, HasName},
 };
 
-use crate::codec::{Reader, Writer};
+use crate::{
+    codec::{Reader, Writer},
+    expand::MacroRules,
+};
 
 const MAGIC: &[u8; 4] = b"NAOL";
-const FORMAT: u8 = 3;
+const FORMAT: u8 = 4;
 
 /// Every file is parsed with one fixed edition, because the edition is a crate-level fact that
 /// the bytes of a blob do not carry.
@@ -106,6 +109,9 @@ pub struct Item {
     pub body_hash: [u8; 16],
     /// Hash of the doc comments and attributes.
     pub attr_hash: [u8; 16],
+    /// Defined by a call of a `macro_rules!` of the same file. The span and line are the
+    /// call's. Not encoded: [`Outline::generated`] holds these items.
+    pub generated: bool,
 }
 
 impl Item {
@@ -150,6 +156,7 @@ impl Def {
             doc: String::new(),
             body_hash: [0; 16],
             attr_hash: [0; 16],
+            generated: false,
         }
     }
 }
@@ -198,6 +205,9 @@ pub struct Outline {
     pub uses: Vec<UseEdge>,
     /// File-level code that no item covers, in file order.
     pub toplevel: Vec<TopLevel>,
+    /// Items that calls of the file's own `macro_rules!` define, in call order. See
+    /// [`crate::expand`] for the macros it can expand.
+    pub generated: Vec<Item>,
     /// Fields, variants and items inside bodies, in file order.
     pub defs: Vec<Def>,
     /// Sorted, deduplicated identifiers the file mentions, raw prefixes removed.
@@ -215,19 +225,7 @@ impl Outline {
         let mut w = Writer::default();
         w.fixed(MAGIC);
         w.u8(FORMAT);
-        w.varint(self.items.len() as u64);
-        for it in &self.items {
-            w.u8(it.kind as u8);
-            w.str(&it.name);
-            w.strs(&it.container);
-            w.varint(it.start.into());
-            w.varint(it.end.into());
-            w.varint(it.line.into());
-            w.str(&it.signature);
-            w.str(&it.doc);
-            w.fixed(&it.body_hash);
-            w.fixed(&it.attr_hash);
-        }
+        encode_items(&mut w, &self.items);
         w.varint(self.mods.len() as u64);
         for m in &self.mods {
             w.strs(&m.container);
@@ -255,6 +253,7 @@ impl Outline {
             w.varint(t.line.into());
             w.fixed(&t.hash);
         }
+        encode_items(&mut w, &self.generated);
         w.varint(self.defs.len() as u64);
         for d in &self.defs {
             w.u8(d.kind as u8);
@@ -270,22 +269,7 @@ impl Outline {
     pub fn decode(bytes: &[u8]) -> io::Result<Outline> {
         let mut r = Reader::new(bytes);
         r.header(MAGIC, FORMAT)?;
-        let n = r.count()?;
-        let mut items = Vec::with_capacity(n);
-        for _ in 0..n {
-            items.push(Item {
-                kind: Kind::from_u8(r.u8()?)?,
-                name: r.str()?,
-                container: r.strs()?,
-                start: r.u32()?,
-                end: r.u32()?,
-                line: r.u32()?,
-                signature: r.str()?,
-                doc: r.str()?,
-                body_hash: r.array()?,
-                attr_hash: r.array()?,
-            });
-        }
+        let items = decode_items(&mut r, false)?;
         let n = r.count()?;
         let mut mods = Vec::with_capacity(n);
         for _ in 0..n {
@@ -316,6 +300,7 @@ impl Outline {
                 hash: r.array()?,
             });
         }
+        let generated = decode_items(&mut r, true)?;
         let n = r.count()?;
         let mut defs = Vec::with_capacity(n);
         for _ in 0..n {
@@ -334,10 +319,48 @@ impl Outline {
             mods,
             uses,
             toplevel,
+            generated,
             defs,
             idents,
         })
     }
+}
+
+fn encode_items(w: &mut Writer, items: &[Item]) {
+    w.varint(items.len() as u64);
+    for it in items {
+        w.u8(it.kind as u8);
+        w.str(&it.name);
+        w.strs(&it.container);
+        w.varint(it.start.into());
+        w.varint(it.end.into());
+        w.varint(it.line.into());
+        w.str(&it.signature);
+        w.str(&it.doc);
+        w.fixed(&it.body_hash);
+        w.fixed(&it.attr_hash);
+    }
+}
+
+fn decode_items(r: &mut Reader, generated: bool) -> io::Result<Vec<Item>> {
+    let n = r.count()?;
+    let mut items = Vec::with_capacity(n);
+    for _ in 0..n {
+        items.push(Item {
+            kind: Kind::from_u8(r.u8()?)?,
+            name: r.str()?,
+            container: r.strs()?,
+            start: r.u32()?,
+            end: r.u32()?,
+            line: r.u32()?,
+            signature: r.str()?,
+            doc: r.str()?,
+            body_hash: r.array()?,
+            attr_hash: r.array()?,
+            generated,
+        });
+    }
+    Ok(items)
 }
 
 /// Parses a file and builds its outline. Invalid UTF-8 is replaced lossily, and the parser
@@ -349,6 +372,9 @@ pub fn parse(bytes: &[u8]) -> Outline {
         line_starts: line_starts(&text),
         out: Outline::default(),
         local: false,
+        macros: Vec::new(),
+        scopes: Vec::new(),
+        next_scope: 0,
     };
     b.items(file.items(), &mut Vec::new());
     b.toplevel(file.syntax());
@@ -472,6 +498,13 @@ struct Builder {
     out: Outline,
     /// Inside a body: items go to [`Outline::defs`], and `mod` and `use` are not recorded.
     local: bool,
+    /// The `macro_rules!` seen so far: name, the module scopes it was defined in, and rules if
+    /// they parse.
+    macros: Vec<(String, Vec<u32>, Option<MacroRules>)>,
+    /// The inline modules being walked, each with an id of its own. A container path does not
+    /// tell a module from an impl or a trait of the same name, or two `#[cfg]` modules apart.
+    scopes: Vec<u32>,
+    next_scope: u32,
 }
 
 impl Builder {
@@ -483,9 +516,16 @@ impl Builder {
                 ast::Item::Enum(it) => self.with_fields(Kind::Enum, &it, container),
                 ast::Item::Union(it) => self.with_fields(Kind::Union, &it, container),
                 ast::Item::TypeAlias(it) => self.named(Kind::Type, &it, container),
-                ast::Item::Const(it) => self.with_body(Kind::Const, &it, container),
+                ast::Item::Const(it) => self.constant(&it, container),
                 ast::Item::Static(it) => self.with_body(Kind::Static, &it, container),
-                ast::Item::MacroRules(it) => self.named(Kind::MacroRules, &it, container),
+                ast::Item::MacroRules(it) => {
+                    self.named(Kind::MacroRules, &it, container);
+                    if let Some(name) = it.name() {
+                        let rules = it.token_tree().and_then(|t| MacroRules::parse(t.syntax()));
+                        self.macros
+                            .push((name.text().to_string(), self.scopes.clone(), rules));
+                    }
+                }
                 ast::Item::MacroDef(it) => self.named(Kind::Macro, &it, container),
                 ast::Item::Module(it) => {
                     let Some(name) = it.name().map(|n| n.text().to_string()) else {
@@ -502,7 +542,10 @@ impl Builder {
                     }
                     if let Some(list) = it.item_list() {
                         container.push(name);
+                        self.scopes.push(self.next_scope);
+                        self.next_scope += 1;
                         self.items(list.items(), container);
+                        self.scopes.pop();
                         container.pop();
                     }
                 }
@@ -573,7 +616,8 @@ impl Builder {
                         });
                     }
                 }
-                ast::Item::MacroCall(_) | ast::Item::ExternCrate(_) | ast::Item::AsmExpr(_) => {}
+                ast::Item::MacroCall(it) => self.expand_call(&it, container),
+                ast::Item::ExternCrate(_) | ast::Item::AsmExpr(_) => {}
             }
         }
     }
@@ -582,10 +626,56 @@ impl Builder {
         for item in items {
             match item {
                 ast::AssocItem::Fn(it) => self.with_body(Kind::Fn, &it, container),
-                ast::AssocItem::Const(it) => self.with_body(Kind::Const, &it, container),
+                ast::AssocItem::Const(it) => self.constant(&it, container),
                 ast::AssocItem::TypeAlias(it) => self.named(Kind::Type, &it, container),
-                ast::AssocItem::MacroCall(_) => {}
+                ast::AssocItem::MacroCall(it) => self.expand_call(&it, container),
             }
+        }
+    }
+
+    /// Lists the items that a call of a `macro_rules!` defined earlier in the file, in the
+    /// same inline module or an enclosing one (its textual scope), defines. A call that does not expand defines none.
+    fn expand_call(&mut self, call: &ast::MacroCall, container: &[String]) {
+        let Some(path) = call.path() else { return };
+        if path.qualifier().is_some() {
+            return;
+        }
+        let Some(name) = path.segment().and_then(|s| s.name_ref()) else {
+            return;
+        };
+        let name = name.text().to_string();
+        let Some(text) = self
+            .macros
+            .iter()
+            .rev()
+            .find(|(n, scopes, _)| *n == name && self.scopes.starts_with(scopes))
+            .and_then(|(_, _, rules)| rules.as_ref())
+            .zip(call.token_tree())
+            .and_then(|(rules, args)| rules.expand(args.syntax()))
+        else {
+            return;
+        };
+        let parse = SourceFile::parse(&text, EDITION);
+        if !parse.errors().is_empty() {
+            return;
+        }
+        let mut sub = Builder {
+            line_starts: line_starts(&text),
+            out: Outline::default(),
+            local: false,
+            macros: Vec::new(),
+            scopes: Vec::new(),
+            next_scope: 0,
+        };
+        sub.items(parse.tree().items(), &mut container.to_vec());
+        let range = call.syntax().text_range();
+        let line = line_of(&self.line_starts, head_start(call.syntax()).into());
+        for mut it in sub.out.items.into_iter().filter(|it| it.kind != Kind::Use) {
+            it.start = range.start().into();
+            it.end = range.end().into();
+            it.line = line;
+            it.generated = true;
+            self.out.generated.push(it);
         }
     }
 
@@ -728,11 +818,17 @@ impl Builder {
 
     /// Line of the first token after the doc comments and attributes.
     fn head_line(&self, node: &SyntaxNode) -> u32 {
-        let head = node
-            .children_with_tokens()
-            .find(|el| !is_attr(el.kind()) && !el.kind().is_trivia())
-            .map_or(node.text_range().start(), |el| el.text_range().start());
-        line_of(&self.line_starts, head.into())
+        line_of(&self.line_starts, head_start(node).into())
+    }
+
+    /// Records a `const` and the items inside its body. An unnamed one, `const _`, is listed
+    /// under the name `_`, so edits to it, such as a static assertion, are compared like other
+    /// items, and the items in its body are recorded under `_`.
+    fn constant(&mut self, it: &ast::Const, container: &[String]) {
+        if it.name().is_none() && it.underscore_token().is_some() {
+            self.push(Kind::Const, "_".to_string(), it.syntax(), container);
+        }
+        self.with_body(Kind::Const, it, container);
     }
 
     /// Records one item and returns its line. Inside a body, the item goes to
@@ -760,13 +856,26 @@ impl Builder {
             doc: first_doc_line(node),
             body_hash,
             attr_hash,
+            generated: false,
         });
         line
     }
 }
 
-/// Hashes a token sequence. A comma before a closing bracket is left out, as in
-/// [`push_token`], so rustfmt's trailing commas do not change the hash.
+/// Offset of the first token after the doc comments and attributes.
+fn head_start(node: &SyntaxNode) -> TextSize {
+    node.children_with_tokens()
+        .find(|el| !is_attr(el.kind()) && !el.kind().is_trivia())
+        .map_or(node.text_range().start(), |el| el.text_range().start())
+}
+
+/// Hashes a token sequence. A comma before a closing bracket or the `>` that closes a
+/// generic list is left out, as in
+/// [`Norm`], so rustfmt's trailing commas do not change the hash. The comma of a
+/// one-element tuple is kept: see [`comma_is_semantic`]. rustfmt also adds and removes the
+/// braces of a match arm or closure body that holds only a tail expression ([`bare_brace`]),
+/// the comma after a match arm ([`arm_comma`]), and the `;` after a `return`, `break` or
+/// `continue` that ends a block ([`final_jump_semicolon`]), so those are left out too.
 #[derive(Default)]
 struct TokenHasher {
     h: blake3::Hasher,
@@ -774,11 +883,17 @@ struct TokenHasher {
 }
 
 impl TokenHasher {
-    fn push(&mut self, text: &str) {
-        if self.comma && !matches!(text, ")" | "]" | "}") {
+    /// Hashes one token. A comma is held back until the next token shows whether it is a
+    /// trailing comma, unless it is semantic.
+    fn token(&mut self, t: &SyntaxToken) {
+        let text = t.text();
+        if bare_brace(t) || arm_comma(t) || final_jump_semicolon(t) {
+            return;
+        }
+        if self.comma && !matches!(text, ")" | "]" | "}") && !closes_generics(t) {
             self.h.update(b",\0");
         }
-        self.comma = text == ",";
+        self.comma = text == "," && !comma_is_semantic(t);
         if !self.comma {
             self.h.update(text.as_bytes());
             self.h.update(&[0]);
@@ -846,10 +961,9 @@ fn body_start(node: &SyntaxNode, kind: Kind) -> TextSize {
         .map_or(node.text_range().end(), |el| el.text_range().start())
 }
 
-/// The item header, normalized by [`push_token`].
+/// The item header, normalized by [`Norm`].
 fn signature(node: &SyntaxNode, body: TextSize) -> String {
-    let mut out = String::new();
-    let mut space = false;
+    let mut n = Norm::default();
     for el in node.children_with_tokens() {
         if el.text_range().start() >= body {
             break;
@@ -858,52 +972,217 @@ fn signature(node: &SyntaxNode, body: TextSize) -> String {
             continue;
         }
         match el {
-            NodeOrToken::Token(t) => {
-                push_token(&mut out, &mut space, t.kind().is_trivia(), t.text())
-            }
-            NodeOrToken::Node(n) => {
-                for t in n
+            NodeOrToken::Token(t) => n.push(&t),
+            NodeOrToken::Node(node) => {
+                for t in node
                     .descendants_with_tokens()
                     .filter_map(NodeOrToken::into_token)
                 {
-                    push_token(&mut out, &mut space, t.kind().is_trivia(), t.text());
+                    n.push(&t);
                 }
             }
         }
     }
-    out.strip_suffix(',').map(str::to_string).unwrap_or(out)
+    let out = n.out;
+    match out.strip_suffix(',') {
+        Some(s) if !n.kept => s.to_string(),
+        _ => out,
+    }
 }
 
-/// The node's tokens, normalized by [`push_token`].
+/// The node's tokens, normalized by [`Norm`].
 fn normalize(node: &SyntaxNode) -> String {
-    let mut out = String::new();
-    let mut space = false;
+    let mut n = Norm::default();
     for t in node
         .descendants_with_tokens()
         .filter_map(NodeOrToken::into_token)
     {
-        push_token(&mut out, &mut space, t.kind().is_trivia(), t.text());
+        n.push(&t);
     }
-    out
+    n.out
 }
 
-/// Appends a token so that one-line and rustfmt's multi-line layouts give the same text: a run
-/// of trivia becomes one space, except after an opening bracket and before a closing bracket
-/// or a comma, and a trailing comma before a closing bracket is dropped.
-fn push_token(out: &mut String, space: &mut bool, trivia: bool, text: &str) {
-    if trivia {
-        *space = !out.is_empty();
-        return;
+/// Joins tokens so that one-line and rustfmt's multi-line layouts give the same text: a run of
+/// trivia becomes one space, except after an opening bracket or the `<` of a generic list and
+/// before a closing bracket or a comma, and a trailing comma before a closing bracket or the `>` of a generic list is
+/// dropped. The comma of a
+/// one-element tuple is kept: see [`comma_is_semantic`].
+#[derive(Default)]
+struct Norm {
+    out: String,
+    /// Trivia came after the last token.
+    space: bool,
+    /// The last token is a semantic comma.
+    kept: bool,
+    /// The last token opens a generic list.
+    angle: bool,
+}
+
+impl Norm {
+    fn push(&mut self, t: &SyntaxToken) {
+        let text = t.text();
+        if t.kind().is_trivia() {
+            self.space = !self.out.is_empty();
+            return;
+        }
+        let closing = matches!(text, ")" | "]" | "}");
+        let trailing = !self.kept && self.out.ends_with(',') && (closing || closes_generics(t));
+        if trailing {
+            self.out.pop();
+        }
+        if self.space
+            && !closing
+            && !trailing
+            && !self.angle
+            && text != ","
+            && !self.out.ends_with(['(', '[', '{'])
+        {
+            self.out.push(' ');
+        }
+        self.space = false;
+        self.kept = comma_is_semantic(t);
+        self.angle = text == "<" && in_generic_list(t);
+        self.out.push_str(text);
     }
-    let closing = matches!(text, ")" | "]" | "}");
-    if closing && out.ends_with(',') {
-        out.pop();
+}
+
+/// Whether `t` is the `<` or `>` of a generic parameter or argument list. A `<` or `>` in a
+/// macro's token tree is a plain token, as in a comparison.
+fn in_generic_list(t: &SyntaxToken) -> bool {
+    t.parent().is_some_and(|p| {
+        matches!(
+            p.kind(),
+            SyntaxKind::GENERIC_PARAM_LIST | SyntaxKind::GENERIC_ARG_LIST
+        )
+    })
+}
+
+/// Whether `t` is the `>` that closes a generic list, so that a comma before it is rustfmt's
+/// trailing comma.
+fn closes_generics(t: &SyntaxToken) -> bool {
+    t.kind() == SyntaxKind::R_ANGLE && in_generic_list(t)
+}
+
+/// Whether `t` is a brace of a block that holds only a tail expression and is a match arm's
+/// expression, as in `_ => { x }`, or a closure's body without a return type, as in
+/// `|v| { x }`. rustfmt adds and removes these braces with the line width. Blocks with a
+/// statement, an inner attribute, an attribute, a label or a modifier (`unsafe`, `async`,
+/// `const`, `try`) are not the same as their tail and keep their braces.
+fn bare_brace(t: &SyntaxToken) -> bool {
+    use SyntaxKind::*;
+    if !matches!(t.kind(), L_CURLY | R_CURLY) {
+        return false;
     }
-    if *space && !closing && text != "," && !out.ends_with(['(', '[', '{']) {
-        out.push(' ');
+    let Some(list) = t.parent().filter(|p| p.kind() == STMT_LIST) else {
+        return false;
+    };
+    let Some(block) = list.parent().filter(|b| b.kind() == BLOCK_EXPR) else {
+        return false;
+    };
+    let Some(owner) = block.parent() else {
+        return false;
+    };
+    match owner.kind() {
+        MATCH_ARM => {}
+        CLOSURE_EXPR if !owner.children().any(|c| c.kind() == RET_TYPE) => {}
+        _ => return false,
     }
-    *space = false;
-    out.push_str(text);
+    let bare = block
+        .children_with_tokens()
+        .all(|el| el.kind() == STMT_LIST || el.kind().is_trivia());
+    let tail_only = list
+        .children_with_tokens()
+        .filter(|el| !el.kind().is_trivia() && !matches!(el.kind(), L_CURLY | R_CURLY))
+        .map(|el| {
+            el.into_node().filter(|n| {
+                ast::Expr::can_cast(n.kind())
+                    || n.last_token().is_some_and(|t| final_jump_semicolon(&t))
+            })
+        })
+        .collect::<Option<Vec<_>>>()
+        .is_some_and(|v| v.len() == 1);
+    bare && tail_only
+}
+
+/// Whether `t` is the comma that ends a match arm. Only an arm whose body does not end in a
+/// block needs it, and rustfmt adds or removes the others (`match_block_trailing_comma`), so
+/// the body hash leaves every arm comma out. Valid code reads the same without them.
+fn arm_comma(t: &SyntaxToken) -> bool {
+    t.kind() == SyntaxKind::COMMA
+        && t.parent()
+            .is_some_and(|p| p.kind() == SyntaxKind::MATCH_ARM)
+}
+
+/// Whether `t` is the `;` after a `return`, `break` or `continue` that ends a block, as in
+/// `{ g(); return x; }`. The block's value is the same without it, and rustfmt's
+/// `trailing_semicolon` option adds or removes it.
+fn final_jump_semicolon(t: &SyntaxToken) -> bool {
+    use SyntaxKind::*;
+    if t.kind() != SEMICOLON {
+        return false;
+    }
+    let Some(stmt) = t.parent().filter(|p| p.kind() == EXPR_STMT) else {
+        return false;
+    };
+    let jump = stmt
+        .children()
+        .next()
+        .is_some_and(|e| matches!(e.kind(), RETURN_EXPR | BREAK_EXPR | CONTINUE_EXPR));
+    let last = stmt.parent().is_some_and(|p| p.kind() == STMT_LIST)
+        && std::iter::successors(stmt.next_sibling_or_token(), |el| {
+            el.next_sibling_or_token()
+        })
+        .find(|el| !el.kind().is_trivia())
+        .is_some_and(|el| el.kind() == R_CURLY);
+    jump && last
+}
+
+/// Whether a comma changes the meaning: the comma of a one-element tuple, `(x,)`, in an
+/// expression, a type or a pattern. In a macro's token tree, where the syntax is unknown, a
+/// parenthesized group with one comma at its end is taken as a tuple unless a name, `>`, `)`,
+/// `]` or `!` comes right before it, as in a call `f(x,)`. The `>` of `->` and `=>` does not
+/// count, so `-> (u8,)` keeps its comma. Other trailing commas, as in
+/// `f(x,)`, `[x,]`, `S { x, }` and `(x, y,)`, do not change the meaning.
+fn comma_is_semantic(t: &SyntaxToken) -> bool {
+    use SyntaxKind::*;
+    if t.kind() != COMMA {
+        return false;
+    }
+    let Some(parent) = t.parent() else {
+        return false;
+    };
+    let commas = || {
+        parent
+            .children_with_tokens()
+            .filter(|el| el.kind() == COMMA)
+            .count()
+    };
+    let next_is_close = || {
+        std::iter::successors(t.next_sibling_or_token(), |el| el.next_sibling_or_token())
+            .find(|el| !el.kind().is_trivia())
+            .is_some_and(|el| el.kind() == R_PAREN)
+    };
+    match parent.kind() {
+        TUPLE_EXPR | TUPLE_TYPE | TUPLE_PAT => commas() == 1 && next_is_close(),
+        TOKEN_TREE => {
+            let opens_paren = parent.first_token().is_some_and(|f| f.kind() == L_PAREN);
+            let nested = parent.parent().is_some_and(|p| p.kind() == TOKEN_TREE);
+            let call = std::iter::successors(parent.prev_sibling_or_token(), |el| {
+                el.prev_sibling_or_token()
+            })
+            .find(|el| !el.kind().is_trivia())
+            .is_some_and(|el| match el.kind() {
+                // In a token tree `->` and `=>` are `-` or `=` and `>`: not a turbofish.
+                R_ANGLE => !el
+                    .prev_sibling_or_token()
+                    .is_some_and(|p| matches!(p.kind(), MINUS | EQ)),
+                IDENT | SELF_TYPE_KW | R_PAREN | R_BRACK | BANG => true,
+                _ => false,
+            });
+            opens_paren && nested && !call && commas() == 1 && next_is_close()
+        }
+        _ => false,
+    }
 }
 
 /// Hashes the body tokens (from `body` on) and the attribute and doc comment tokens. The
@@ -937,7 +1216,7 @@ fn content_hashes(node: &SyntaxNode, body: TextSize, container: bool) -> ([u8; 1
                 } else {
                     continue;
                 };
-                h.push(t.text());
+                h.token(&t);
             }
             WalkEvent::Enter(NodeOrToken::Token(_)) | WalkEvent::Leave(NodeOrToken::Token(_)) => {}
         }
@@ -977,12 +1256,12 @@ fn attr_of(attr: &SyntaxNode, item: &SyntaxNode) -> bool {
 fn hash_tokens(h: &mut TokenHasher, el: &SyntaxElement) {
     let mut walk = match el {
         NodeOrToken::Node(n) => n.preorder_with_tokens(),
-        NodeOrToken::Token(t) => return h.push(t.text()),
+        NodeOrToken::Token(t) => return h.token(t),
     };
     while let Some(event) = walk.next() {
         match event {
             WalkEvent::Enter(NodeOrToken::Node(n)) if is_indexed(n.kind()) => walk.skip_subtree(),
-            WalkEvent::Enter(NodeOrToken::Token(t)) if !t.kind().is_trivia() => h.push(t.text()),
+            WalkEvent::Enter(NodeOrToken::Token(t)) if !t.kind().is_trivia() => h.token(&t),
             _ => {}
         }
     }

@@ -28,8 +28,12 @@ python3 bench/queries/score.py --reth ../reth --stateless ../stateless --check
 repository without a path is skipped, and `--check` then compares only the commits or
 identifiers that ran. `-q` prints the totals only.
 
-`--check` exits 1 if precision or recall (for queries: any hit rate, or the refs precision or
-recall) drops by more than 0.005 against `baseline.json`, or if any cost counter changes.
+For item-diff, `--check` exits 1 if any commit differs from `baseline.json`: a false
+positive, false negative or entry with a wrong op or change types that is new or gone, a
+changed count, or a changed cost counter. The baseline lists those entries for each commit,
+so a one-item loss fails, and so does an improvement. `bench/itemdiff/test_score.py` tests
+this. For queries, `--check` exits 1 if any hit rate, or the refs precision or recall, drops
+by more than 0.005, or if any cost counter changes.
 `--update` writes the current results to `baseline.json`. If a change moves a counter or a
 score on purpose, run `--update` and commit the baseline with the change. Say in the commit
 message which numbers moved and why.
@@ -37,6 +41,15 @@ message which numbers moved and why.
 The item-diff run over all 35 commits takes about 65 s of CPU on one core, most of it to index
 the parent of each reth commit (3.4 min of wall time on a loaded Mac, 2026-12-12). The query run
 takes about 1 minute on reth.
+
+## Synthetic edits
+
+`tests/synth_edits.rs` runs with `cargo test`. It applies one edit at a time to small reth and
+stateless files (`tests/data/synth/`) and to this crate's sources. Edits that keep the meaning
+(whitespace, comments, rustfmt layouts, trailing commas, item order) must give no change; edits
+that change it must give exactly the right item and part. The default run checks 4 sites per
+kind of edit and seed, in about 9 s in a debug build. `SYNTH_SAMPLES=40` checks about 1,300
+cases in a minute.
 
 ## item-diff truth
 
@@ -51,14 +64,16 @@ op	file	kind	name	changes
 R	crates/tries/src/default.rs	file	crates/stateless/src/trie.rs	-
 ```
 
-- `op` is `+`, `-`, `~`, or `R` for a file pair (renamed or moved with edits).
+- `op` is `+`, `-`, `~`, `>` for an item moved from another file (listed under the new file
+  only), or `R` for a file pair (renamed or moved with edits).
 - `file` is the path in the new revision; for a removed file, the old path. Items of a renamed
   file are under the new path.
 - `kind` is the item kind as `item-diff` names it, `toplevel` for file-level code, or `file`
   for a file pair.
 - `name` is the qualified name, the `toplevel` label, or for `R` the old path. Whitespace does
   not count when names are compared.
-- `changes` is a comma-separated subset of `signature`, `body`, `attrs` for `~`, else `-`.
+- `changes` is a comma-separated subset of `signature`, `body`, `attrs` for `~`, of
+  `signature`, `attrs` for `>` (`-` if neither changed), else `-`.
 
 Lines that start with `#` are comments. Every judgment call has a comment above its lines
 that says why. `use` edges are not scored.
@@ -69,16 +84,14 @@ one function are two entries. It reports:
 - precision: matched entries divided by reported entries;
 - recall: matched entries divided by truth entries;
 - op accuracy: matched entries with the same `op`;
-- change-type accuracy: matched `~` entries with the same `changes`.
+- change-type accuracy: matched `~` and `>` entries with the same `changes`.
 
 For each commit it also prints the false positives (FP), false negatives (FN) and matched
 entries with a wrong op or change types.
 
 The truth says what is correct, not what `item-diff` prints. Most files started from an
 ast-grep cross-check, then got hand corrections. Every entry where the tool and the truth
-disagreed was reviewed, and the decision is in a comment. One known disagreement is kept on
-purpose: in stateless `edc6685645`, four structs moved into a `macro_rules!` and still exist,
-so the truth does not list them as removed, but `item-diff` does.
+disagreed was reviewed, and the decision is in a comment.
 
 ### Adding a commit
 

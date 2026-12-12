@@ -8,8 +8,9 @@ negatives of each commit, then the totals, and the cost counters of each item-di
 
 usage: score.py [--reth PATH] [--stateless PATH] [--bin PATH] [--check | --update] [-q]
 
-  --check    exit 1 if precision or recall drops by more than 0.005 against baseline.json,
-             or if the counters of any commit change
+  --check    exit 1 if any commit differs from baseline.json: its false positives, false
+             negatives or entries with a wrong op or change types, its counts, or its
+             counters. An improvement fails too; record it with --update.
   --update   rewrite baseline.json from this run
   -q         do not list false positives and negatives
 
@@ -26,9 +27,11 @@ import benchlib  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BASELINE = os.path.join(HERE, "baseline.json")
-TOLERANCE = 0.005
 COUNTERS = ("blobs_parsed", "blobs_reused", "nodes_built", "nodes_reused", "nodes_read",
             "outlines_read")
+# The per-commit counts that the check compares, and the lists of mismatched entries.
+COUNTS = ("truth", "reported", "tp", "op_ok", "changed_tp", "types_ok")
+LISTS = (("fp", "FP"), ("fn", "FN"), ("wrong", "wrong op or types"))
 CHANGE_TYPES = ("signature", "body", "attrs")
 
 
@@ -50,7 +53,7 @@ def load_truth(path):
         if len(row) != 5:
             sys.exit(f"{path}: expected 5 tab-separated columns: {row}")
         op, file, kind, name, types = row
-        if op not in ("+", "-", "~", "R"):
+        if op not in ("+", "-", "~", ">", "R"):
             sys.exit(f"{path}: unknown op {op!r}")
         types = () if types == "-" else tuple(sorted(types.split(",")))
         if any(t not in CHANGE_TYPES for t in types):
@@ -95,7 +98,7 @@ def score(truth, got):
         for tv, gv in pairs:
             s["tp"] += 1
             s["op_ok"] += tv[0] == gv[0]
-            if tv[0] == "~" and gv[0] == "~":
+            if tv[0] == gv[0] and tv[0] in ("~", ">"):
                 s["changed_tp"] += 1
                 s["types_ok"] += tv[1] == gv[1]
             if tv != gv:
@@ -108,6 +111,10 @@ def fmt(key, v):
     name = NAMES.get(name, name)
     types = f" [{', '.join(v[1])}]" if v[1] else ""
     return f"{v[0]} {file}  {kind} {name}{types}"
+
+
+def wrong_line(key, tv, gv):
+    return f"{fmt(key, gv)}  (truth: {tv[0]} [{', '.join(tv[1])}])"
 
 
 def totals(rows):
@@ -161,6 +168,9 @@ def main():
             wall = time.monotonic() - start
         s, fp, fn, wrong = score(truth, entries(diff))
         s["counters"] = {k: diff["stats"][k] for k in COUNTERS}
+        s["fp"] = sorted(fmt(key, v) for key, v in fp)
+        s["fn"] = sorted(fmt(key, v) for key, v in fn)
+        s["wrong"] = sorted(wrong_line(key, tv, gv) for key, tv, gv in wrong)
         s["id"] = cid
         rows.append(s)
         c = s["counters"]
@@ -174,7 +184,7 @@ def main():
             for key, v in fn:
                 print(f"    FN  {fmt(key, v)}")
             for key, tv, gv in wrong:
-                print(f"    WRONG  {fmt(key, gv)}  (truth: {tv[0]} [{', '.join(tv[1])}])")
+                print(f"    WRONG  {wrong_line(key, tv, gv)}")
     if skipped:
         print(f"# skipped {skipped} commits of repositories without a path")
 
@@ -197,6 +207,7 @@ def main():
 
 
 def check(rows, t):
+    """Exact comparison with the baseline, commit by commit. Returns the exit code."""
     base = benchlib.load_baseline(BASELINE)
     if base is None:
         print("no baseline.json; run with --update")
@@ -206,24 +217,35 @@ def check(rows, t):
     for r in rows:
         if r["id"] not in base["commits"]:
             failures.append(f"{r['id']}: not in the baseline; run with --update")
+    run_repos = {r["id"].split("-")[0] for r in rows}
+    for cid in sorted(set(base["commits"]) - {r["id"] for r in rows}):
+        if cid.split("-")[0] in run_repos:
+            failures.append(f"{cid}: in the baseline but not run; run with --update")
     for r in known:
-        old = base["commits"][r["id"]]["counters"]
-        diff = [f"{k} {old[k]} -> {r['counters'][k]}" for k in COUNTERS
-                if old[k] != r["counters"][k]]
+        old = base["commits"][r["id"]]
+        diff = [f"{k} {old['counters'][k]} -> {r['counters'][k]}" for k in COUNTERS
+                if old["counters"][k] != r["counters"][k]]
         if diff:
             failures.append(f"{r['id']}: counters changed: {', '.join(diff)}")
-    # Compare over the commits of this run only, so a run with one repository checks that
+        diff = [f"{k} {old[k]} -> {r[k]}" for k in COUNTS if old[k] != r[k]]
+        if diff:
+            failures.append(f"{r['id']}: counts changed: {', '.join(diff)}")
+        for k, label in LISTS:
+            was, now = set(old.get(k, [])), set(r[k])
+            failures += [f"{r['id']}: new {label}: {e}" for e in sorted(now - was)]
+            failures += [f"{r['id']}: {label} gone: {e}" for e in sorted(was - now)]
+    # Totals over the commits of this run only, so a run with one repository checks that
     # repository's share of the baseline.
     b = totals([base["commits"][r["id"]] for r in known])
     now = totals(known)
-    for k in ("precision", "recall"):
-        if now[k] < b[k] - TOLERANCE:
-            failures.append(f"{k} dropped: {b[k]:.4f} -> {now[k]:.4f}")
     for f in failures:
         print(f"CHECK FAILED: {f}")
-    if not failures:
-        print(f"check passed: precision {now['precision']:.4f} (baseline {b['precision']:.4f}), "
-              f"recall {now['recall']:.4f} (baseline {b['recall']:.4f}), counters unchanged")
+    if failures:
+        print("If the change is intended, record it with --update and say why in the commit.")
+    else:
+        print(f"check passed: every commit matches the baseline: precision "
+              f"{now['precision']:.4f} (baseline {b['precision']:.4f}), recall "
+              f"{now['recall']:.4f} (baseline {b['recall']:.4f}), counters unchanged")
     return 1 if failures else 0
 
 

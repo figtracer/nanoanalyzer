@@ -1,0 +1,708 @@
+//! Expands calls of `macro_rules!` macros defined in the same file, just enough to list the
+//! items a call defines.
+//!
+//! The matcher supports literal tokens, delimited groups, repetitions, and the fragments
+//! `ident`, `lifetime`, `literal`, `tt`, `block`, `vis`, `ty`, `path`, `expr`, `pat`,
+//! `pat_param` and `stmt`. The fragments that span several tokens end at the first token that
+//! the follow-set rules of `macro_rules!` allow after them, outside groups, generic lists and
+//! the parameters of a closure that starts an `expr`. Another fragment, a rule that does not
+//! parse, a `|` in an `expr` that may start a closure, or a step budget that runs out stop the
+//! expansion: the call then defines no known items. The expansion never falls back to a later
+//! rule when it cannot tell where a fragment ends, since rustc may have taken the first one.
+
+use std::{cell::Cell, collections::BTreeMap};
+
+use ra_ap_syntax::{NodeOrToken, SyntaxElement, SyntaxKind, SyntaxNode};
+
+/// A token, or a delimited group of them. `space` says whether whitespace or a comment
+/// follows it in the source, so that an expansion keeps the layout of the code it comes from.
+#[derive(Clone, Debug)]
+enum Tt {
+    Leaf {
+        text: String,
+        kind: SyntaxKind,
+        space: bool,
+    },
+    Group {
+        open: char,
+        inner: Vec<Tt>,
+        space: bool,
+    },
+}
+
+impl Tt {
+    fn text(&self) -> Option<&str> {
+        match self {
+            Tt::Leaf { text, .. } => Some(text),
+            Tt::Group { .. } => None,
+        }
+    }
+
+    fn is(&self, s: &str) -> bool {
+        self.text() == Some(s)
+    }
+
+    fn group(&self, delim: char) -> Option<&[Tt]> {
+        match self {
+            Tt::Group { open, inner, .. } if *open == delim => Some(inner),
+            _ => None,
+        }
+    }
+
+    fn space(&self) -> bool {
+        match self {
+            Tt::Leaf { space, .. } | Tt::Group { space, .. } => *space,
+        }
+    }
+
+    fn set_space(&mut self) {
+        match self {
+            Tt::Leaf { space, .. } | Tt::Group { space, .. } => *space = true,
+        }
+    }
+
+    fn write(&self, out: &mut String) {
+        match self {
+            Tt::Leaf { text, space, .. } => {
+                emit(out, text);
+                if text.starts_with("//") {
+                    // A line doc comment ends at the end of its line.
+                    out.push('\n');
+                } else if *space {
+                    out.push(' ');
+                }
+            }
+            Tt::Group { open, inner, space } => {
+                out.push(*open);
+                for t in inner {
+                    t.write(out);
+                }
+                out.push(close_of(*open));
+                if *space {
+                    out.push(' ');
+                }
+            }
+        }
+    }
+}
+
+/// Appends a token, with a space if it would otherwise join the previous one into one word.
+fn emit(out: &mut String, text: &str) {
+    let word = |c: char| c.is_alphanumeric() || c == '_' || c == '\'';
+    if out.ends_with(word) && text.starts_with(word) {
+        out.push(' ');
+    }
+    out.push_str(text);
+}
+
+fn close_of(open: char) -> char {
+    match open {
+        '(' => ')',
+        '[' => ']',
+        _ => '}',
+    }
+}
+
+/// Punctuation that the lexer splits into single characters inside a token tree, glued back
+/// when the characters touch.
+const JOINED: &[&str] = &[
+    "::", "=>", "->", "..", "...", "..=", "==", "!=", "<=", ">=", "&&", "||", "<<", ">>", "+=",
+    "-=", "*=", "/=", "%=", "^=", "&=", "|=", "<<=", ">>=",
+];
+
+/// The tokens inside a `TOKEN_TREE` node, without its delimiters. Doc comments are kept, other
+/// comments and whitespace are not.
+fn token_trees(node: &SyntaxNode) -> Vec<Tt> {
+    let mut out: Vec<Tt> = Vec::new();
+    // Whitespace or a comment came after the last token.
+    let mut gap = false;
+    let children: Vec<_> = node.children_with_tokens().collect();
+    let open = |el: &SyntaxElement| {
+        matches!(
+            el.kind(),
+            SyntaxKind::L_PAREN | SyntaxKind::L_BRACK | SyntaxKind::L_CURLY
+        )
+    };
+    let inner = match children.as_slice() {
+        [first, rest @ .., last]
+            if open(first)
+                && matches!(
+                    last.kind(),
+                    SyntaxKind::R_PAREN | SyntaxKind::R_BRACK | SyntaxKind::R_CURLY
+                ) =>
+        {
+            rest
+        }
+        [first, rest @ ..] if open(first) => rest,
+        all => all,
+    };
+    for el in inner {
+        // Doc comments are not trivia: they stay, as `#[doc]` attributes do in rustc.
+        let kind = el.kind();
+        if kind.is_trivia() {
+            gap = true;
+            continue;
+        }
+        if gap && let Some(last) = out.last_mut() {
+            last.set_space();
+        }
+        let joint = !std::mem::take(&mut gap);
+        match el {
+            NodeOrToken::Node(n) if n.kind() == SyntaxKind::TOKEN_TREE => {
+                let open = n
+                    .first_token()
+                    .and_then(|t| t.text().chars().next())
+                    .unwrap_or('(');
+                out.push(Tt::Group {
+                    open,
+                    inner: token_trees(n),
+                    space: false,
+                });
+            }
+            NodeOrToken::Node(n) => {
+                // Not expected inside a token tree; keep its tokens flat.
+                for t in n
+                    .descendants_with_tokens()
+                    .filter_map(NodeOrToken::into_token)
+                    .filter(|t| !t.kind().is_trivia())
+                {
+                    out.push(Tt::Leaf {
+                        text: t.text().to_string(),
+                        kind: t.kind(),
+                        space: true,
+                    });
+                }
+            }
+            NodeOrToken::Token(t) => {
+                if joint
+                    && kind.is_punct()
+                    && let Some(Tt::Leaf { text, kind: k, .. }) = out.last_mut()
+                    && k.is_punct()
+                {
+                    let joined = format!("{text}{}", t.text());
+                    if JOINED.contains(&joined.as_str()) {
+                        *text = joined;
+                        continue;
+                    }
+                }
+                out.push(Tt::Leaf {
+                    text: t.text().to_string(),
+                    kind,
+                    space: false,
+                });
+            }
+        }
+    }
+    out
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Frag {
+    Ident,
+    Lifetime,
+    Literal,
+    Tt,
+    Block,
+    Vis,
+    Ty,
+    Expr,
+    Pat,
+    PatParam,
+}
+
+#[derive(Clone, Debug)]
+enum Pat {
+    Lit(String),
+    Frag(String, Frag),
+    Group(char, Vec<Pat>),
+    Rep {
+        inner: Vec<Pat>,
+        sep: Option<String>,
+        op: char,
+    },
+}
+
+/// Parses a matcher. `None` for a fragment or a form this module does not support.
+fn parse_matcher(tts: &[Tt]) -> Option<Vec<Pat>> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < tts.len() {
+        match &tts[i] {
+            Tt::Leaf { text, .. } if text == "$" => match tts.get(i + 1) {
+                Some(Tt::Leaf { text: name, .. }) if tts.get(i + 2).is_some_and(|t| t.is(":")) => {
+                    let frag = match tts.get(i + 3)?.text()? {
+                        "ident" => Frag::Ident,
+                        "lifetime" => Frag::Lifetime,
+                        "literal" => Frag::Literal,
+                        "tt" => Frag::Tt,
+                        "block" => Frag::Block,
+                        "vis" => Frag::Vis,
+                        "ty" | "path" => Frag::Ty,
+                        "expr" | "expr_2021" | "stmt" => Frag::Expr,
+                        "pat" => Frag::Pat,
+                        "pat_param" => Frag::PatParam,
+                        _ => return None,
+                    };
+                    out.push(Pat::Frag(name.clone(), frag));
+                    i += 4;
+                }
+                Some(Tt::Group {
+                    open: '(', inner, ..
+                }) => {
+                    let (sep, op, used) = repetition_tail(&tts[i + 2..])?;
+                    out.push(Pat::Rep {
+                        inner: parse_matcher(inner)?,
+                        sep,
+                        op,
+                    });
+                    i += 2 + used;
+                }
+                _ => return None,
+            },
+            Tt::Leaf { text, .. } => {
+                out.push(Pat::Lit(text.clone()));
+                i += 1;
+            }
+            Tt::Group { open, inner, .. } => {
+                out.push(Pat::Group(*open, parse_matcher(inner)?));
+                i += 1;
+            }
+        }
+    }
+    Some(out)
+}
+
+/// The separator and operator after a `$( ... )` group, and how many tokens they take.
+fn repetition_tail(tts: &[Tt]) -> Option<(Option<String>, char, usize)> {
+    let op = |t: &Tt| match t.text() {
+        Some("*") => Some('*'),
+        Some("+") => Some('+'),
+        Some("?") => Some('?'),
+        _ => None,
+    };
+    let first = tts.first()?;
+    if let Some(o) = op(first)
+        && tts.get(1).and_then(op).is_none()
+    {
+        return Some((None, o, 1));
+    }
+    let sep = first.text()?.to_string();
+    let o = op(tts.get(1)?)?;
+    Some((Some(sep), o, 2))
+}
+
+#[derive(Clone, Debug)]
+enum Bind {
+    One(String),
+    Many(Vec<Bind>),
+}
+
+type Binds = BTreeMap<String, Bind>;
+
+/// How many match steps one call may take before the expansion gives up.
+const STEP_BUDGET: u32 = 20_000;
+
+struct Matcher {
+    steps: Cell<u32>,
+    /// A fragment was met whose end this module cannot find as rustc would, such as a closure
+    /// that does not start an `expr`. The expansion then gives up: trying a later rule could
+    /// generate items that rustc never generates.
+    unsure: Cell<bool>,
+}
+
+impl Matcher {
+    fn tick(&self) -> Option<()> {
+        let n = self.steps.get() + 1;
+        self.steps.set(n);
+        (n <= STEP_BUDGET).then_some(())
+    }
+
+    /// Matches `pats` against `toks[pos..]`, then calls `k` with the end position and the
+    /// bindings. Returns the first result that `k` accepts.
+    fn seq(
+        &self,
+        pats: &[Pat],
+        toks: &[Tt],
+        pos: usize,
+        b: Binds,
+        k: &mut dyn FnMut(usize, Binds) -> Option<Binds>,
+    ) -> Option<Binds> {
+        self.tick()?;
+        let Some((first, rest)) = pats.split_first() else {
+            return k(pos, b);
+        };
+        match first {
+            Pat::Lit(s) => {
+                if toks.get(pos)?.is(s) {
+                    self.seq(rest, toks, pos + 1, b, k)
+                } else {
+                    None
+                }
+            }
+            Pat::Group(open, inner) => {
+                let inner_toks = toks.get(pos)?.group(*open)?;
+                let n = inner_toks.len();
+                let b = self.seq(inner, inner_toks, 0, b, &mut |p, b| (p == n).then_some(b))?;
+                self.seq(rest, toks, pos + 1, b, k)
+            }
+            Pat::Frag(name, frag) => {
+                let len = fragment_len(*frag, toks, pos, &self.unsure)?;
+                let mut text = String::new();
+                for t in &toks[pos..pos + len] {
+                    t.write(&mut text);
+                }
+                // The text keeps the space after its last token, as between the tokens of a
+                // `$($t:tt)*` repetition.
+                let mut b = b;
+                b.insert(name.clone(), Bind::One(text));
+                self.seq(rest, toks, pos + len, b, k)
+            }
+            Pat::Rep { inner, sep, op } => self.rep(
+                inner,
+                sep.as_deref(),
+                *op,
+                rest,
+                toks,
+                pos,
+                b,
+                Vec::new(),
+                k,
+            ),
+        }
+    }
+
+    /// One more iteration of a repetition if it matches, else the rest of the pattern.
+    #[allow(clippy::too_many_arguments)]
+    fn rep(
+        &self,
+        inner: &[Pat],
+        sep: Option<&str>,
+        op: char,
+        rest: &[Pat],
+        toks: &[Tt],
+        pos: usize,
+        b: Binds,
+        iters: Vec<Binds>,
+        k: &mut dyn FnMut(usize, Binds) -> Option<Binds>,
+    ) -> Option<Binds> {
+        self.tick()?;
+        if op != '?' || iters.is_empty() {
+            let start = match sep {
+                Some(s) if !iters.is_empty() => toks.get(pos).filter(|t| t.is(s)).map(|_| pos + 1),
+                _ => Some(pos),
+            };
+            if let Some(start) = start {
+                let found = self.seq(inner, toks, start, Binds::new(), &mut |q, ib| {
+                    if q == pos {
+                        return None;
+                    }
+                    let mut iters = iters.clone();
+                    iters.push(ib);
+                    self.rep(inner, sep, op, rest, toks, q, b.clone(), iters, k)
+                });
+                if found.is_some() {
+                    return found;
+                }
+            }
+        }
+        if op == '+' && iters.is_empty() {
+            return None;
+        }
+        let mut b = b;
+        let mut names = Vec::new();
+        pattern_names(inner, &mut names);
+        for name in names {
+            let seq = iters
+                .iter()
+                .map(|ib| ib.get(&name).cloned().unwrap_or(Bind::Many(Vec::new())))
+                .collect();
+            b.insert(name, Bind::Many(seq));
+        }
+        self.seq(rest, toks, pos, b, k)
+    }
+}
+
+fn pattern_names(pats: &[Pat], out: &mut Vec<String>) {
+    for p in pats {
+        match p {
+            Pat::Frag(name, _) => out.push(name.clone()),
+            Pat::Group(_, inner) | Pat::Rep { inner, .. } => pattern_names(inner, out),
+            Pat::Lit(_) => {}
+        }
+    }
+}
+
+/// How many token trees a fragment takes at `pos`, or `None` if it does not match. Sets
+/// `unsure` if the end cannot be found as rustc finds it.
+fn fragment_len(frag: Frag, toks: &[Tt], pos: usize, unsure: &Cell<bool>) -> Option<usize> {
+    let tok = toks.get(pos);
+    let leaf_kind = |t: Option<&Tt>| match t {
+        Some(Tt::Leaf { kind, .. }) => Some(*kind),
+        _ => None,
+    };
+    match frag {
+        Frag::Tt => tok.map(|_| 1),
+        Frag::Block => tok?.group('{').map(|_| 1),
+        Frag::Ident => tok?.text().filter(|s| is_ident(s)).map(|_| 1),
+        Frag::Lifetime => (leaf_kind(tok)? == SyntaxKind::LIFETIME_IDENT).then_some(1),
+        Frag::Literal => {
+            let lit = |k: SyntaxKind| {
+                k.is_literal() || matches!(k, SyntaxKind::TRUE_KW | SyntaxKind::FALSE_KW)
+            };
+            if lit(leaf_kind(tok)?) {
+                Some(1)
+            } else if tok?.is("-") && leaf_kind(toks.get(pos + 1)).is_some_and(lit) {
+                Some(2)
+            } else {
+                None
+            }
+        }
+        Frag::Vis => {
+            if !tok.is_some_and(|t| t.is("pub")) {
+                return Some(0);
+            }
+            let restricted = toks
+                .get(pos + 1)
+                .and_then(|t| t.group('('))
+                .is_some_and(|g| {
+                    g.first()
+                        .is_some_and(|t| ["crate", "self", "super", "in"].iter().any(|s| t.is(s)))
+                });
+            Some(if restricted { 2 } else { 1 })
+        }
+        Frag::Ty | Frag::Expr | Frag::Pat | Frag::PatParam => {
+            let stops: &[&str] = match frag {
+                Frag::Ty => &[",", ";", "=>", "=", "|", ":", ">", "as", "where"],
+                Frag::Expr => &[",", ";", "=>"],
+                Frag::Pat => &[",", "=>", "=", "if", "in"],
+                _ => &[",", "=>", "=", "|", "if", "in"],
+            };
+            let ty = frag == Frag::Ty;
+            let mut end = pos;
+            if frag == Frag::Expr {
+                // A closure's parameters may hold commas: `|a, b| a`.
+                let mut p = pos;
+                while toks
+                    .get(p)
+                    .is_some_and(|t| t.is("move") || t.is("async") || t.is("static"))
+                {
+                    p += 1;
+                }
+                if toks.get(p).is_some_and(|t| t.is("|")) {
+                    end = (p + 1..toks.len()).find(|&i| toks[i].is("|"))? + 1;
+                }
+            }
+            // Depth in generic lists. In a type every `<` opens one. In an expression or a
+            // pattern only the `<` of a turbofish or of a qualified path at the start does,
+            // and the lists nested in it; another `<` is a comparison.
+            let mut depth = 0i32;
+            while let Some(t) = toks.get(end) {
+                if depth == 0 && end > pos {
+                    let stop = t.text().is_some_and(|s| stops.contains(&s))
+                        || (ty
+                            && (t.group('{').is_some()
+                                || (t.group('[').is_some() && ends_type(&toks[end - 1]))));
+                    if stop {
+                        break;
+                    }
+                    if frag == Frag::Expr && t.is("|") {
+                        // A closure here, as in `f = |a, b| a`, cannot be told from `|` as
+                        // an operator.
+                        unsure.set(true);
+                        return None;
+                    }
+                }
+                let generic = ty || depth > 0 || end == pos || toks[end - 1].is("::");
+                match t.text() {
+                    Some("<") if generic => depth += 1,
+                    Some("<<") if generic => depth += 2,
+                    Some(">" | ">=") if ty || depth > 0 => depth -= 1,
+                    Some(">>" | ">>=") if ty || depth > 0 => depth -= 2,
+                    _ => {}
+                }
+                if depth < 0 {
+                    break;
+                }
+                end += 1;
+            }
+            (end > pos).then_some(end - pos)
+        }
+    }
+}
+
+/// Whether a type can end with `t`, so that a `[` group after it is not part of the type, as
+/// it is in `&[u8]` or `&'a mut [u8]`.
+fn ends_type(t: &Tt) -> bool {
+    match t {
+        Tt::Group { open, .. } => matches!(open, '(' | '['),
+        Tt::Leaf { text, kind, .. } => {
+            matches!(
+                kind,
+                SyntaxKind::IDENT | SyntaxKind::SELF_TYPE_KW | SyntaxKind::UNDERSCORE
+            ) || matches!(text.as_str(), ">" | ">>" | "!")
+        }
+    }
+}
+
+fn is_ident(s: &str) -> bool {
+    let s = s.strip_prefix("r#").unwrap_or(s);
+    let mut chars = s.chars();
+    s != "_"
+        && chars.next().is_some_and(|c| c.is_alphabetic() || c == '_')
+        && chars.all(|c| c.is_alphanumeric() || c == '_')
+}
+
+/// Writes the transcriber with the bindings substituted.
+fn transcribe(tts: &[Tt], b: &Binds, out: &mut String) -> Option<()> {
+    let space = |out: &mut String, t: &Tt| {
+        if t.space() {
+            out.push(' ');
+        }
+    };
+    let mut i = 0;
+    while i < tts.len() {
+        let t = &tts[i];
+        if !t.is("$") {
+            match t {
+                Tt::Group { open, inner, .. } => {
+                    out.push(*open);
+                    transcribe(inner, b, out)?;
+                    out.push(close_of(*open));
+                    space(out, t);
+                }
+                leaf => leaf.write(out),
+            }
+            i += 1;
+            continue;
+        }
+        match tts.get(i + 1) {
+            Some(var @ Tt::Leaf { text: name, .. }) => {
+                match (name.as_str(), b.get(name)) {
+                    ("crate", _) => emit(out, "crate"),
+                    (_, Some(Bind::One(text))) => emit(out, text),
+                    (_, Some(Bind::Many(_))) => return None,
+                    (_, None) => {
+                        out.push('$');
+                        out.push_str(name);
+                    }
+                }
+                space(out, var);
+                i += 2;
+            }
+            Some(Tt::Group {
+                open: '(', inner, ..
+            }) => {
+                let (sep, _, used) = repetition_tail(&tts[i + 2..])?;
+                let mut names = Vec::new();
+                transcriber_names(inner, &mut names);
+                let seqs: Vec<(&String, &Vec<Bind>)> = names
+                    .iter()
+                    .filter_map(|n| match b.get(n) {
+                        Some(Bind::Many(v)) => Some((n, v)),
+                        _ => None,
+                    })
+                    .collect();
+                let n = seqs.first()?.1.len();
+                if seqs.iter().any(|(_, v)| v.len() != n) {
+                    return None;
+                }
+                for j in 0..n {
+                    if j > 0
+                        && let Some(s) = &sep
+                    {
+                        emit(out, s);
+                        out.push(' ');
+                    }
+                    let mut bj = b.clone();
+                    for (name, v) in &seqs {
+                        bj.insert((*name).clone(), v[j].clone());
+                    }
+                    transcribe(inner, &bj, out)?;
+                }
+                space(out, &tts[i + 1 + used]);
+                i += 2 + used;
+            }
+            _ => {
+                out.push('$');
+                i += 1;
+            }
+        }
+    }
+    Some(())
+}
+
+fn transcriber_names(tts: &[Tt], out: &mut Vec<String>) {
+    for (i, t) in tts.iter().enumerate() {
+        match t {
+            Tt::Leaf { text, .. } if i > 0 && tts[i - 1].is("$") => out.push(text.clone()),
+            Tt::Group { inner, .. } => transcriber_names(inner, out),
+            Tt::Leaf { .. } => {}
+        }
+    }
+}
+
+/// A `macro_rules!` definition: each rule's matcher, or `None` if it does not parse, and its
+/// transcriber.
+#[derive(Clone, Debug)]
+pub struct MacroRules {
+    rules: Vec<(Option<Vec<Pat>>, Vec<Tt>)>,
+}
+
+impl MacroRules {
+    /// Reads the rules from the body token tree of a `macro_rules!`. `None` if the body is not
+    /// a list of `(matcher) => {transcriber}` rules.
+    pub fn parse(body: &SyntaxNode) -> Option<MacroRules> {
+        let tts = token_trees(body);
+        let mut rules = Vec::new();
+        let mut i = 0;
+        while i < tts.len() {
+            let matcher = match &tts[i] {
+                Tt::Group { inner, .. } => inner,
+                _ => return None,
+            };
+            if !tts.get(i + 1)?.is("=>") {
+                return None;
+            }
+            let transcriber = match tts.get(i + 2)? {
+                Tt::Group { inner, .. } => inner.clone(),
+                _ => return None,
+            };
+            rules.push((parse_matcher(matcher), transcriber));
+            i += 3;
+            if tts.get(i).is_some_and(|t| t.is(";")) {
+                i += 1;
+            }
+        }
+        Some(MacroRules { rules })
+    }
+
+    /// The source text that a call expands to, given the call's argument token tree. Rules are
+    /// tried in order, as `macro_rules!` does. `None` if no rule matches, or if a rule that
+    /// comes first cannot be checked, or if a fragment's end is uncertain.
+    pub fn expand(&self, args: &SyntaxNode) -> Option<String> {
+        let toks = token_trees(args);
+        let n = toks.len();
+        let m = Matcher {
+            steps: Cell::new(0),
+            unsure: Cell::new(false),
+        };
+        for (pats, transcriber) in &self.rules {
+            let pats = pats.as_ref()?;
+            let found = m.seq(pats, &toks, 0, Binds::new(), &mut |p, b| {
+                (p == n).then_some(b)
+            });
+            if m.unsure.get() {
+                return None;
+            }
+            if let Some(b) = found {
+                let mut out = String::new();
+                transcribe(transcriber, &b, &mut out)?;
+                return Some(out);
+            }
+            if m.steps.get() > STEP_BUDGET {
+                return None;
+            }
+        }
+        None
+    }
+}

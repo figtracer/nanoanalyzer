@@ -578,6 +578,16 @@ fn summary(diff: &ItemDiff) -> Vec<(String, FileStatus, Vec<String>)> {
                     } => {
                         format!("~{} s={signature} b={body} a={attrs}", new.qualified_name())
                     }
+                    Change::Moved {
+                        from,
+                        new,
+                        signature,
+                        attrs,
+                        ..
+                    } => format!(
+                        ">{} from {from} s={signature} a={attrs}",
+                        new.qualified_name()
+                    ),
                     Change::UseAdded(u) => format!("+use {}", u.path),
                     Change::UseRemoved(u) => format!("-use {}", u.path),
                     Change::TopLevelAdded(t) => format!("+toplevel {}", t.label),
@@ -644,16 +654,17 @@ fn item_diff_pairs_edited_renames_and_splits() {
     assert_eq!(
         summary(&diff),
         vec![
+            // Items that keep their body in another file are moves.
+            ("src/gone.rs".into(), FileStatus::Removed, s(&["-y", "-w"])),
             (
-                "src/gone.rs".into(),
-                FileStatus::Removed,
-                s(&["-x", "-y", "-w"])
+                "src/other.rs".into(),
+                FileStatus::Added,
+                s(&[">x from src/gone.rs s=false a=false", "+z"])
             ),
-            ("src/other.rs".into(), FileStatus::Added, s(&["+x", "+z"])),
             (
                 "tests/it/eth/nodes.rs".into(),
                 FileStatus::Added,
-                s(&["+d", "+e"])
+                s(&[">d from tests/it/eth.rs s=false a=false", "+e"])
             ),
             (
                 "tests/it/eth/wire.rs".into(),
@@ -664,7 +675,6 @@ fn item_diff_pairs_edited_renames_and_splits() {
                 s(&[
                     "-use std::io",
                     "+use super::helpers",
-                    "-d",
                     "~c s=false b=true a=false"
                 ])
             ),
@@ -772,23 +782,58 @@ fn item_diff_counts_field_docs_and_attrs_as_attrs() {
 }
 
 #[test]
+fn item_diff_does_not_mark_removals_for_a_macro_that_the_file_does_not_call() {
+    // reth 79d0f92910, crates/node/core/src/version.rs: a `#[macro_export]` macro that builds
+    // an expression is added and `default_reth_version_metadata` is removed. No call in the
+    // file can generate the removed function.
+    let before = "pub fn default_reth_version_metadata() -> Consts {\n    Consts { a: 1 }\n}\n";
+    let after = "#[macro_export]\nmacro_rules! reth_version_metadata {\n    () => {\n        \
+                 $crate::version::Consts { a: env!(\"A\") }\n    };\n}\n";
+    let diff = diff_files(&[("src/lib.rs", before)], &[("src/lib.rs", after)]);
+    assert_eq!(
+        summary(&diff)[0].2,
+        s(&["-default_reth_version_metadata", "+reth_version_metadata"])
+    );
+    assert!(!diff.files[0].macros_changed);
+
+    // A call of the new macro in a module, impl or trait may generate it.
+    let called = format!("{after}impl Consts {{\n    reth_version_metadata!();\n}}\n");
+    let diff = diff_files(&[("src/lib.rs", before)], &[("src/lib.rs", &called)]);
+    assert!(diff.files[0].macros_changed);
+}
+
+#[test]
 fn item_diff_marks_removals_that_macros_may_now_generate() {
     let before = "pub struct V1 { a: u8 }\npub struct V2 { a: u8, b: u8 }\npub fn keep() {}\n";
+    // A macro defined in another file is not expanded.
+    let after = "payload!(V1 {});\npayload!(V2 { b: u8 });\npub fn keep() {}\n";
+    let diff = diff_files(&[("src/lib.rs", before)], &[("src/lib.rs", after)]);
+    assert_eq!(
+        summary(&diff)[0].2,
+        s(&["-V1", "-V2", "+toplevel payload!", "+toplevel payload!"])
+    );
+    assert!(diff.files[0].macros_changed);
+
+    // Neither is a local macro with a fragment that the expander does not support.
+    let after = "macro_rules! payload {\n    ($i:item) => { $i };\n}\n\
+                 payload!(pub struct V1 { a: u8 });\npub struct V2 { a: u8, b: u8 }\n\
+                 pub fn keep() {}\n";
+    let diff = diff_files(&[("src/lib.rs", before)], &[("src/lib.rs", after)]);
+    assert_eq!(
+        summary(&diff)[0].2,
+        s(&["-V1", "+payload", "+toplevel payload!"])
+    );
+    assert!(diff.files[0].macros_changed);
+
+    // A local macro that it expands generates the items, so they are not removed.
     let after = "macro_rules! payload {\n    ($name:ident { $($f:ident: $t:ty),* }) => {\n        \
                  pub struct $name { a: u8, $($f: $t),* }\n    };\n}\n\
                  payload!(V1 {});\npayload!(V2 { b: u8 });\npub fn keep() {}\n";
     let diff = diff_files(&[("src/lib.rs", before)], &[("src/lib.rs", after)]);
     assert_eq!(
         summary(&diff)[0].2,
-        s(&[
-            "-V1",
-            "-V2",
-            "+payload",
-            "+toplevel payload!",
-            "+toplevel payload!"
-        ])
+        s(&["+payload", "+toplevel payload!", "+toplevel payload!"])
     );
-    assert!(diff.files[0].macros_changed);
 
     // Without macro changes, a removal is a plain removal.
     let diff = diff_files(
@@ -997,18 +1042,18 @@ fn cli_json_output() {
     assert_eq!(
         run(&["item-diff", "HEAD~1", "HEAD"]),
         concat!(
-            r#"{"version":1,"command":"item-diff","from":"HEAD~1","to":"HEAD","files":["#,
+            r#"{"version":2,"command":"item-diff","from":"HEAD~1","to":"HEAD","files":["#,
             r#"{"path":"src/lib.rs","status":"modified","renamed_from":null,"kept":null,"changes":["#,
             r#"{"op":"+","kind":"use","path":"std::fmt","alias":null,"glob":false,"container":[],"line":2},"#,
-            r#"{"op":"-","kind":"fn","name":"gone","qualified_name":"gone","container":[],"signature":"pub fn gone()","line":2,"may_be_macro_generated":false},"#,
+            r#"{"op":"-","kind":"fn","name":"gone","qualified_name":"gone","container":[],"signature":"pub fn gone()","line":2,"generated":false,"may_be_macro_generated":false},"#,
             r##"{"op":"+","kind":"toplevel","label":"#![allow(dead_code)]","line":1},"##,
-            r#"{"op":"+","kind":"fn","name":"b","qualified_name":"b","container":[],"signature":"pub fn b()","line":4},"#,
-            r#"{"op":"+","kind":"fn","name":"c","qualified_name":"c","container":[],"signature":"fn c()","line":5},"#,
+            r#"{"op":"+","kind":"fn","name":"b","qualified_name":"b","container":[],"signature":"pub fn b()","line":4,"generated":false},"#,
+            r#"{"op":"+","kind":"fn","name":"c","qualified_name":"c","container":[],"signature":"fn c()","line":5,"generated":false},"#,
             r#"{"op":"~","kind":"fn","name":"a","qualified_name":"a","container":[],"old_qualified_name":"a","#,
-            r#""signature":"pub fn a(x: u64)","old_signature":"pub fn a(x: u32)","line":3,"changed":["signature"]}"#,
+            r#""signature":"pub fn a(x: u64)","old_signature":"pub fn a(x: u32)","line":3,"generated":false,"changed":["signature"]}"#,
             r#"],"use_edges":0},"#,
             r#"{"path":"src/new.rs","status":"renamed","renamed_from":"src/old.rs","kept":null,"changes":[],"use_edges":0}],"#,
-            r#""totals":{"files":2,"added":3,"removed":1,"changed":1},"#,
+            r#""totals":{"files":2,"added":3,"removed":1,"changed":1,"moved":0},"#,
             r#""stats":{"blobs_parsed":3,"blobs_reused":1,"nodes_built":4,"nodes_reused":0,"nodes_read":4,"outlines_read":4}}"#,
             "\n"
         )
@@ -1016,7 +1061,7 @@ fn cli_json_output() {
     assert_eq!(
         run(&["defs", "HEAD", "b", "--from", "src/lib.rs"]),
         concat!(
-            r#"{"version":1,"command":"defs","rev":"HEAD","name":"b","from":"src/lib.rs","hits":["#,
+            r#"{"version":2,"command":"defs","rev":"HEAD","name":"b","from":"src/lib.rs","hits":["#,
             r#"{"path":"src/lib.rs","line":4,"kind":"fn","name":"b","qualified_name":"b","container":[],"#,
             r#""signature":"pub fn b()","rank":0,"reason":"same file"}],"#,
             r#""stats":{"blobs_parsed":0,"blobs_reused":0,"nodes_built":0,"nodes_reused":1,"#,
@@ -1028,7 +1073,7 @@ fn cli_json_output() {
     assert_eq!(
         run(&["refs", "HEAD", "b"]),
         concat!(
-            r#"{"version":1,"command":"refs","rev":"HEAD","ident":"b","files":[{"path":"src/lib.rs","lines":["#,
+            r#"{"version":2,"command":"refs","rev":"HEAD","ident":"b","files":[{"path":"src/lib.rs","lines":["#,
             r#"{"line":4,"text":"pub fn b() {}"},{"line":5,"text":"fn c() { let s = \"q\\\"\\\\\"; b(); }"}]}],"#,
             r#""stats":{"blobs_parsed":0,"blobs_reused":0,"nodes_built":0,"nodes_reused":1,"#,
             r#""nodes_read":2,"outlines_read":1,"blobs_read":1}}"#,
@@ -1037,7 +1082,7 @@ fn cli_json_output() {
     );
     let index = run(&["index", "HEAD"]);
     assert!(
-        index.starts_with(r#"{"version":1,"command":"index","rev":"HEAD","root":""#),
+        index.starts_with(r#"{"version":2,"command":"index","rev":"HEAD","root":""#),
         "{index}"
     );
 

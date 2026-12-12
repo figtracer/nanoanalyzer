@@ -1,0 +1,617 @@
+//! `item-diff` edge cases: what counts as a change and what does not.
+
+use std::{fs, process::Command};
+
+use nanoanalyzer::{
+    outline,
+    query::{self, Change},
+};
+use tempfile::TempDir;
+
+/// The changes between two versions of one file, in the compact form `+name`, `-name`,
+/// `~name s=.. b=.. a=..`, `+use path`, `~toplevel label`.
+fn changes(before: &str, after: &str) -> Vec<String> {
+    let old = outline::parse(before.as_bytes());
+    let new = outline::parse(after.as_bytes());
+    query::diff_outlines(&old, &new)
+        .iter()
+        .map(compact)
+        .collect()
+}
+
+fn compact(c: &Change) -> String {
+    match c {
+        Change::Added(it) => format!("+{}", it.qualified_name()),
+        Change::Removed(it) => format!("-{}", it.qualified_name()),
+        Change::Changed {
+            new,
+            signature,
+            body,
+            attrs,
+            ..
+        } => format!("~{} s={signature} b={body} a={attrs}", new.qualified_name()),
+        Change::Moved {
+            from,
+            new,
+            signature,
+            attrs,
+            ..
+        } => format!(
+            ">{} from {from} s={signature} a={attrs}",
+            new.qualified_name()
+        ),
+        Change::UseAdded(u) => format!("+use {}", u.path),
+        Change::UseRemoved(u) => format!("-use {}", u.path),
+        Change::TopLevelAdded(t) => format!("+toplevel {}", t.label),
+        Change::TopLevelRemoved(t) => format!("-toplevel {}", t.label),
+        Change::TopLevelChanged { new, .. } => format!("~toplevel {}", new.label),
+    }
+}
+
+#[test]
+fn one_element_tuple_comma_is_a_change() {
+    // `(x,)` is a one-element tuple and `(x)` is `x`: the comma changes the type.
+    let before = "pub fn e() -> u8 { let t = (1); t }\n\
+                  pub fn t(x: (u8)) {}\n\
+                  pub fn p() { let (a) = (1,); }\n\
+                  pub fn m() { assert_eq!(x, (1)); }\n";
+    let after = "pub fn e() -> u8 { let t = (1,); t }\n\
+                 pub fn t(x: (u8,)) {}\n\
+                 pub fn p() { let (a,) = (1,); }\n\
+                 pub fn m() { assert_eq!(x, (1,)); }\n";
+    assert_eq!(
+        changes(before, after),
+        [
+            "~e s=false b=true a=false",
+            "~t s=true b=false a=false",
+            "~p s=false b=true a=false",
+            "~m s=false b=true a=false",
+        ]
+    );
+
+    // Trailing commas that do not make a tuple are still not changes.
+    let before = "pub fn f() { g(a); let t = (a, b); let v = [a]; S { a }; m!(a); n!(h(a)); }\n\
+                  pub fn s(x: (u8, u16)) {}\n";
+    let after = "pub fn f() { g(a,); let t = (a, b,); let v = [a,]; S { a, }; m!(a,); n!(h(a,)); }\n\
+                 pub fn s(x: (u8, u16,)) {}\n";
+    assert_eq!(changes(before, after), Vec::<String>::new());
+}
+
+#[test]
+fn trailing_comma_in_generic_lists_is_not_a_change() {
+    // rustfmt's layout for long generic lists ends them with `,` before `>`.
+    let one = "impl<A: Clone, B: Clone> Foo<A, B> {\n    \
+               fn f(&self) -> HashMap<A, B> {\n        todo!()\n    }\n}\n\
+               type T = HashMap<Aaaa, Bbbb>;\n";
+    let multi = "impl<\n    A: Clone,\n    B: Clone,\n> Foo<A, B>\n{\n    \
+                 fn f(\n        &self,\n    ) -> HashMap<\n        A,\n        B,\n    > {\n        \
+                 todo!()\n    }\n}\n\
+                 type T = HashMap<\n    Aaaa,\n    Bbbb,\n>;\n";
+    assert_eq!(changes(one, multi), Vec::<String>::new());
+}
+
+/// Reduced from stateless edc6685645, where four payload structs became calls of a local
+/// `macro_rules!` that generates them with the same fields.
+const PAYLOADS: &str = "#[derive(Debug, Clone)]\n#[ssz(progressive_container)]\n\
+     pub struct V1 {\n    pub parent_hash: Hash32,\n    pub transactions: Transactions,\n}\n\n\
+     #[derive(Debug, Clone)]\n#[ssz(progressive_container)]\n\
+     pub struct V3 {\n    pub parent_hash: Hash32,\n    pub transactions: Transactions,\n    \
+     pub withdrawals: Withdrawals,\n    pub blob_gas_used: u64,\n}\n";
+
+const PAYLOAD_MACRO: &str = "// Keep payloads flat.\nmacro_rules! execution_payload {\n    \
+     ($name:ident { $($field:ident: $ty:ty),* $(,)? }) => {\n        \
+     #[derive(Debug, Clone)]\n        #[ssz(progressive_container)]\n        \
+     pub struct $name {\n            pub parent_hash: Hash32,\n            \
+     pub transactions: Transactions,\n            $(pub $field: $ty,)*\n        }\n    };\n}\n\n\
+     execution_payload!(V1 {});\n\n\
+     execution_payload!(V3 {\n    withdrawals: Withdrawals,\n    blob_gas_used: u64,\n});\n";
+
+#[test]
+fn items_generated_by_a_local_macro_are_not_removed() {
+    assert_eq!(
+        changes(PAYLOADS, PAYLOAD_MACRO),
+        [
+            "+execution_payload",
+            "+toplevel execution_payload!",
+            "+toplevel execution_payload!",
+        ]
+    );
+
+    // A generated item that differs from the item it replaces is a change of that item.
+    let narrower = PAYLOAD_MACRO.replace("blob_gas_used: u64,\n})", "blob_gas_used: u32,\n})");
+    assert_eq!(
+        changes(PAYLOADS, &narrower),
+        [
+            "+execution_payload",
+            "+toplevel execution_payload!",
+            "+toplevel execution_payload!",
+            "~V3 s=false b=true a=false",
+        ]
+    );
+
+    // So is a call whose arguments change, and the call itself is a file-level change.
+    assert_eq!(
+        changes(PAYLOAD_MACRO, &narrower),
+        ["~V3 s=false b=true a=false", "~toplevel execution_payload!"]
+    );
+
+    // A change to the macro's template changes every item it generates.
+    let documented = PAYLOAD_MACRO.replace(
+        "        pub struct $name",
+        "        /// A payload.\n        pub struct $name",
+    );
+    assert_eq!(
+        changes(PAYLOAD_MACRO, &documented),
+        [
+            "~execution_payload s=false b=true a=false",
+            "~V1 s=false b=false a=true",
+            "~V3 s=false b=false a=true",
+        ]
+    );
+}
+
+/// Commits `before`, then `after` in a new repository, and returns the text output of
+/// `item-diff HEAD~1 HEAD`.
+fn cli_diff(before: &[(&str, &str)], after: &[(&str, &str)]) -> String {
+    cli_run(before, after, &["item-diff", "HEAD~1", "HEAD"])
+}
+
+/// Commits `before`, then `after` in a new repository, and returns the output of the CLI
+/// with `args`.
+fn cli_run(before: &[(&str, &str)], after: &[(&str, &str)], args: &[&str]) -> String {
+    let repo = TempDir::new().unwrap();
+    let store = TempDir::new().unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(repo.path())
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-q", "-b", "main"]);
+    for (i, files) in [before, after].into_iter().enumerate() {
+        if i > 0 {
+            git(&["rm", "-rq", "."]);
+        }
+        for (path, text) in files {
+            let p = repo.path().join(path);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, text).unwrap();
+        }
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "c"]);
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_nanoanalyzer"))
+        .arg("-C")
+        .arg(repo.path())
+        .args(args)
+        .env("NANOANALYZER_STORE", store.path())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn items_moved_to_another_file_are_moves() {
+    // Into a file that already existed, one with new docs.
+    let diff = cli_diff(
+        &[
+            (
+                "src/a.rs",
+                "pub fn keep() {}\npub fn moved(x: u32) -> u32 { x + 1 }\n\
+                 impl Foo {\n    pub fn m(&self) -> u8 { 7 }\n}\n",
+            ),
+            ("src/b.rs", "pub fn other() {}\n"),
+        ],
+        &[
+            ("src/a.rs", "pub fn keep() {}\n"),
+            (
+                "src/b.rs",
+                "pub fn other() {}\n/// Docs.\npub fn moved(x: u32) -> u32 { x + 1 }\n\
+                 impl Foo {\n    pub fn m(&self) -> u8 { 7 }\n}\n",
+            ),
+        ],
+    );
+    assert_eq!(
+        diff,
+        "src/b.rs (modified)\n  \
+         > fn moved [attrs]  from src/a.rs  :3\n  \
+         > impl Foo  from src/a.rs  :4\n  \
+         > fn Foo::m  from src/a.rs  :5\n\
+         # 1 files: 0 added, 0 removed, 0 changed, 3 moved items\n"
+    );
+
+    // Into a new file other than the one a split file is paired with.
+    let diff = cli_diff(
+        &[(
+            "tests/it/eth.rs",
+            "use std::fmt;\nuse std::io;\n\
+             pub fn a() {}\npub fn b() {}\npub fn c() -> u32 { 1 }\npub fn d() -> u8 { 4 }\n",
+        )],
+        &[
+            (
+                "tests/it/eth/wire.rs",
+                "use std::fmt;\nuse super::helpers;\n\
+                 pub fn a() {}\npub fn b() {}\npub fn c() -> u32 { 2 }\n",
+            ),
+            (
+                "tests/it/eth/nodes.rs",
+                "use std::sync::Arc;\nuse std::fmt;\npub fn d() -> u8 { 4 }\npub fn e() {}\n",
+            ),
+        ],
+    );
+    assert_eq!(
+        diff,
+        "tests/it/eth/nodes.rs (added)\n  \
+         > fn d  from tests/it/eth.rs  :3\n  \
+         + fn e  pub fn e()\n  \
+         + 2 use edges\n\
+         tests/it/eth.rs -> tests/it/eth/wire.rs (renamed, 75% items kept)\n  \
+         - use std::io\n  \
+         + use super::helpers\n  \
+         ~ fn c [body]  :5\n\
+         # 2 files: 1 added, 0 removed, 1 changed, 1 moved items\n"
+    );
+}
+
+#[test]
+fn generated_items_are_named_like_written_items() {
+    // Reduced from reth's crates/concurrency/src/sync/iter.rs.
+    let written = "impl<T> IntoParallelIterator for Vec<T> {\n    type Item = T;\n}\n\
+                   impl<'a, T> IntoParallelIterator for &'a Option<T> {\n    type Item = &'a T;\n}\n";
+    let generated = "macro_rules! into_parallel {\n    ([$($generics:tt)*] $source:ty) => {\n        \
+                     impl<$($generics)*> IntoParallelIterator for $source {\n            \
+                     type Item = <$source as Tr>::Item;\n        }\n    };\n}\n\
+                     into_parallel!([T] Vec<T>);\ninto_parallel!(['a, T] &'a Option<T>);\n";
+    let new = outline::parse(generated.as_bytes());
+    let names: Vec<String> = new.generated.iter().map(|it| it.qualified_name()).collect();
+    assert_eq!(
+        names,
+        [
+            "impl IntoParallelIterator for Vec<T>",
+            "<Vec<T> as IntoParallelIterator>::Item",
+            "impl IntoParallelIterator for &'a Option<T>",
+            "<&'a Option<T> as IntoParallelIterator>::Item",
+        ]
+    );
+    assert_eq!(
+        new.generated[0].signature,
+        "impl<T> IntoParallelIterator for Vec<T>"
+    );
+    // The impls keep their names, so only the associated types, whose values changed, differ.
+    assert_eq!(
+        changes(written, generated),
+        [
+            "+into_parallel",
+            "+toplevel into_parallel!",
+            "+toplevel into_parallel!",
+            "~<Vec<T> as IntoParallelIterator>::Item s=true b=false a=false",
+            "~<&'a Option<T> as IntoParallelIterator>::Item s=true b=false a=false",
+        ]
+    );
+}
+
+#[test]
+fn match_arm_braces_from_rustfmt_are_not_a_change() {
+    // reth crates/cli/util/src/parsers.rs, reformatted by rustfmt at max_width 60 with reth's
+    // config: an arm that no longer fits is wrapped in a block and loses its comma.
+    let one = "pub fn hash_or_num_value_parser(value: &str) -> eyre::Result<BlockHashOrNumber, eyre::Error> {\n    \
+               match B256::from_str(value) {\n        \
+               Ok(hash) => Ok(BlockHashOrNumber::Hash(hash)),\n        \
+               Err(_) => Ok(BlockHashOrNumber::Number(value.parse()?)),\n    }\n}\n";
+    let narrow = "pub fn hash_or_num_value_parser(\n    value: &str,\n) -> eyre::Result<BlockHashOrNumber, eyre::Error> {\n    \
+                  match B256::from_str(value) {\n        \
+                  Ok(hash) => Ok(BlockHashOrNumber::Hash(hash)),\n        \
+                  Err(_) => {\n            Ok(BlockHashOrNumber::Number(value.parse()?))\n        }\n    }\n}\n";
+    assert_eq!(changes(one, narrow), Vec::<String>::new());
+
+    // A block with a statement, a label or a modifier is not the same as its tail.
+    for block in [
+        "{ g(); x }",
+        "'a: { x }",
+        "unsafe { x }",
+        "async { x }",
+        "{ #![allow(unused)] x }",
+    ] {
+        let before = "fn f(v: u8) -> u8 {\n    match v {\n        _ => x,\n    }\n}\n";
+        let after = before.replace("_ => x,", &format!("_ => {block}"));
+        assert_eq!(
+            changes(before, &after),
+            ["~f s=false b=true a=false"],
+            "{block}"
+        );
+    }
+}
+
+#[test]
+fn closure_braces_from_rustfmt_are_not_a_change() {
+    // reth crates/cli/util/src/parsers.rs, reformatted by rustfmt at max_width 60 with reth's
+    // config: a closure body that no longer fits is wrapped in a block.
+    let one = "pub fn format_duration(duration: Duration) -> String {\n    \
+               let span = SignedDuration::try_from(duration)\n        \
+               .and_then(|span| span.round(SpanRound::new().largest(Unit::Day)));\n    \
+               span\n}\n";
+    let narrow = "pub fn format_duration(duration: Duration) -> String {\n    \
+                  let span = SignedDuration::try_from(duration).and_then(|span| {\n        \
+                  span.round(\n            SpanRound::new().largest(Unit::Day),\n        )\n    });\n    \
+                  span\n}\n";
+    assert_eq!(changes(one, narrow), Vec::<String>::new());
+
+    // A block with a statement or a modifier is not the same as its tail.
+    for body in ["{ g(); x }", "async { x }", "unsafe { x }"] {
+        let before = "fn f() {\n    let c = |v| x;\n}\n";
+        let after = before.replace("|v| x", &format!("|v| {body}"));
+        assert_eq!(
+            changes(before, &after),
+            ["~f s=false b=true a=false"],
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn semicolon_after_a_final_return_is_not_a_change() {
+    // stateless crates/zeth-mpt/src/mpt/rlp.rs and crates/tries/src/default.rs, reformatted by
+    // rustfmt at max_width 60: rustfmt's `trailing_semicolon` adds `;` after a `return`,
+    // `break` or `continue` that ends a block, and wraps the arm in a block.
+    let one = "fn decode_path(v: u8) -> Result<u8, Error> {\n    \
+               let Some(x) = get(v) else { continue };\n    \
+               match v {\n        \
+               0 => Ok(x),\n        \
+               _ => return Err(Error::Custom(\"node is not an extension or leaf\")),\n    }\n}\n";
+    let narrow = "fn decode_path(v: u8) -> Result<u8, Error> {\n    \
+                  let Some(x) = get(v) else {\n        continue;\n    };\n    \
+                  match v {\n        \
+                  0 => Ok(x),\n        \
+                  _ => {\n            return Err(Error::Custom(\n                \
+                  \"node is not an extension or leaf\",\n            ));\n        }\n    }\n}\n";
+    assert_eq!(changes(one, narrow), Vec::<String>::new());
+
+    // Other semicolons are kept: `x;` discards the value of `x`, and a `return;` that is not
+    // last is followed by more code.
+    for (before, after) in [
+        ("fn f() -> u8 { x }", "fn f() -> u8 { x; }"),
+        ("fn f() { return; g() }", "fn f() { return g() }"),
+        (
+            "fn f() { if a { return } g() }",
+            "fn f() { if a { return; g() } }",
+        ),
+    ] {
+        assert_eq!(
+            changes(before, after),
+            ["~f s=false b=true a=false"],
+            "{after}"
+        );
+    }
+}
+
+#[test]
+fn unnamed_consts_are_compared() {
+    // Reported by na-queries: `const _` has no name node, so it was not listed and every edit
+    // to it, such as a static assertion, was lost.
+    let before = "const _: () = { assert!(1 == 1); };\nconst _: () = assert!(N > 0);\n";
+    let after = "const _: () = { assert!(2 == 3); };\nconst _: () = assert!(N > 0);\n";
+    assert_eq!(changes(before, after), ["~_ s=false b=true a=false"]);
+    assert_eq!(changes("", "const _: u8 = 0;\n"), ["+_"]);
+    assert_eq!(changes("const _: u8 = 0;\n", ""), ["-_"]);
+}
+
+#[test]
+fn impls_with_other_generic_arguments_pair_only_when_left_over() {
+    // The loose pass pairs `impl Foo<A>` with `impl Foo<B>` only when neither has an exact
+    // match left, and shows the old and new signature. This is how reth renames or drops a
+    // type parameter (BatchSeed<'_, 'de>, TowerServiceNoHttp<RpcMiddleware> -> <S>), so it stays.
+    let before = "impl Foo<A> {\n    fn x(&self) {}\n}\n";
+    let after = "impl Foo<B> {\n    fn x(&self) {}\n}\n";
+    assert_eq!(
+        changes(before, after),
+        ["~impl Foo<B> s=true b=false a=false"]
+    );
+
+    // When both impls stay, each pairs with itself, and an added one is an addition.
+    let before = "impl Foo<A> {\n    fn x(&self) {}\n}\nimpl Foo<B> {\n    fn x(&self) { 1 }\n}\n";
+    let after = format!("{before}impl Foo<C> {{\n    fn x(&self) {{}}\n}}\n");
+    assert_eq!(changes(before, &after), ["+impl Foo<C>", "+Foo<C>::x"]);
+    let after = before.replace("{ 1 }", "{ 2 }");
+    assert_eq!(
+        changes(before, &after),
+        ["~Foo<B>::x s=false b=true a=false"]
+    );
+}
+
+#[test]
+fn optional_comma_after_a_block_arm_is_not_a_change() {
+    // A comma after an arm whose body ends in a block is optional, and rustfmt removes it
+    // (`match_block_trailing_comma = false`, the default) or adds it (`true`).
+    for (before, after) in [
+        ("A => {},", "A => {}"),
+        ("A => { g(); },", "A => { g(); }"),
+        ("A => if c { 1 } else { 2 },", "A => if c { 1 } else { 2 }"),
+        ("A => match y { _ => 1 },", "A => match y { _ => 1 }"),
+        ("A => unsafe { g() },", "A => unsafe { g() }"),
+    ] {
+        let wrap = |arm: &str| {
+            format!("fn f() {{\n    match x {{\n        {arm}\n        B => 1,\n    }}\n}}\n")
+        };
+        assert_eq!(
+            changes(&wrap(before), &wrap(after)),
+            Vec::<String>::new(),
+            "{before}"
+        );
+    }
+}
+
+#[test]
+fn one_element_tuple_comma_after_an_arrow_in_a_token_tree_is_a_change() {
+    // In a token tree `->` and `=>` are two tokens, `-` or `=` and `>`. A `>` before `(` was
+    // taken as the end of a turbofish call, so `-> (u8,)` and `=> (x,)` lost their comma.
+    for (before, after) in [
+        (
+            "macro_rules! m { () => { fn f() -> (u8) { g() } }; }\n",
+            "macro_rules! m { () => { fn f() -> (u8,) { g() } }; }\n",
+        ),
+        (
+            "fn m() { run!(|| -> (u8) { g() }); }\n",
+            "fn m() { run!(|| -> (u8,) { g() }); }\n",
+        ),
+        (
+            "fn m() { run!(match a { _ => (x) }); }\n",
+            "fn m() { run!(match a { _ => (x,) }); }\n",
+        ),
+    ] {
+        assert_eq!(
+            changes(before, after),
+            ["~m s=false b=true a=false"],
+            "{after}"
+        );
+    }
+    // A turbofish call is still a call: its trailing comma does not count.
+    assert_eq!(
+        changes(
+            "fn m() { run!(f::<u8>(x)); }\n",
+            "fn m() { run!(f::<u8>(x,)); }\n"
+        ),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn comma_before_a_comparison_in_a_token_tree_is_a_change() {
+    // The comma before the `>` that closes a generic list is rustfmt's, but a `>` in a macro's
+    // token tree is a plain token, as in a comparison: `a, > b` is not `a > b`.
+    assert_eq!(
+        changes("fn m() { cmp!(a > b); }\n", "fn m() { cmp!(a, > b); }\n"),
+        ["~m s=false b=true a=false"]
+    );
+}
+
+/// The names of the items that the calls of a file's own macros generate.
+fn generated(src: &str) -> Vec<String> {
+    outline::parse(src.as_bytes())
+        .generated
+        .iter()
+        .map(|it| it.qualified_name())
+        .collect()
+}
+
+#[test]
+fn a_fragment_cut_short_does_not_select_a_later_rule() {
+    // `$t:ty` stopped at the `[` of `&'static [u8]`, so the first rule did not match and the
+    // second one generated `Other`, which rustc never defines.
+    let src = "macro_rules! m {\n    ($n:ident: $t:ty) => { pub struct $n($t); };\n    \
+               ($n:ident: $($r:tt)*) => { pub struct Other; };\n}\n\
+               m!(A: &'static [u8]);\nm!(B: &mut [u8; 4]);\n";
+    assert_eq!(generated(src), ["A", "B"]);
+    let src = "macro_rules! enc { ($($t:ty),*) => { $(impl Enc for $t {})* }; }\n\
+               enc!(u8, &[u8], Vec<u8>);\n";
+    assert_eq!(
+        generated(src),
+        [
+            "impl Enc for u8",
+            "impl Enc for &[u8]",
+            "impl Enc for Vec<u8>"
+        ]
+    );
+
+    // `$e:expr` stopped at a comma inside closure parameters or a turbofish, so the call
+    // matched the two-expression rule.
+    let rules = "macro_rules! m {\n    ($e:expr) => { pub struct One; };\n    \
+                 ($a:expr, $b:expr) => { pub struct Two; };\n}\n";
+    for call in [
+        "m!(|a, b| a);",
+        "m!(move |a, b| a);",
+        "m!(HashMap::<K, V>::new());",
+        "m!(<HashMap<K, V> as Default>::default());",
+    ] {
+        assert_eq!(generated(&format!("{rules}{call}\n")), ["One"], "{call}");
+    }
+    assert_eq!(generated(&format!("{rules}m!(a, b);\n")), ["Two"]);
+    // A closure that does not start the fragment cannot be told from `|` as an operator, so
+    // the call is not expanded rather than expanded by the wrong rule.
+    assert_eq!(
+        generated(&format!("{rules}m!(f = |a, b| a);\n")),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_macro_is_expanded_only_in_its_textual_scope() {
+    // `m` is defined in `mod Foo` and is not visible in `impl Foo`, which only shares the name.
+    let src = "mod Foo {\n    macro_rules! m { () => { fn invented() {} }; }\n}\n\
+               struct Foo;\nimpl Foo {\n    m!();\n}\n";
+    assert_eq!(generated(src), Vec::<String>::new());
+    // Nor in a second module of the same name, as with `#[cfg]` alternatives.
+    let src = "#[cfg(a)]\nmod x {\n    macro_rules! m { () => { fn invented() {} }; }\n}\n\
+               #[cfg(not(a))]\nmod x {\n    m!();\n}\n";
+    assert_eq!(generated(src), Vec::<String>::new());
+    // It is visible in the module it is defined in, in impls there and in nested modules.
+    let src = "mod x {\n    macro_rules! m { ($n:ident) => { fn $n() {} }; }\n    m!(a);\n    \
+               impl Foo {\n        m!(b);\n    }\n    mod y {\n        m!(c);\n    }\n}\n";
+    assert_eq!(generated(src), ["x::a", "x::Foo::b", "x::y::c"]);
+}
+
+#[test]
+#[ignore = "known limit: a trailing comma in macro arguments is not hashed, see docs/design.md"]
+fn trailing_comma_in_macro_arguments_that_the_macro_distinguishes_is_a_change() {
+    // rustfmt adds a trailing comma when it lays out macro arguments vertically, so the hash
+    // leaves it out. A macro whose rules tell `(x)` from `(x,)` then hides the edit.
+    let before = "macro_rules! m { ($a:expr) => { 1 }; ($a:expr,) => { 2 }; }\n\
+                  fn f() -> u8 { m!(x) }\n";
+    let after = before.replace("m!(x)", "m!(x,)");
+    assert_eq!(changes(before, &after), ["~f s=false b=true a=false"]);
+}
+
+#[test]
+fn json_output_with_moves_is_version_2() {
+    // A version 1 consumer reads a moved item as a `-` in the old file and a `+` in the new
+    // one. Moves now give one `>` entry and drop the `-`, so the version changes.
+    let out = cli_run(
+        &[
+            ("src/a.rs", "pub fn keep() {}\npub fn moved() -> u8 { 1 }\n"),
+            ("src/b.rs", "pub fn other() {}\n"),
+        ],
+        &[
+            ("src/a.rs", "pub fn keep() {}\n"),
+            (
+                "src/b.rs",
+                "pub fn other() {}\npub fn moved() -> u8 { 1 }\n",
+            ),
+        ],
+        &["--format", "json", "item-diff", "HEAD~1", "HEAD"],
+    );
+    assert!(
+        out.starts_with(r#"{"version":2,"command":"item-diff","#),
+        "{out}"
+    );
+    assert!(
+        out.contains(concat!(
+            r#"{"op":">","kind":"fn","name":"moved","qualified_name":"moved","container":[],"#,
+            r#""from":"src/a.rs","old_qualified_name":"moved","signature":"pub fn moved() -> u8","#,
+            r#""old_signature":"pub fn moved() -> u8","line":2,"old_line":2,"generated":false,"changed":[]}"#
+        )),
+        "{out}"
+    );
+    assert!(
+        out.contains(r#""totals":{"files":1,"added":0,"removed":0,"changed":0,"moved":1}"#),
+        "{out}"
+    );
+}

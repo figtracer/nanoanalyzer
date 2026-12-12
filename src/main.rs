@@ -280,7 +280,7 @@ fn run(mut args: Vec<OsString>) -> io::Result<ExitCode> {
 
 /// Version of the JSON output schema. A change that removes or renames a field, or changes a
 /// value's meaning, increments it.
-const JSON_VERSION: u32 = 1;
+const JSON_VERSION: u32 = 2;
 
 fn write_item_diff_text(out: &mut impl Write, diff: &ItemDiff) -> io::Result<()> {
     for f in &diff.files {
@@ -296,10 +296,10 @@ fn write_item_diff_text(out: &mut impl Write, diff: &ItemDiff) -> io::Result<()>
         }
         for c in &f.changes {
             match c {
-                Change::Added(it) => writeln!(out, "  + {}", describe(it))?,
+                Change::Added(it) => writeln!(out, "  + {}{}", describe(it), origin(it))?,
                 Change::Removed(it) => {
-                    write!(out, "  - {}", describe(it))?;
-                    if f.macros_changed {
+                    write!(out, "  - {}{}", describe(it), origin(it))?;
+                    if f.macros_changed && !it.generated {
                         write!(out, "  (may now be macro-generated)")?;
                     }
                     writeln!(out)?;
@@ -309,7 +309,18 @@ fn write_item_diff_text(out: &mut impl Write, diff: &ItemDiff) -> io::Result<()>
                     if old.signature != new.signature {
                         write!(out, "  `{}` -> `{}`", old.signature, new.signature)?;
                     }
-                    writeln!(out, "  :{}", new.line)?;
+                    writeln!(out, "  :{}{}", new.line, origin(new))?;
+                }
+                Change::Moved { from, old, new, .. } => {
+                    write!(out, "  > {}", label(new))?;
+                    let parts = changed_parts(c);
+                    if !parts.is_empty() {
+                        write!(out, " [{}]", parts.join(", "))?;
+                    }
+                    if old.signature != new.signature {
+                        write!(out, "  `{}` -> `{}`", old.signature, new.signature)?;
+                    }
+                    writeln!(out, "  from {from}  :{}{}", new.line, origin(new))?;
                 }
                 Change::UseAdded(u) => writeln!(out, "  + use {}", use_text(u))?,
                 Change::UseRemoved(u) => writeln!(out, "  - use {}", use_text(u))?,
@@ -332,9 +343,13 @@ fn write_item_diff_text(out: &mut impl Write, diff: &ItemDiff) -> io::Result<()>
         }
     }
     let (added, removed, changed) = diff.totals();
+    let moved = match diff.moved() {
+        0 => String::new(),
+        n => format!(", {n} moved"),
+    };
     writeln!(
         out,
-        "# {} files: {added} added, {removed} removed, {changed} changed items",
+        "# {} files: {added} added, {removed} removed, {changed} changed{moved} items",
         diff.files.len()
     )
 }
@@ -361,25 +376,40 @@ fn write_item_diff_json(
                 .iter()
                 .map(|c| match c {
                     Change::Added(it) => format!(
-                        "{{\"op\":\"+\",{},\"signature\":{},\"line\":{}}}",
-                        item_json(it),
-                        js(&it.signature),
-                        it.line
-                    ),
-                    Change::Removed(it) => format!(
-                        "{{\"op\":\"-\",{},\"signature\":{},\"line\":{},\"may_be_macro_generated\":{}}}",
+                        "{{\"op\":\"+\",{},\"signature\":{},\"line\":{},\"generated\":{}}}",
                         item_json(it),
                         js(&it.signature),
                         it.line,
-                        f.macros_changed
+                        it.generated
+                    ),
+                    Change::Removed(it) => format!(
+                        "{{\"op\":\"-\",{},\"signature\":{},\"line\":{},\"generated\":{},\"may_be_macro_generated\":{}}}",
+                        item_json(it),
+                        js(&it.signature),
+                        it.line,
+                        it.generated,
+                        f.macros_changed && !it.generated
                     ),
                     Change::Changed { old, new, .. } => format!(
-                        "{{\"op\":\"~\",{},\"old_qualified_name\":{},\"signature\":{},\"old_signature\":{},\"line\":{},\"changed\":{}}}",
+                        "{{\"op\":\"~\",{},\"old_qualified_name\":{},\"signature\":{},\"old_signature\":{},\"line\":{},\"generated\":{},\"changed\":{}}}",
                         item_json(new),
                         js(&old.qualified_name()),
                         js(&new.signature),
                         js(&old.signature),
                         new.line,
+                        new.generated,
+                        js_list(changed_parts(c))
+                    ),
+                    Change::Moved { from, old, new, .. } => format!(
+                        "{{\"op\":\">\",{},\"from\":{},\"old_qualified_name\":{},\"signature\":{},\"old_signature\":{},\"line\":{},\"old_line\":{},\"generated\":{},\"changed\":{}}}",
+                        item_json(new),
+                        js(from),
+                        js(&old.qualified_name()),
+                        js(&new.signature),
+                        js(&old.signature),
+                        new.line,
+                        old.line,
+                        new.generated,
                         js_list(changed_parts(c))
                     ),
                     Change::UseAdded(u) | Change::UseRemoved(u) => format!(
@@ -418,11 +448,12 @@ fn write_item_diff_json(
     writeln!(
         out,
         "{{\"version\":{JSON_VERSION},\"command\":\"item-diff\",\"from\":{},\"to\":{},\"files\":[{}],\
-         \"totals\":{{\"files\":{},\"added\":{added},\"removed\":{removed},\"changed\":{changed}}},\"stats\":{}}}",
+         \"totals\":{{\"files\":{},\"added\":{added},\"removed\":{removed},\"changed\":{changed},\"moved\":{}}},\"stats\":{}}}",
         js(from),
         js(to),
         files.join(","),
         diff.files.len(),
+        diff.moved(),
         stats_json(stats, Some(diff))
     )
 }
@@ -438,14 +469,17 @@ fn status_str(s: &FileStatus) -> &'static str {
 
 /// The parts of a changed item that differ: `signature`, `body` and `attrs`, in that order.
 fn changed_parts(c: &Change) -> Vec<&'static str> {
-    let Change::Changed {
-        signature,
-        body,
-        attrs,
-        ..
-    } = c
-    else {
-        return Vec::new();
+    let (signature, body, attrs) = match c {
+        Change::Changed {
+            signature,
+            body,
+            attrs,
+            ..
+        } => (signature, body, attrs),
+        Change::Moved {
+            signature, attrs, ..
+        } => (signature, &false, attrs),
+        _ => return Vec::new(),
     };
     [
         (*signature, "signature"),
@@ -517,6 +551,15 @@ fn js(s: &str) -> String {
     }
     out.push('"');
     out
+}
+
+/// Marks an item that a call of a local `macro_rules!` generates.
+fn origin(it: &Item) -> &'static str {
+    if it.generated {
+        "  (from a macro call)"
+    } else {
+        ""
+    }
 }
 
 fn describe(it: &Item) -> String {
