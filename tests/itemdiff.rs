@@ -303,3 +303,35 @@ fn generated_items_are_named_like_written_items() {
         ]
     );
 }
+
+#[test]
+fn match_arm_braces_from_rustfmt_are_not_a_change() {
+    // reth crates/cli/util/src/parsers.rs, reformatted by rustfmt at max_width 60 with reth's
+    // config: an arm that no longer fits is wrapped in a block and loses its comma.
+    let one = "pub fn hash_or_num_value_parser(value: &str) -> eyre::Result<BlockHashOrNumber, eyre::Error> {\n    \
+               match B256::from_str(value) {\n        \
+               Ok(hash) => Ok(BlockHashOrNumber::Hash(hash)),\n        \
+               Err(_) => Ok(BlockHashOrNumber::Number(value.parse()?)),\n    }\n}\n";
+    let narrow = "pub fn hash_or_num_value_parser(\n    value: &str,\n) -> eyre::Result<BlockHashOrNumber, eyre::Error> {\n    \
+                  match B256::from_str(value) {\n        \
+                  Ok(hash) => Ok(BlockHashOrNumber::Hash(hash)),\n        \
+                  Err(_) => {\n            Ok(BlockHashOrNumber::Number(value.parse()?))\n        }\n    }\n}\n";
+    assert_eq!(changes(one, narrow), Vec::<String>::new());
+
+    // A block with a statement, a label or a modifier is not the same as its tail.
+    for block in [
+        "{ g(); x }",
+        "'a: { x }",
+        "unsafe { x }",
+        "async { x }",
+        "{ #![allow(unused)] x }",
+    ] {
+        let before = "fn f(v: u8) -> u8 {\n    match v {\n        _ => x,\n    }\n}\n";
+        let after = before.replace("_ => x,", &format!("_ => {block}"));
+        assert_eq!(
+            changes(before, &after),
+            ["~f s=false b=true a=false"],
+            "{block}"
+        );
+    }
+}
