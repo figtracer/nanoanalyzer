@@ -291,10 +291,17 @@ fn repetition_tail(tts: &[Tt]) -> Option<(Option<String>, char, usize)> {
     Some((Some(sep), o, 2))
 }
 
+/// What a fragment of a matcher bound. Matching clones the bindings at each step, so each
+/// clone must take constant time: texts are shared, and a repetition binds its iterations as
+/// they are, to be made into lists once the whole call has matched (see [`materialize`]).
+/// Building the lists at the end of each repetition took time quadratic in its length when a
+/// rule failed after it, since the matcher then backs off one iteration at a time.
 #[derive(Clone, Debug)]
 enum Bind {
-    One(String),
+    One(Rc<str>),
     Many(Vec<Bind>),
+    /// The iterations of a repetition, last first, whose bindings of this name form the list.
+    Seq(Option<Rc<Iteration>>),
 }
 
 type Binds = BTreeMap<String, Bind>;
@@ -359,7 +366,7 @@ impl Matcher {
                 // The text keeps the space after its last token, as between the tokens of a
                 // `$($t:tt)*` repetition.
                 let mut b = b;
-                b.insert(name.clone(), Bind::One(text));
+                b.insert(name.clone(), Bind::One(text.into()));
                 self.seq(rest, toks, pos + len, b, k)
             }
             Pat::Rep { inner, sep, op } => {
@@ -407,22 +414,11 @@ impl Matcher {
         if op == '+' && iters.is_none() {
             return None;
         }
-        let mut done = Vec::new();
-        let mut it = iters.as_deref();
-        while let Some(i) = it {
-            done.push(&i.binds);
-            it = i.prev.as_deref();
-        }
-        done.reverse();
         let mut b = b;
         let mut names = Vec::new();
         pattern_names(inner, &mut names);
         for name in names {
-            let seq = done
-                .iter()
-                .map(|ib| ib.get(&name).cloned().unwrap_or(Bind::Many(Vec::new())))
-                .collect();
-            b.insert(name, Bind::Many(seq));
+            b.insert(name, Bind::Seq(iters.clone()));
         }
         self.seq(rest, toks, pos, b, k)
     }
@@ -430,9 +426,37 @@ impl Matcher {
 
 /// The bindings of one iteration of a repetition, and of the ones before it. Each step adds
 /// one in constant time; a list in a `Vec` was copied at every step.
+#[derive(Debug)]
 struct Iteration {
     binds: Binds,
     prev: Option<Rc<Iteration>>,
+}
+
+/// The bindings of a whole match, with each repetition's iterations made into lists: for each
+/// name, the binding of that name in each iteration in order, or an empty list for an
+/// iteration that does not bind it.
+fn materialize(b: Binds) -> Binds {
+    fn bind(name: &str, v: Bind) -> Bind {
+        let Bind::Seq(iters) = v else { return v };
+        let mut seq = Vec::new();
+        let mut it = iters.as_deref();
+        while let Some(i) = it {
+            seq.push(
+                i.binds
+                    .get(name)
+                    .map_or(Bind::Many(Vec::new()), |v| bind(name, v.clone())),
+            );
+            it = i.prev.as_deref();
+        }
+        seq.reverse();
+        Bind::Many(seq)
+    }
+    b.into_iter()
+        .map(|(name, v)| {
+            let v = bind(&name, v);
+            (name, v)
+        })
+        .collect()
 }
 
 fn pattern_names(pats: &[Pat], out: &mut Vec<String>) {
@@ -593,7 +617,7 @@ fn transcribe(tts: &[Tt], b: &Binds, out: &mut String) -> Option<()> {
                 match (name.as_str(), b.get(name)) {
                     ("crate", _) => emit(out, "crate"),
                     (_, Some(Bind::One(text))) => emit(out, text),
-                    (_, Some(Bind::Many(_))) => return None,
+                    (_, Some(Bind::Many(_) | Bind::Seq(_))) => return None,
                     (_, None) => {
                         out.push('$');
                         out.push_str(name);
@@ -727,7 +751,7 @@ impl MacroRules {
             }
             if let Some(b) = found {
                 let mut out = String::new();
-                transcribe(transcriber, &b, &mut out)?;
+                transcribe(transcriber, &materialize(b), &mut out)?;
                 return Some(out);
             }
             if m.steps.get() > STEP_BUDGET {
