@@ -307,6 +307,8 @@ pub fn parse(bytes: &[u8]) -> Outline {
         line_starts: line_starts(&text),
         out: Outline::default(),
         macros: Vec::new(),
+        scopes: Vec::new(),
+        next_scope: 0,
     };
     b.items(file.items(), &mut Vec::new());
     b.toplevel(file.syntax());
@@ -344,8 +346,13 @@ pub fn ident_lines(bytes: &[u8], ident: &str) -> Vec<u32> {
 struct Builder {
     line_starts: Vec<u32>,
     out: Outline,
-    /// The `macro_rules!` seen so far: name, container, and rules if they parse.
-    macros: Vec<(String, Vec<String>, Option<MacroRules>)>,
+    /// The `macro_rules!` seen so far: name, the module scopes it was defined in, and rules if
+    /// they parse.
+    macros: Vec<(String, Vec<u32>, Option<MacroRules>)>,
+    /// The inline modules being walked, each with an id of its own. A container path does not
+    /// tell a module from an impl or a trait of the same name, or two `#[cfg]` modules apart.
+    scopes: Vec<u32>,
+    next_scope: u32,
 }
 
 impl Builder {
@@ -364,7 +371,7 @@ impl Builder {
                     if let Some(name) = it.name() {
                         let rules = it.token_tree().and_then(|t| MacroRules::parse(t.syntax()));
                         self.macros
-                            .push((name.text().to_string(), container.clone(), rules));
+                            .push((name.text().to_string(), self.scopes.clone(), rules));
                     }
                 }
                 ast::Item::MacroDef(it) => self.named(Kind::Macro, &it, container),
@@ -381,7 +388,10 @@ impl Builder {
                     });
                     if let Some(list) = it.item_list() {
                         container.push(name);
+                        self.scopes.push(self.next_scope);
+                        self.next_scope += 1;
                         self.items(list.items(), container);
+                        self.scopes.pop();
                         container.pop();
                     }
                 }
@@ -469,7 +479,7 @@ impl Builder {
     }
 
     /// Lists the items that a call of a `macro_rules!` defined earlier in the file, in the
-    /// same module or an enclosing one, defines. A call that does not expand defines none.
+    /// same inline module or an enclosing one (its textual scope), defines. A call that does not expand defines none.
     fn expand_call(&mut self, call: &ast::MacroCall, container: &[String]) {
         let Some(path) = call.path() else { return };
         if path.qualifier().is_some() {
@@ -483,7 +493,7 @@ impl Builder {
             .macros
             .iter()
             .rev()
-            .find(|(n, c, _)| *n == name && container.starts_with(c))
+            .find(|(n, scopes, _)| *n == name && self.scopes.starts_with(scopes))
             .and_then(|(_, _, rules)| rules.as_ref())
             .zip(call.token_tree())
             .and_then(|(rules, args)| rules.expand(args.syntax()))
@@ -498,6 +508,8 @@ impl Builder {
             line_starts: line_starts(&text),
             out: Outline::default(),
             macros: Vec::new(),
+            scopes: Vec::new(),
+            next_scope: 0,
         };
         sub.items(parse.tree().items(), &mut container.to_vec());
         let range = call.syntax().text_range();
