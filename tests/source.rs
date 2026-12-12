@@ -713,3 +713,27 @@ fn escaped_names_do_not_collide_with_literal_backslashes() {
     assert_eq!(outline("n\\x5cxff.rs"), "    1  pub fn b2()\n");
     assert_eq!(outline("n\\xff.rs"), "    1  pub fn a()\n");
 }
+
+/// With `NANOANALYZER_STORE` unset and `HOME` empty, the default store `$HOME/.nanoanalyzer`
+/// became `.nanoanalyzer` in the current directory, often the repository: the defect of
+/// na-source-9, through `HOME`. An empty `HOME` must count as unset, which is an error.
+#[test]
+fn empty_home_does_not_put_the_store_in_the_current_directory() {
+    let dir = TempDir::new().unwrap();
+    let repo = dir.path().join("repo");
+    fs::create_dir(&repo).unwrap();
+    history(&repo);
+    let out = Command::new(env!("CARGO_BIN_EXE_nanoanalyzer"))
+        .args(["index", "HEAD"])
+        .current_dir(&repo)
+        .env_remove("NANOANALYZER_STORE")
+        .env("HOME", "")
+        .output()
+        .unwrap();
+    assert_eq!(git(&repo, &["status", "--short"]), "");
+    assert!(!out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        "nanoanalyzer: neither NANOANALYZER_STORE nor HOME is set\n"
+    );
+}
