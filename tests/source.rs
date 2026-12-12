@@ -89,6 +89,11 @@ struct Partial {
 
 impl Partial {
     fn new() -> Partial {
+        Partial::with(history)
+    }
+
+    /// A blobless clone of the repository that `history` builds.
+    fn with(history: fn(&Path)) -> Partial {
         let dir = TempDir::new().unwrap();
         let full = dir.path().join("full");
         let remote = dir.path().join("remote.git");
@@ -608,4 +613,40 @@ fn partial_clone_survives_a_gc_during_the_prefetch() {
     let want = stdout(&cli(&p.full, full_store.path(), &[], &["index", "HEAD~2"]));
     assert_eq!(got, want);
     assert_eq!(p.fetches(), 1);
+}
+
+/// `refs` reads the text of each file that mentions the identifier. When the outlines come from
+/// the store, as they do when another clone of the project shares it, the blobs were never
+/// prefetched, and git fetched each one on its own from inside `cat-file`: the slow path and
+/// the gc race of na-source-1.
+#[test]
+fn refs_in_a_partial_clone_fetches_its_blobs_in_one_fetch() {
+    fn calls_shared(dir: &Path) {
+        git(dir, &["init", "-q", "-b", "main"]);
+        for c in 1..=2 {
+            for f in 1..=5 {
+                fs::write(
+                    dir.join(format!("lib{f}.rs")),
+                    format!("pub fn f{c}_{f}() {{ shared(); }}\n"),
+                )
+                .unwrap();
+            }
+            git(dir, &["add", "-A"]);
+            git(dir, &["commit", "-q", "-m", &format!("c{c}")]);
+        }
+    }
+    let p = Partial::with(calls_shared);
+    p.wrap_fetches("");
+    let store = TempDir::new().unwrap();
+    // Another clone with every blob fills the shared store.
+    stdout(&cli(&p.full, store.path(), &[], &["index", "HEAD~1"]));
+    let want = stdout(&cli(&p.full, store.path(), &[], &["refs", "HEAD~1", "shared"]));
+    let got = stdout(&cli(&p.clone, store.path(), &[], &["refs", "HEAD~1", "shared"]));
+    assert_eq!(got, want);
+    assert_eq!(
+        want.lines().filter(|l| l.contains("shared()")).count(),
+        5,
+        "{want}"
+    );
+    assert_eq!(p.fetches(), 1, "one fetch for the five files");
 }
