@@ -27,20 +27,29 @@ commands:
 --format json prints one JSON object for index, defs, refs and item-diff.
 The store is $NANOANALYZER_STORE, else ~/.nanoanalyzer/store.";
 
-/// Stack of the thread that runs a command. The parser recurses with the nesting of the code,
-/// and the 8 MB main thread overflowed on a file with 10000 nested parentheses. Only the
-/// pages it touches are used.
-const STACK: usize = 1 << 30;
+/// Stack sizes for the thread that runs a command, largest first. The parser recurses with the
+/// nesting of the code, and the 8 MB main thread overflowed on a file with 10000 nested
+/// parentheses. Only the pages that a thread touches are used, but under an address-space limit
+/// (`ulimit -v`) a large stack may not fit, so `main` takes the first size for which two such
+/// threads can start: this one and the one on which `ra_ap_syntax` frees trees. If none fits,
+/// the command runs on the main thread.
+const STACKS: [usize; 4] = [1 << 30, 256 << 20, 64 << 20, 16 << 20];
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    start_tree_dropper();
-    let result = match std::thread::Builder::new()
-        .stack_size(STACK)
-        .spawn(move || run(args))
-    {
-        Ok(t) => t.join().unwrap_or_else(|p| std::panic::resume_unwind(p)),
-        Err(e) => Err(e),
+    let stack = STACKS.into_iter().find(|&size| two_threads_start(size));
+    if let Some(size) = stack {
+        start_tree_dropper(size);
+    }
+    let thread_args = args.clone();
+    let spawned = stack.map(|size| {
+        std::thread::Builder::new()
+            .stack_size(size)
+            .spawn(move || run(thread_args))
+    });
+    let result = match spawned {
+        Some(Ok(t)) => t.join().unwrap_or_else(|p| std::panic::resume_unwind(p)),
+        _ => run(args),
     };
     match result {
         Ok(code) => code,
@@ -52,27 +61,40 @@ fn main() -> ExitCode {
     }
 }
 
-/// Starts the thread on which `ra_ap_syntax` frees parse trees, with a stack of [`STACK`].
-/// Freeing a tree recurses with its depth, and that thread holds the last reference to a tree
-/// that was parsed and used while it slept between batches. On the default 2 MB stack, a file
-/// of 5000 nested blocks aborted the command. The library starts the thread when it frees its
-/// first tree, with the stack size of `RUST_MIN_STACK`, so that variable is set while a first
-/// tree is freed here, and then put back. The library panics if it cannot start the thread, so
-/// if a thread with that stack cannot start here, as under a tight `ulimit -v`, the thread
-/// keeps the default stack.
-fn start_tree_dropper() {
-    let probe = std::thread::Builder::new().stack_size(STACK).spawn(|| ());
-    if probe.map(|t| t.join()).is_err() {
-        return;
-    }
+/// Whether two threads with stacks of `size` can run at the same time. Both have ended when
+/// this returns.
+fn two_threads_start(size: usize) -> bool {
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let first = std::thread::Builder::new().stack_size(size).spawn(move || {
+        let _ = rx.recv();
+    });
+    let second = first
+        .is_ok()
+        .then(|| std::thread::Builder::new().stack_size(size).spawn(|| ()));
+    drop(tx);
+    let first = first.map(|t| t.join()).is_ok();
+    let second = second.is_some_and(|t| t.map(|t| t.join()).is_ok());
+    first && second
+}
+
+/// Starts the thread on which `ra_ap_syntax` frees parse trees, with a stack of `size`, the
+/// stack of the command thread. Freeing a tree recurses with its depth, and that thread holds
+/// the last reference to a tree that was parsed and used while it slept between batches. On the
+/// default 2 MB stack, a file of 5000 nested blocks aborted the command. The library starts the
+/// thread when it frees its first tree, with the stack size of `RUST_MIN_STACK`, so that
+/// variable is set while a first tree is freed here, and then put back. The library panics if
+/// it cannot start the thread, so `main` calls this only after two threads of `size` started.
+fn start_tree_dropper(size: usize) {
     let old = std::env::var_os("RUST_MIN_STACK");
-    // SAFETY: no other thread runs yet, so none reads or writes the environment meanwhile.
-    unsafe { std::env::set_var("RUST_MIN_STACK", STACK.to_string()) };
+    // SAFETY: the threads that `two_threads_start` started have ended, so no other thread runs
+    // and none reads or writes the environment meanwhile.
+    unsafe { std::env::set_var("RUST_MIN_STACK", size.to_string()) };
     drop(ra_ap_syntax::SourceFile::parse(
         "",
         ra_ap_syntax::Edition::Edition2024,
     ));
-    // SAFETY: as above; the tree thread only waits for trees.
+    // SAFETY: the tree thread now runs, but it only waits for trees and frees them, and does not
+    // read the environment.
     unsafe {
         match old {
             Some(v) => std::env::set_var("RUST_MIN_STACK", v),
