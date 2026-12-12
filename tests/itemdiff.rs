@@ -647,3 +647,21 @@ fn function_bodies_do_not_expand_macros_or_define_them_for_the_module() {
         .collect();
     assert_eq!(defs, ["f::_::In"]);
 }
+
+/// The macro matcher recurses once per step of a repetition, so a long call of a local
+/// `macro_rules!` overflowed the stack within the step budget and aborted the whole run: any
+/// command on such a repository died with "has overflowed its stack". A call of 6000 token
+/// trees takes about 18000 of the 20000 steps.
+#[test]
+fn a_long_call_of_a_local_macro_does_not_overflow_the_stack() {
+    let mac = "macro_rules! items { ($($t:tt)*) => { $($t)* }; }\n";
+    let fns: String = (0..1500).map(|i| format!("fn a{i}() {{}} ")).collect();
+    let after = format!("{mac}items! {{ {fns}}}\n");
+    let out = cli_diff(&[("src/lib.rs", mac)], &[("src/lib.rs", &after)]);
+    assert!(
+        out.contains("  + fn a1499  fn a1499()  (from a macro call)\n"),
+        "{}",
+        &out[..out.len().min(500)]
+    );
+    assert!(out.ends_with("# 1 files: 1501 added, 0 removed, 0 changed items\n"));
+}
