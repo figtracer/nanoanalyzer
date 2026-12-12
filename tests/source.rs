@@ -899,3 +899,113 @@ fn damaged_name_records_in_a_partial_clone_are_prefetched() {
         "one fetch for lib.rs and the five blobs of sub/"
     );
 }
+
+/// Combination of the store's record check with the prefetch and `item-diff`. When the
+/// symbol tree nodes of both revisions are stored, derivation reads nothing else and the
+/// prefetch plan is empty. If outline records under them are damaged, as by a crash, the diff
+/// parses those blobs again, and a partial clone fetched each one on its own from inside
+/// `cat-file`: the slow path and the gc race of na-source-1.
+#[test]
+fn damaged_outlines_under_stored_nodes_are_prefetched_for_item_diff() {
+    fn moves(dir: &Path) {
+        git(dir, &["init", "-q", "-b", "main"]);
+        // `fn x` moves from a1.rs to b.rs in the second commit, and every file changes.
+        let versions = [
+            ("pub fn x() { 1; }\n", "pub fn z1() {}\n"),
+            ("", "pub fn z2() {}\npub fn x() { 1; }\n"),
+            ("", "pub fn z3() {}\n"),
+        ];
+        for (i, (a, b)) in versions.iter().enumerate() {
+            for f in 1..=3 {
+                let x = if f == 1 { *a } else { "" };
+                fs::write(
+                    dir.join(format!("a{f}.rs")),
+                    format!("{x}pub fn a{f}_{i}() {{}}\n"),
+                )
+                .unwrap();
+            }
+            fs::write(dir.join("b.rs"), b).unwrap();
+            git(dir, &["add", "-A"]);
+            git(dir, &["commit", "-q", "-m", &format!("c{i}")]);
+        }
+    }
+    let p = Partial::with(moves);
+    p.wrap_fetches(&format!(
+        "env -u GIT_DIR git -C '{}' gc --quiet >/dev/null 2>&1",
+        p.clone.display()
+    ));
+    let store = TempDir::new().unwrap();
+    // Another clone with every blob fills the shared store for both revisions.
+    stdout(&cli(&p.full, store.path(), &[], &["index", "HEAD~2"]));
+    stdout(&cli(&p.full, store.path(), &[], &["index", "HEAD~1"]));
+    let full_store = TempDir::new().unwrap();
+    let want = stdout(&cli(
+        &p.full,
+        full_store.path(),
+        &[],
+        &["item-diff", "HEAD~2", "HEAD~1"],
+    ));
+    assert!(want.contains("> fn x  from a1.rs"), "{want}");
+    // Damage every outline record, and keep the symbol tree nodes and the name records.
+    let mut dirs = vec![store.path().to_path_buf()];
+    let mut damaged = 0;
+    while let Some(d) = dirs.pop() {
+        for e in fs::read_dir(d).unwrap() {
+            let path = e.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.components().any(|c| c.as_os_str() == "outline") {
+                fs::write(&path, b"").unwrap();
+                damaged += 1;
+            }
+        }
+    }
+    assert_eq!(damaged, 8);
+    let got = stdout(&cli(
+        &p.clone,
+        store.path(),
+        &[],
+        &["item-diff", "HEAD~2", "HEAD~1"],
+    ));
+    assert_eq!(got, want);
+    assert_eq!(
+        p.fetches(),
+        1,
+        "one fetch for the eight blobs the diff reads"
+    );
+}
+
+/// The same for the other queries: `outline`, `symbols`, `defs` and `refs` read outlines under
+/// stored nodes, and with damaged records they parsed each blob again with a fetch of its own.
+#[test]
+fn damaged_outlines_under_stored_nodes_are_prefetched_for_queries() {
+    for args in [
+        &["symbols", "HEAD~2", "f1"][..],
+        &["defs", "HEAD~2", "f1_3"],
+        &["refs", "HEAD~2", "f1_3"],
+        &["outline", "HEAD~2", "lib3.rs"],
+    ] {
+        let p = Partial::new();
+        p.wrap_fetches(&format!(
+            "env -u GIT_DIR git -C '{}' gc --quiet >/dev/null 2>&1",
+            p.clone.display()
+        ));
+        let store = TempDir::new().unwrap();
+        // Another clone with every blob fills the shared store.
+        let want = stdout(&cli(&p.full, store.path(), &[], args));
+        let mut dirs = vec![store.path().to_path_buf()];
+        while let Some(d) = dirs.pop() {
+            for e in fs::read_dir(d).unwrap() {
+                let path = e.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.components().any(|c| c.as_os_str() == "outline") {
+                    fs::write(&path, b"").unwrap();
+                }
+            }
+        }
+        let got = stdout(&cli(&p.clone, store.path(), &[], args));
+        assert_eq!(got, want, "{args:?}");
+        assert!(p.fetches() <= 1, "{args:?}: {} fetches", p.fetches());
+    }
+}
