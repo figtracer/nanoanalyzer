@@ -640,8 +640,18 @@ fn refs_in_a_partial_clone_fetches_its_blobs_in_one_fetch() {
     let store = TempDir::new().unwrap();
     // Another clone with every blob fills the shared store.
     stdout(&cli(&p.full, store.path(), &[], &["index", "HEAD~1"]));
-    let want = stdout(&cli(&p.full, store.path(), &[], &["refs", "HEAD~1", "shared"]));
-    let got = stdout(&cli(&p.clone, store.path(), &[], &["refs", "HEAD~1", "shared"]));
+    let want = stdout(&cli(
+        &p.full,
+        store.path(),
+        &[],
+        &["refs", "HEAD~1", "shared"],
+    ));
+    let got = stdout(&cli(
+        &p.clone,
+        store.path(),
+        &[],
+        &["refs", "HEAD~1", "shared"],
+    ));
     assert_eq!(got, want);
     assert_eq!(
         want.lines().filter(|l| l.contains("shared()")).count(),
@@ -760,7 +770,12 @@ fn revisions_follow_replace_grafts() {
 
     let store = TempDir::new().unwrap();
     assert_eq!(
-        stdout(&cli(repo, store.path(), &[], &["item-diff", "HEAD~1", "HEAD"])),
+        stdout(&cli(
+            repo,
+            store.path(),
+            &[],
+            &["item-diff", "HEAD~1", "HEAD"]
+        )),
         "lib.rs (modified)\n  \
          - fn old  pub fn old()\n  \
          + fn new  pub fn new()\n\
