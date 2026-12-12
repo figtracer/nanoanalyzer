@@ -61,7 +61,10 @@ each blob on its own, and each fetch can start a detached `git gc`. A fetch that
 that gc fails, because the new commit-graph names commits that the fetch's stale pack list does
 not have. The prefetch does not read the commit-graph, so a `git gc` that another process runs
 at the same time does not break it. `refs` prefetches the files it reads the same way, because
-their outlines can come from a store shared with another clone. Files other than `.rs` files
+their outlines can come from a store shared with another clone. A stored node does not mean
+that the outlines under it can be read: a damaged record reads as missing. So `item-diff`,
+`defs`, `refs` and `symbols` list the outlines they will read, and fetch the blobs of the
+missing ones in one fetch before they parse them again. Files other than `.rs` files
 are never fetched. If the remote cannot be reached, the command fails and names the remote.
 
 The parser is `ra_ap_syntax` 0.0.370 (rust-analyzer's parser), pinned exactly. Every file is

@@ -36,8 +36,8 @@ pub trait ObjectSource {
         false
     }
 
-    /// Makes the listed blobs under the tree `root` local, in one round trip where possible.
-    fn prefetch(&mut self, _root: &str, _blobs: &[ObjectId]) -> io::Result<()> {
+    /// Makes the listed blobs under the trees `roots` local, in one round trip where possible.
+    fn prefetch(&mut self, _roots: &[ObjectId], _blobs: &[ObjectId]) -> io::Result<()> {
         Ok(())
     }
 }
@@ -241,18 +241,25 @@ impl ObjectSource for GitSource {
     /// Fetches the listed blobs that are missing in one `git fetch`. Left to `cat-file`, git
     /// would fetch each blob on its own. That is slow, and each fetch can start a detached
     /// `git gc` that races with the next fetch.
-    fn prefetch(&mut self, root: &str, blobs: &[ObjectId]) -> io::Result<()> {
-        if self.promisors.is_empty() || blobs.is_empty() {
+    fn prefetch(&mut self, roots: &[ObjectId], blobs: &[ObjectId]) -> io::Result<()> {
+        if self.promisors.is_empty() || blobs.is_empty() || roots.is_empty() {
             return Ok(());
         }
         // `--missing=print` lists missing objects as `?<id>` and never fetches.
         let out = git(&self.repo)
-            .args(["rev-list", "--objects", "--missing=print", root])
+            .args([
+                "rev-list",
+                "--objects",
+                "--missing=print",
+                "--end-of-options",
+            ])
+            .args(roots)
             .stderr(Stdio::piped())
             .output()?;
         if !out.status.success() {
             return Err(io::Error::other(format!(
-                "git rev-list --missing=print {root}: {}",
+                "git rev-list --missing=print {}: {}",
+                roots.join(" "),
                 String::from_utf8_lossy(&out.stderr).trim()
             )));
         }

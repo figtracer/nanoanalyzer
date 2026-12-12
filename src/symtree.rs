@@ -242,6 +242,9 @@ pub struct Index<S> {
     pub store: Store,
     pub stats: Stats,
     pub reads: Reads,
+    /// The trees derived so far. In a partial clone, a prefetch looks for missing blobs under
+    /// them.
+    roots: Vec<ObjectId>,
 }
 
 impl<S: ObjectSource> Index<S> {
@@ -251,20 +254,47 @@ impl<S: ObjectSource> Index<S> {
             store,
             stats: Stats::default(),
             reads: Reads::default(),
+            roots: Vec::new(),
         }
     }
 
     /// Derives the symbol tree for `tree` and returns its root digest. Only trees and blobs
     /// missing from the store are read and parsed.
     pub fn derive(&mut self, tree: &str) -> io::Result<Digest> {
+        if !self.roots.iter().any(|r| r == tree) {
+            self.roots.push(tree.to_string());
+        }
+        self.prefetch_tree(tree)?;
+        Ok(self.derive_tree(tree, false)?.0)
+    }
+
+    /// In a partial clone, fetches in one round trip the blobs that deriving `tree` will parse.
+    fn prefetch_tree(&mut self, tree: &str) -> io::Result<()> {
         if self.source.partial() {
             let mut blobs = Vec::new();
             self.needed_blobs(tree, false, &mut blobs)?;
             blobs.sort_unstable();
             blobs.dedup();
-            self.source.prefetch(tree, &blobs)?;
+            self.source.prefetch(&[tree.to_string()], &blobs)?;
         }
-        Ok(self.derive_tree(tree, false)?.0)
+        Ok(())
+    }
+
+    /// In a partial clone, fetches in one round trip the blobs of the listed outlines that are
+    /// not in the store, which reading them would parse. A derived node does not mean that the
+    /// outlines under it can be read: a damaged record reads as missing.
+    pub fn prefetch_outlines(&mut self, blobs: &[ObjectId]) -> io::Result<()> {
+        if !self.source.partial() {
+            return Ok(());
+        }
+        let mut want: Vec<ObjectId> = blobs
+            .iter()
+            .filter(|b| !self.store.contains(Space::Outline, b))
+            .cloned()
+            .collect();
+        want.sort_unstable();
+        want.dedup();
+        self.source.prefetch(&self.roots, &want)
     }
 
     /// The `.rs` blobs that deriving `tree` will read: those whose outlines are not in the
@@ -379,6 +409,8 @@ impl<S: ObjectSource> Index<S> {
         if let Some(bytes) = self.store.get(Space::Symtree, tree)? {
             return Node::decode(&bytes);
         }
+        // A damaged node under a derived root: derive it again, with its prefetch.
+        self.prefetch_tree(tree)?;
         self.derive_tree(tree, false)?;
         let bytes = self
             .store
@@ -392,6 +424,7 @@ impl<S: ObjectSource> Index<S> {
         if let Some(bytes) = self.store.get(Space::Outline, blob)? {
             return Outline::decode(&bytes);
         }
+        self.prefetch_outlines(&[blob.to_string()])?;
         self.derive_blob(blob)?;
         let bytes = self
             .store

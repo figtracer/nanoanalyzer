@@ -29,7 +29,9 @@ pub fn symbols<S: ObjectSource>(
 ) -> io::Result<Vec<SymbolHit>> {
     let q = query.to_lowercase();
     let mut hits = Vec::new();
-    for (path, blob) in ix.files(tree)? {
+    let files = ix.files(tree)?;
+    ix.prefetch_outlines(&files.iter().map(|(_, b)| b.clone()).collect::<Vec<_>>())?;
+    for (path, blob) in files {
         for item in ix.outline(&blob)?.items {
             if item.kind == Kind::Use {
                 continue;
@@ -171,7 +173,9 @@ pub fn defs<S: ObjectSource>(
     let hashes: Vec<u64> = wanted.iter().map(|n| name_hash(n)).collect();
 
     let mut hits = Vec::new();
-    for (path, blob) in ix.files_where(tree, |e| hashes.iter().any(|&h| e.defs.contains(h)))? {
+    let files = ix.files_where(tree, |e| hashes.iter().any(|&h| e.defs.contains(h)))?;
+    ix.prefetch_outlines(&files.iter().map(|(_, b)| b.clone()).collect::<Vec<_>>())?;
+    for (path, blob) in files {
         let (krate, module) = module_path(&path);
         let outline = ix.outline(&blob)?;
         let defs = outline
@@ -382,7 +386,14 @@ pub fn refs<S: ObjectSource>(
     };
     let h = name_hash(name);
     let mut files = Vec::new();
-    for (path, blob) in ix.files_where(tree, |e| e.idents.contains(h))? {
+    let candidates = ix.files_where(tree, |e| e.idents.contains(h))?;
+    ix.prefetch_outlines(
+        &candidates
+            .iter()
+            .map(|(_, b)| b.clone())
+            .collect::<Vec<_>>(),
+    )?;
+    for (path, blob) in candidates {
         let outline = ix.outline(&blob)?;
         if outline.mentions(name) {
             files.push((path, blob, outline));
@@ -394,7 +405,7 @@ pub fn refs<S: ObjectSource>(
         let mut blobs: Vec<ObjectId> = files.iter().map(|(_, b, _)| b.clone()).collect();
         blobs.sort_unstable();
         blobs.dedup();
-        ix.source.prefetch(tree, &blobs)?;
+        ix.source.prefetch(&[tree.to_string()], &blobs)?;
     }
     let mut hits = Vec::new();
     for (path, blob, outline) in files {
@@ -593,8 +604,28 @@ const RENAME_MIN_KEPT: usize = 50;
 /// components.
 pub fn item_diff<S: ObjectSource>(ix: &mut Index<S>, from: &str, to: &str) -> io::Result<ItemDiff> {
     let mut d = ItemDiff::default();
-    let (mut removed, mut added) = (Vec::new(), Vec::new());
-    diff_trees(ix, from, to, "", &mut d, &mut removed, &mut added)?;
+    let mut w = Walk::default();
+    diff_trees(ix, from, to, "", &mut d, &mut w)?;
+    // In a partial clone, the outlines read below can need their blobs: fetch them at once.
+    let blobs: Vec<ObjectId> = w
+        .modified
+        .iter()
+        .flat_map(|(_, a, b)| [a.clone(), b.clone()])
+        .chain(w.removed.iter().chain(&w.added).map(|(_, b)| b.clone()))
+        .collect();
+    ix.prefetch_outlines(&blobs)?;
+    for (path, a, b) in w.modified {
+        d.outlines_read += 2;
+        let old = ix.outline(&a)?;
+        let new = ix.outline(&b)?;
+        let changes = diff_outlines(&old, &new);
+        if !changes.is_empty() {
+            d.files
+                .push(file_diff(path, FileStatus::Modified, changes, &new));
+        }
+    }
+    let removed = sides(ix, w.removed, &mut d)?;
+    let added = sides(ix, w.added, &mut d)?;
 
     let (mut r_paired, mut a_paired) = (vec![false; removed.len()], vec![false; added.len()]);
     for (r, a, kept) in pair_files(&removed, &added) {
@@ -807,14 +838,23 @@ fn file_diff(
     }
 }
 
+/// The files that differ between two trees, in walk order: `(path, old blob, new blob)` of
+/// each modified file, and `(path, blob)` of each file on one side only.
+#[derive(Default)]
+struct Walk {
+    modified: Vec<(String, ObjectId, ObjectId)>,
+    removed: Vec<(String, ObjectId)>,
+    added: Vec<(String, ObjectId)>,
+}
+
+/// Walks two trees and collects the files whose digests differ. Reads nodes, not outlines.
 fn diff_trees<S: ObjectSource>(
     ix: &mut Index<S>,
     a: &str,
     b: &str,
     prefix: &str,
     d: &mut ItemDiff,
-    removed: &mut Vec<Side>,
-    added: &mut Vec<Side>,
+    w: &mut Walk,
 ) -> io::Result<()> {
     let mut entries: BTreeMap<String, (Option<Entry>, Option<Entry>)> = BTreeMap::new();
     d.nodes_read += 2;
@@ -831,24 +871,17 @@ fn diff_trees<S: ObjectSource>(
         match pair {
             (Some(x), Some(y)) if x.digest == y.digest => {}
             (Some(x), Some(y)) if x.kind == EntryKind::Tree && y.kind == EntryKind::Tree => {
-                diff_trees(ix, &x.id, &y.id, &path, d, removed, added)?;
+                diff_trees(ix, &x.id, &y.id, &path, d, w)?;
             }
             (Some(x), Some(y)) if x.kind == EntryKind::Blob && y.kind == EntryKind::Blob => {
-                d.outlines_read += 2;
-                let old = ix.outline(&x.id)?;
-                let new = ix.outline(&y.id)?;
-                let changes = diff_outlines(&old, &new);
-                if !changes.is_empty() {
-                    d.files
-                        .push(file_diff(path, FileStatus::Modified, changes, &new));
-                }
+                w.modified.push((path, x.id, y.id));
             }
             (x, y) => {
                 if let Some(x) = x {
-                    side(ix, &x, &path, d, removed)?;
+                    side(ix, &x, &path, &mut w.removed)?;
                 }
                 if let Some(y) = y {
-                    side(ix, &y, &path, d, added)?;
+                    side(ix, &y, &path, &mut w.added)?;
                 }
             }
         }
@@ -861,27 +894,37 @@ fn side<S: ObjectSource>(
     ix: &mut Index<S>,
     e: &Entry,
     path: &str,
-    d: &mut ItemDiff,
-    out: &mut Vec<Side>,
+    out: &mut Vec<(String, ObjectId)>,
 ) -> io::Result<()> {
-    let files = match e.kind {
-        EntryKind::Blob => vec![(path.to_string(), e.id.clone())],
-        EntryKind::Tree => ix
-            .files(&e.id)?
-            .into_iter()
-            .map(|(p, id)| (join(path, &p), id))
-            .collect(),
-    };
-    for (path, blob) in files {
-        d.outlines_read += 1;
-        let outline = ix.outline(&blob)?;
-        out.push(Side {
-            path,
-            blob,
-            outline,
-        });
+    match e.kind {
+        EntryKind::Blob => out.push((path.to_string(), e.id.clone())),
+        EntryKind::Tree => out.extend(
+            ix.files(&e.id)?
+                .into_iter()
+                .map(|(p, id)| (join(path, &p), id)),
+        ),
     }
     Ok(())
+}
+
+/// Reads the outlines of files that exist on one side only.
+fn sides<S: ObjectSource>(
+    ix: &mut Index<S>,
+    files: Vec<(String, ObjectId)>,
+    d: &mut ItemDiff,
+) -> io::Result<Vec<Side>> {
+    files
+        .into_iter()
+        .map(|(path, blob)| {
+            d.outlines_read += 1;
+            let outline = ix.outline(&blob)?;
+            Ok(Side {
+                path,
+                blob,
+                outline,
+            })
+        })
+        .collect()
 }
 
 /// Item, file-level and use-edge changes between two outlines of one file. Items match by
