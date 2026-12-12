@@ -737,3 +737,33 @@ fn empty_home_does_not_put_the_store_in_the_current_directory() {
         "nanoanalyzer: neither NANOANALYZER_STORE nor HOME is set\n"
     );
 }
+
+/// The fix of na-source-3 also ran `rev-parse` without replace objects. `git replace --graft`
+/// is how git stitches histories, and `git log` and `git diff` follow it, but a revision across
+/// the graft became an unknown revision. Revisions must resolve as git resolves them; only the
+/// content read for an id must ignore replacements.
+#[test]
+fn revisions_follow_replace_grafts() {
+    let dir = TempDir::new().unwrap();
+    let repo = dir.path();
+    git(repo, &["init", "-q", "-b", "main"]);
+    fs::write(repo.join("lib.rs"), "pub fn old() {}\n").unwrap();
+    git(repo, &["add", "-A"]);
+    git(repo, &["commit", "-q", "-m", "old"]);
+    let old = git(repo, &["rev-parse", "HEAD"]);
+    git(repo, &["checkout", "-q", "--orphan", "new"]);
+    fs::write(repo.join("lib.rs"), "pub fn new() {}\n").unwrap();
+    git(repo, &["commit", "-q", "-a", "-m", "new"]);
+    let new = git(repo, &["rev-parse", "HEAD"]);
+    git(repo, &["replace", "--graft", &new, &old]);
+    assert_eq!(git(repo, &["rev-parse", "HEAD~1"]), old);
+
+    let store = TempDir::new().unwrap();
+    assert_eq!(
+        stdout(&cli(repo, store.path(), &[], &["item-diff", "HEAD~1", "HEAD"])),
+        "lib.rs (modified)\n  \
+         - fn old  pub fn old()\n  \
+         + fn new  pub fn new()\n\
+         # 1 files: 1 added, 1 removed, 0 changed items\n"
+    );
+}
