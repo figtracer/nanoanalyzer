@@ -782,6 +782,27 @@ fn item_diff_counts_field_docs_and_attrs_as_attrs() {
 }
 
 #[test]
+fn item_diff_does_not_mark_removals_for_a_macro_that_the_file_does_not_call() {
+    // reth 79d0f92910, crates/node/core/src/version.rs: a `#[macro_export]` macro that builds
+    // an expression is added and `default_reth_version_metadata` is removed. No call in the
+    // file can generate the removed function.
+    let before = "pub fn default_reth_version_metadata() -> Consts {\n    Consts { a: 1 }\n}\n";
+    let after = "#[macro_export]\nmacro_rules! reth_version_metadata {\n    () => {\n        \
+                 $crate::version::Consts { a: env!(\"A\") }\n    };\n}\n";
+    let diff = diff_files(&[("src/lib.rs", before)], &[("src/lib.rs", after)]);
+    assert_eq!(
+        summary(&diff)[0].2,
+        s(&["-default_reth_version_metadata", "+reth_version_metadata"])
+    );
+    assert!(!diff.files[0].macros_changed);
+
+    // A call of the new macro in a module, impl or trait may generate it.
+    let called = format!("{after}impl Consts {{\n    reth_version_metadata!();\n}}\n");
+    let diff = diff_files(&[("src/lib.rs", before)], &[("src/lib.rs", &called)]);
+    assert!(diff.files[0].macros_changed);
+}
+
+#[test]
 fn item_diff_marks_removals_that_macros_may_now_generate() {
     let before = "pub struct V1 { a: u8 }\npub struct V2 { a: u8, b: u8 }\npub fn keep() {}\n";
     // A macro defined in another file is not expanded.
