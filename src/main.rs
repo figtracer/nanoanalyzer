@@ -27,9 +27,21 @@ commands:
 --format json prints one JSON object for index, defs, refs and item-diff.
 The store is $NANOANALYZER_STORE, else ~/.nanoanalyzer/store.";
 
+/// Stack of the thread that runs a command. The parser recurses with the nesting of the code,
+/// and the 8 MB main thread overflowed on a file with 10000 nested parentheses. Only the
+/// pages it touches are used.
+const STACK: usize = 1 << 30;
+
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    match run(args) {
+    let result = match std::thread::Builder::new()
+        .stack_size(STACK)
+        .spawn(move || run(args))
+    {
+        Ok(t) => t.join().unwrap_or_else(|p| std::panic::resume_unwind(p)),
+        Err(e) => Err(e),
+    };
+    match result {
         Ok(code) => code,
         Err(e) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
         Err(e) => {
