@@ -41,6 +41,14 @@ pub trait ObjectSource {
     }
 }
 
+/// A git command in `repo`. Replace objects are ignored: `git replace` would make an id read
+/// another object's content, and records are stored by id for every repository.
+fn git(repo: &Path) -> Command {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C").arg(repo).env("GIT_NO_REPLACE_OBJECTS", "1");
+    cmd
+}
+
 /// Reads objects from a git repository through one long-lived `git cat-file --batch`.
 pub struct GitSource {
     repo: std::path::PathBuf,
@@ -53,9 +61,7 @@ pub struct GitSource {
 
 impl GitSource {
     pub fn open(repo: &Path) -> io::Result<GitSource> {
-        let mut child = Command::new("git")
-            .arg("-C")
-            .arg(repo)
+        let mut child = git(repo)
             .args(["cat-file", "--batch"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -73,9 +79,7 @@ impl GitSource {
 
     /// Resolves any revision to the id of its root tree.
     pub fn resolve_tree(&self, rev: &str) -> io::Result<ObjectId> {
-        let out = Command::new("git")
-            .arg("-C")
-            .arg(&self.repo)
+        let out = git(&self.repo)
             .args(["rev-parse", "--verify", "--quiet", "--end-of-options"])
             .arg(format!("{rev}^{{tree}}"))
             .output()?;
@@ -130,9 +134,7 @@ impl GitSource {
 /// The promisor remotes of a partial clone, in the order git's on-demand fetch tries them:
 /// `remote.<name>.promisor` remotes in config order, then `extensions.partialClone`.
 fn promisor_remotes(repo: &Path) -> io::Result<Vec<String>> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(repo)
+    let out = git(repo)
         .args([
             "config",
             "--get-regexp",
@@ -217,9 +219,7 @@ impl ObjectSource for GitSource {
             return Ok(());
         }
         // `--missing=print` lists missing objects as `?<id>` and never fetches.
-        let out = Command::new("git")
-            .arg("-C")
-            .arg(&self.repo)
+        let out = git(&self.repo)
             .args(["rev-list", "--objects", "--missing=print", root])
             .stderr(Stdio::piped())
             .output()?;
@@ -268,9 +268,7 @@ impl ObjectSource for GitSource {
 /// Fetches objects by id from `remote` the way git's on-demand fetch does, but without
 /// starting automatic maintenance. Returns git's error output if the fetch fails.
 fn fetch(repo: &Path, remote: &str, ids: &[&str]) -> io::Result<Option<String>> {
-    let mut child = Command::new("git")
-        .arg("-C")
-        .arg(repo)
+    let mut child = git(repo)
         .args([
             "-c",
             "fetch.negotiationAlgorithm=noop",
