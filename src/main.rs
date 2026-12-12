@@ -34,7 +34,8 @@ The store is $NANOANALYZER_STORE, else ~/.nanoanalyzer/store.";
 /// parentheses. Only the pages that a thread touches are used, but under an address-space limit
 /// (`ulimit -v`) a large stack may not fit, so `main` takes the first size for which two such
 /// stacks, of this thread and of the one on which `ra_ap_syntax` frees trees, fit with
-/// [`SPARE`] left over. If none fits, the command runs on the main thread.
+/// [`SPARE`] left over. If none fits, the command runs on the main thread, with
+/// [`MAIN_SPARE`] left over.
 const STACKS: [usize; 4] = [1 << 30, 256 << 20, 64 << 20, 16 << 20];
 
 /// Address space that must stay free beside the stacks, for the heap. glibc reserves 64 MB of
@@ -42,15 +43,34 @@ const STACKS: [usize; 4] = [1 << 30, 256 << 20, 64 << 20, 16 << 20];
 /// above each limit where the stacks fit.
 const SPARE: usize = 256 << 20;
 
+/// The stack of the main thread on Linux and macOS, unless `ulimit -s` changes it.
+const MAIN_STACK: usize = 8 << 20;
+
+/// Address space that must stay free when the command runs on the main thread, whose heap
+/// needs no reserve of its own.
+const MAIN_SPARE: usize = 128 << 20;
+
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let stack = STACKS
         .into_iter()
         .find(|&size| fits(&[size, size, SPARE]) && thread_starts(size));
-    if let Some(size) = stack {
-        // The macro matcher gets a thread only if the heap keeps its room beside it.
-        expand::set_match_thread(fits(&[size, size, MATCH_STACK, SPARE]));
-        start_tree_dropper(size);
+    // On the main thread, the tree thread gets the main thread's stack.
+    let (tree, spare) = match stack {
+        Some(size) => (size, SPARE),
+        None => (MAIN_STACK, MAIN_SPARE),
+    };
+    let started = stack.is_some() || fits(&[tree, spare]) && thread_starts(tree);
+    // The macro matcher gets a thread only if the heap keeps its room beside it.
+    expand::set_match_thread(
+        started && {
+            let mut sizes = vec![tree, MATCH_STACK, spare];
+            sizes.extend(stack);
+            fits(&sizes)
+        },
+    );
+    if started {
+        start_tree_dropper(tree);
     }
     let thread_args = args.clone();
     let spawned = stack.map(|size| {
@@ -60,6 +80,9 @@ fn main() -> ExitCode {
     });
     let result = match spawned {
         Some(Ok(t)) => t.join().unwrap_or_else(|p| std::panic::resume_unwind(p)),
+        _ if !started => Err(io::Error::other(
+            "too little address space to run (ulimit -v)",
+        )),
         _ => run(args),
     };
     match result {
