@@ -689,3 +689,19 @@ fn defs_of_a_self_path_skip_items_of_inline_modules() {
         ["src/lib.rs:3 fn A::new"]
     );
 }
+
+/// A qualified `refs` reads the segment before each `::name`. A turbofish with no segment
+/// before it, `::<T>::name`, at the very start of a file made the walk back read the token
+/// before the first one: an index underflow and a panic.
+#[test]
+fn refs_of_a_qualified_name_survive_a_turbofish_at_the_start_of_a_file() {
+    let repo = Repo::new(&[
+        ("src/odd.rs", "::<T>::target\n"),
+        (
+            "src/lib.rs",
+            "pub fn target() {}\nfn f() { A::target(); }\n",
+        ),
+    ]);
+    // The crate root's `fn target` is not `A::target`, and `::<T>::target` names no `A`.
+    assert_eq!(ref_lines(&repo, "A::target"), ["src/lib.rs:2"]);
+}
