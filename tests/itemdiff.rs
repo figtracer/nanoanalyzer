@@ -615,3 +615,35 @@ fn json_output_with_moves_is_version_2() {
         "{out}"
     );
 }
+
+#[test]
+fn function_bodies_do_not_expand_macros_or_define_them_for_the_module() {
+    // Found when merging na-queries, which walks function bodies for `defs`, with na-itemdiff,
+    // which expands calls of local macros. Items inside a body are not listed: the function's
+    // body hash covers them. A call inside a body must not add generated items.
+    let rules = "macro_rules! m { ($n:ident) => { pub struct $n; }; }\n";
+    assert_eq!(
+        generated(&format!("{rules}fn f() {{ m!(Local); }}\n")),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        changes(
+            &format!("{rules}fn f() {{}}\n"),
+            &format!("{rules}fn f() {{ m!(Local); }}\n")
+        ),
+        ["~f s=false b=true a=false"]
+    );
+    // A `macro_rules!` defined in a body is in scope only in that body, so a later call in the
+    // module does not expand with it.
+    let src = "fn f() {\n    macro_rules! m { () => { pub struct Leak; }; }\n}\nm!();\n";
+    assert_eq!(generated(src), Vec::<String>::new());
+    // A `const _` inside a body is not an item, and `defs` has no use for a definition named
+    // `_`; the items in its body are still recorded.
+    let o = outline::parse(b"fn f() { const _: () = { struct In; }; }\n");
+    let defs: Vec<String> = o
+        .defs
+        .iter()
+        .map(|d| format!("{}::{}", d.container.join("::"), d.name))
+        .collect();
+    assert_eq!(defs, ["f::_::In"]);
+}
