@@ -773,6 +773,439 @@ fn cases(src: &str, rng: &mut Rng, k: usize) -> Vec<Case> {
         });
         change("rename", at, vec![(at, 0, "_synth".into())], want);
     }
+
+    // Attributes of a listed item, and of its fields and variants, whose owner is that item.
+    let item_attrs: Vec<&SyntaxNode> = nodes
+        .iter()
+        .filter(|n| n.kind() == ATTR && !n.text().to_string().starts_with("#!"))
+        .filter(|n| {
+            n.parent().is_some_and(|p| {
+                let item = if matches!(p.kind(), RECORD_FIELD | TUPLE_FIELD | VARIANT) {
+                    p.ancestors().find(|a| INDEXED.contains(&a.kind()))
+                } else {
+                    Some(p)
+                };
+                item.is_some_and(|i| INDEXED.contains(&i.kind()) && !hidden(&i))
+            })
+        })
+        .collect();
+
+    // Two adjacent attributes swap places. The attribute hash is ordered, and the order of
+    // attribute macros and of `#[cfg]` with `#[derive]` can matter, so this is an attrs change.
+    let mut attr_swaps = Vec::new();
+    for n in &item_nodes {
+        let attrs: Vec<SyntaxNode> = n.children().filter(|c| c.kind() == ATTR).collect();
+        for w in attrs.windows(2) {
+            let (a, b) = (&w[0], &w[1]);
+            let between = &src[end(a)..start(b)];
+            if !between.trim().is_empty() || a.text() == b.text() {
+                continue;
+            }
+            attr_swaps.push((
+                head(n),
+                vec![(
+                    start(a),
+                    end(b) - start(a),
+                    format!("{}{between}{}", b.text(), a.text()),
+                )],
+            ));
+        }
+    }
+    for (at, s) in rng.sample(&attr_swaps, k) {
+        let want = item_at(at).map(|it| changed(&it, false, false, true));
+        change("attribute order", at, s, want);
+    }
+
+    // An attribute moved under `#[cfg_attr]`.
+    for a in rng.sample(&item_attrs, k) {
+        if a.text().to_string().starts_with("#[cfg_attr") {
+            continue;
+        }
+        let at = start(a);
+        // A tuple struct's fields are part of its signature, with their attributes.
+        let tuple_field = a.parent().is_some_and(|p| p.kind() == TUPLE_FIELD);
+        let want =
+            item_at(at).map(|it| changed(&it, tuple_field && it.kind == Kind::Struct, false, true));
+        change(
+            "cfg_attr",
+            at,
+            vec![
+                (at + 2, 0, "cfg_attr(synth, ".into()),
+                (end(a) - 1, 0, ")".into()),
+            ],
+            want,
+        );
+    }
+
+    // A doc comment written as a `#[doc]` attribute. rustdoc reads both the same, but the
+    // attribute hash covers tokens, so this is an attrs change (a visible over-report).
+    for t in rng.sample(&docs, k) {
+        let text = t.text().strip_prefix("///").unwrap_or_default();
+        if text.contains(['"', '\\']) {
+            continue;
+        }
+        let at = tstart(t);
+        let want = item_at(at).map(|it| changed(&it, false, false, true));
+        change(
+            "doc attribute form",
+            at,
+            vec![(at, t.text().len(), format!("#[doc = \"{text}\"]"))],
+            want,
+        );
+    }
+
+    // A restricted visibility: `pub` to `pub(crate)`, `pub(crate)` to `pub(super)`.
+    let restrict = |v: &SyntaxNode| -> String {
+        match v.text().to_string().as_str() {
+            "pub" | "pub(super)" | "pub(self)" => "pub(crate)".into(),
+            _ => "pub(super)".into(),
+        }
+    };
+    for n in rng.sample(&vis_items, k) {
+        let Some(v) = n.children().find(|c| c.kind() == VISIBILITY) else {
+            continue;
+        };
+        let at = start(&v);
+        let want = item_at(at).map(|it| changed(&it, true, false, false));
+        change(
+            "visibility restriction",
+            at,
+            vec![(at, end(&v) - at, restrict(&v))],
+            want,
+        );
+    }
+    for f in rng.sample(&fields, k) {
+        let Some(v) = f.children().find(|c| c.kind() == VISIBILITY) else {
+            continue;
+        };
+        let at = start(&v);
+        let want = item_at(at).map(|it| {
+            let in_sig = f.kind() == TUPLE_FIELD && it.kind == Kind::Struct;
+            changed(&it, in_sig, !in_sig, false)
+        });
+        change(
+            "field visibility",
+            at,
+            vec![(at, end(&v) - at, restrict(&v))],
+            want,
+        );
+    }
+
+    // A lifetime parameter of a function renamed everywhere in the function. The meaning is
+    // the same, but the signature text and the body tokens change.
+    let fns: Vec<&SyntaxNode> = item_nodes
+        .iter()
+        .copied()
+        .filter(|n| n.kind() == FN)
+        .collect();
+    let lifetime_fns: Vec<&SyntaxNode> = fns
+        .iter()
+        .copied()
+        .filter(|n| {
+            n.children()
+                .filter(|c| c.kind() == GENERIC_PARAM_LIST)
+                .any(|l| l.children().any(|p| p.kind() == LIFETIME_PARAM))
+        })
+        .collect();
+    for n in rng.sample(&lifetime_fns, k) {
+        let Some(name) = n
+            .children()
+            .filter(|c| c.kind() == GENERIC_PARAM_LIST)
+            .flat_map(|l| l.children())
+            .find(|p| p.kind() == LIFETIME_PARAM)
+            .and_then(|p| {
+                p.descendants_with_tokens()
+                    .filter_map(NodeOrToken::into_token)
+                    .find(|t| t.kind() == LIFETIME_IDENT)
+            })
+            .map(|t| t.text().to_string())
+        else {
+            continue;
+        };
+        let toks: Vec<SyntaxToken> = n
+            .descendants_with_tokens()
+            .filter_map(NodeOrToken::into_token)
+            .filter(|t| t.kind() == LIFETIME_IDENT && t.text() == name)
+            .collect();
+        let body = n
+            .children()
+            .find(|c| c.kind() == BLOCK_EXPR)
+            .map_or(end(n), |b| start(&b));
+        let s = toks.iter().any(|t| tstart(t) < body);
+        let b = toks.iter().any(|t| tstart(t) >= body);
+        let at = head(n);
+        let want = item_at(at).map(|it| changed(&it, s, b, false));
+        let splices = toks
+            .iter()
+            .map(|t| (tstart(t), t.text().len(), "'synth".to_string()))
+            .collect();
+        change("lifetime rename", at, splices, want);
+    }
+
+    // An inherent impl split in two with the same header. Its items keep their container, and
+    // the old impl pairs with the first new one, so the second one is added.
+    let splits: Vec<(usize, Vec<Splice>)> = item_nodes
+        .iter()
+        .filter(|n| n.kind() == IMPL)
+        .filter(|n| ast::Impl::cast((**n).clone()).is_some_and(|i| i.trait_().is_none()))
+        .filter_map(|n| {
+            let list = n.children().find(|c| c.kind() == ASSOC_ITEM_LIST)?;
+            let members: Vec<SyntaxNode> = list.children().collect();
+            if members.len() < 2
+                || !members
+                    .iter()
+                    .all(|m| matches!(m.kind(), FN | CONST | TYPE_ALIAS))
+            {
+                return None;
+            }
+            let header = &src[start(n)..start(&list)];
+            let cut = end(&members[members.len() / 2 - 1]);
+            Some((head(n), vec![(cut, 0, format!("\n}}\n{header}{{"))]))
+        })
+        .collect();
+    for (at, s) in rng.sample(&splits, k) {
+        let want = item_at(at).map(|it| vec![format!("+{}", it.qualified_name())]);
+        change("impl split", at, s, want);
+    }
+
+    // `use a::{b, c};` written as `use a::b; use a::c;`, and two such imports merged. The use
+    // edges stay the same.
+    let uses: Vec<&SyntaxNode> = nodes
+        .iter()
+        .filter(|n| n.kind() == USE && !hidden(n))
+        .collect();
+    let simple = |t: &SyntaxNode| {
+        t.kind() == USE_TREE
+            && !t.children().any(|c| c.kind() == USE_TREE_LIST)
+            && !t.text().to_string().starts_with("self")
+    };
+    let use_splits: Vec<(usize, Vec<Splice>)> = uses
+        .iter()
+        .filter_map(|u| {
+            let tree = u.children().find(|c| c.kind() == USE_TREE)?;
+            let list = tree.children().find(|c| c.kind() == USE_TREE_LIST)?;
+            let leaves: Vec<SyntaxNode> = list.children().collect();
+            if leaves.len() < 2 || !leaves.iter().all(simple) {
+                return None;
+            }
+            let head = &src[start(u)..start(&tree)];
+            let prefix = &src[start(&tree)..start(&list)];
+            let text: Vec<String> = leaves
+                .iter()
+                .map(|l| format!("{head}{prefix}{};", l.text()))
+                .collect();
+            Some((
+                start(u),
+                vec![(start(u), end(u) - start(u), text.join("\n"))],
+            ))
+        })
+        .collect();
+    for (at, s) in rng.sample(&use_splits, k) {
+        change("use split", at, s, Some(Vec::new()));
+    }
+    let mut use_merges = Vec::new();
+    for w in uses.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        if a.parent() != b.parent() || !src[end(a)..start(b)].trim().is_empty() {
+            continue;
+        }
+        let (Some(ta), Some(tb)) = (
+            a.children().find(|c| c.kind() == USE_TREE),
+            b.children().find(|c| c.kind() == USE_TREE),
+        ) else {
+            continue;
+        };
+        if !simple(&ta) || !simple(&tb) || src[start(a)..start(&ta)] != src[start(b)..start(&tb)] {
+            continue;
+        }
+        // With a common prefix, `use a::{b, c};`, else `use {a::b, c::d};`.
+        let (pa, pb) = (ta.text().to_string(), tb.text().to_string());
+        let tree = match (pa.rsplit_once("::"), pb.rsplit_once("::")) {
+            (Some((qa, la)), Some((qb, lb))) if qa == qb && la != lb => {
+                format!("{qa}::{{{la}, {lb}}}")
+            }
+            _ if pa.starts_with("::") || pb.starts_with("::") => continue,
+            _ => format!("{{{pa}, {pb}}}"),
+        };
+        use_merges.push((
+            start(a),
+            vec![(
+                start(a),
+                end(b) - start(a),
+                format!("{}{tree};", &src[start(a)..start(&ta)]),
+            )],
+        ));
+    }
+    for (at, s) in rng.sample(&use_merges, k) {
+        change("use merge", at, s, Some(Vec::new()));
+    }
+
+    // An inner attribute at the start of a module, impl or trait item list (attrs), or of a
+    // function body (body).
+    let inner_sites: Vec<(usize, bool)> = item_nodes
+        .iter()
+        .filter_map(|n| {
+            let list = n.children().find(|c| {
+                matches!(c.kind(), ITEM_LIST | ASSOC_ITEM_LIST)
+                    || (n.kind() == FN && c.kind() == BLOCK_EXPR)
+            })?;
+            let open = if list.kind() == BLOCK_EXPR {
+                list.children()
+                    .find(|c| c.kind() == STMT_LIST)?
+                    .first_token()?
+            } else {
+                list.first_token()?
+            };
+            (open.kind() == L_CURLY).then(|| (tstart(&open) + 1, n.kind() == FN))
+        })
+        .collect();
+    for (at, body) in rng.sample(&inner_sites, k) {
+        let want = item_at(at).map(|it| changed(&it, false, body, !body));
+        change(
+            "inner attribute",
+            at,
+            vec![(at, 0, " #![allow(unused)] ".into())],
+            want,
+        );
+    }
+
+    // A function made `unsafe`.
+    for n in rng.sample(&fns, k) {
+        let qualified = n.children_with_tokens().any(|t| {
+            matches!(
+                t.kind(),
+                UNSAFE_KW | CONST_KW | ASYNC_KW | ABI | SAFE_KW | GEN_KW
+            )
+        });
+        let Some(kw) = n
+            .children_with_tokens()
+            .filter_map(NodeOrToken::into_token)
+            .find(|t| t.kind() == FN_KW)
+        else {
+            continue;
+        };
+        if qualified {
+            continue;
+        }
+        let at = tstart(&kw);
+        let want = item_at(at).map(|it| changed(&it, true, false, false));
+        change("fn qualifier", at, vec![(at, 0, "unsafe ".into())], want);
+    }
+
+    // A literal of a function body.
+    let in_fn_body = |t: &SyntaxToken| {
+        t.parent_ancestors()
+            .find(|a| a.kind() == BLOCK_EXPR && a.parent().is_some_and(|p| p.kind() == FN))
+            .and_then(|b| b.parent())
+            .is_some_and(|f| !hidden(&f))
+    };
+    let literals: Vec<&SyntaxToken> = tokens
+        .iter()
+        .filter(|t| matches!(t.kind(), INT_NUMBER | STRING) && in_fn_body(t))
+        .collect();
+    for t in rng.sample(&literals, k) {
+        let at = tstart(t);
+        let splice = match t.kind() {
+            INT_NUMBER => (at, 0, "1".to_string()),
+            _ => match t.text().find('"') {
+                Some(q) => (at + q + 1, 0, "synth".to_string()),
+                None => continue,
+            },
+        };
+        let want = item_at(at).map(|it| changed(&it, false, true, false));
+        change("body literal", at, vec![splice], want);
+    }
+
+    // Two adjacent match arms or statements of a function body swap places.
+    let mut body_swaps = Vec::new();
+    for list in nodes.iter().filter(|n| {
+        matches!(n.kind(), MATCH_ARM_LIST | STMT_LIST)
+            && !in_tt(n)
+            && n.ancestors()
+                .find(|a| a.kind() == FN)
+                .is_some_and(|f| !hidden(&f))
+    }) {
+        let members: Vec<SyntaxNode> = list
+            .children()
+            .filter(|c| matches!(c.kind(), MATCH_ARM | LET_STMT | EXPR_STMT))
+            .collect();
+        for w in members.windows(2) {
+            let (a, b) = (&w[0], &w[1]);
+            if a.text() == b.text() || !src[end(a)..start(b)].trim().is_empty() {
+                continue;
+            }
+            body_swaps.push((
+                start(a),
+                vec![
+                    (start(a), end(a) - start(a), b.text().to_string()),
+                    (start(b), end(b) - start(b), a.text().to_string()),
+                ],
+            ));
+        }
+    }
+    for (at, s) in rng.sample(&body_swaps, k) {
+        let want = item_at(at).map(|it| changed(&it, false, true, false));
+        change("body swap", at, s, want);
+    }
+
+    // A parenthesized expression, type or pattern made a one-element tuple: `(x)` to `(x,)`.
+    let parens: Vec<&SyntaxNode> = nodes
+        .iter()
+        .filter(|n| matches!(n.kind(), PAREN_EXPR | PAREN_TYPE | PAREN_PAT) && !in_tt(n))
+        .filter(|n| {
+            n.ancestors()
+                .find(|a| a.kind() == FN)
+                .is_some_and(|f| !hidden(&f))
+        })
+        .collect();
+    for p in rng.sample(&parens, k) {
+        let Some(close) = p.last_token().filter(|t| t.kind() == R_PAREN) else {
+            continue;
+        };
+        let at = tstart(&close);
+        let f = p.ancestors().find(|a| a.kind() == FN).expect("filtered");
+        let in_body = f
+            .children()
+            .find(|c| c.kind() == BLOCK_EXPR)
+            .is_some_and(|b| start(&b) <= at);
+        let want = item_at(at).map(|it| changed(&it, !in_body, in_body, false));
+        change("one-element tuple", at, vec![(at, 0, ",".into())], want);
+    }
+
+    // A `;` added after the tail expression of a block, or removed from a final statement that
+    // is not a `return`, `break` or `continue`: the block's value changes.
+    let mut semis = Vec::new();
+    for list in nodes.iter().filter(|n| {
+        n.kind() == STMT_LIST
+            && !in_tt(n)
+            && n.ancestors()
+                .find(|a| a.kind() == FN)
+                .is_some_and(|f| !hidden(&f))
+    }) {
+        let Some(last) = list
+            .children_with_tokens()
+            .filter(|el| !el.kind().is_trivia() && !matches!(el.kind(), L_CURLY | R_CURLY))
+            .last()
+            .and_then(NodeOrToken::into_node)
+        else {
+            continue;
+        };
+        if ast::Expr::can_cast(last.kind()) {
+            if !matches!(last.kind(), RETURN_EXPR | BREAK_EXPR | CONTINUE_EXPR) {
+                semis.push((end(&last), vec![(end(&last), 0, ";".to_string())]));
+            }
+        } else if last.kind() == EXPR_STMT
+            && let Some(e) = last.children().next()
+            && !matches!(e.kind(), RETURN_EXPR | BREAK_EXPR | CONTINUE_EXPR)
+            && let Some(semi) = last.last_token().filter(|t| t.kind() == SEMICOLON)
+        {
+            semis.push((tstart(&semi), vec![(tstart(&semi), 1, String::new())]));
+        }
+    }
+    for (at, s) in rng.sample(&semis, k) {
+        let want = item_at(at).map(|it| changed(&it, false, true, false));
+        change("tail semicolon", at, s, want);
+    }
     out
 }
 
@@ -848,6 +1281,21 @@ fn synthetic_edits_give_the_right_changes() {
         "rename",
         "member swap",
         "signature type",
+        "attribute order",
+        "cfg_attr",
+        "doc attribute form",
+        "visibility restriction",
+        "field visibility",
+        "lifetime rename",
+        "impl split",
+        "use split",
+        "use merge",
+        "inner attribute",
+        "fn qualifier",
+        "body literal",
+        "body swap",
+        "one-element tuple",
+        "tail semicolon",
     ];
     for kind in kinds {
         assert!(
