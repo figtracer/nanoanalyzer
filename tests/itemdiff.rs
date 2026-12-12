@@ -266,3 +266,40 @@ fn items_moved_to_another_file_are_moves() {
          # 2 files: 1 added, 0 removed, 1 changed, 1 moved items\n"
     );
 }
+
+#[test]
+fn generated_items_are_named_like_written_items() {
+    // Reduced from reth's crates/concurrency/src/sync/iter.rs.
+    let written = "impl<T> IntoParallelIterator for Vec<T> {\n    type Item = T;\n}\n\
+                   impl<'a, T> IntoParallelIterator for &'a Option<T> {\n    type Item = &'a T;\n}\n";
+    let generated = "macro_rules! into_parallel {\n    ([$($generics:tt)*] $source:ty) => {\n        \
+                     impl<$($generics)*> IntoParallelIterator for $source {\n            \
+                     type Item = <$source as Tr>::Item;\n        }\n    };\n}\n\
+                     into_parallel!([T] Vec<T>);\ninto_parallel!(['a, T] &'a Option<T>);\n";
+    let new = outline::parse(generated.as_bytes());
+    let names: Vec<String> = new.generated.iter().map(|it| it.qualified_name()).collect();
+    assert_eq!(
+        names,
+        [
+            "impl IntoParallelIterator for Vec<T>",
+            "<Vec<T> as IntoParallelIterator>::Item",
+            "impl IntoParallelIterator for &'a Option<T>",
+            "<&'a Option<T> as IntoParallelIterator>::Item",
+        ]
+    );
+    assert_eq!(
+        new.generated[0].signature,
+        "impl<T> IntoParallelIterator for Vec<T>"
+    );
+    // The impls keep their names, so only the associated types, whose values changed, differ.
+    assert_eq!(
+        changes(written, generated),
+        [
+            "+into_parallel",
+            "+toplevel into_parallel!",
+            "+toplevel into_parallel!",
+            "~<Vec<T> as IntoParallelIterator>::Item s=true b=false a=false",
+            "~<&'a Option<T> as IntoParallelIterator>::Item s=true b=false a=false",
+        ]
+    );
+}
