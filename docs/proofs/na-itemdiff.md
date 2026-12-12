@@ -381,5 +381,6 @@ na-itemdiff-6.
   `old_signature` and totals `moved`, with `"version": 1` kept. docs/cli.md allows new fields
   without a new version, but a consumer that reads only `+`, `-` and `~` now misses moves, which
   were a `-` and a `+` before. Decide whether that is a new version.
-- `score.py --check` allows a 0.005 drop in recall, so a one-item recall loss (0.9997) passes
-  the check. The truth change in `b360de9` was made by hand, not by that tolerance.
+- `score.py --check` allowed a 0.005 drop in recall, so a one-item recall loss (0.9997)
+  passed the check. The truth change in `b360de9` was made by hand, not by that tolerance.
+  The check is exact since verify-na-itemdiff-1.
