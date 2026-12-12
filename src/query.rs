@@ -230,11 +230,22 @@ pub fn refs<S: ObjectSource>(
     ident: &str,
 ) -> io::Result<Vec<RefHit>> {
     let ident = unraw(ident);
-    let mut hits = Vec::new();
+    let mut files = Vec::new();
     for (path, blob) in ix.files(tree)? {
-        if !ix.outline(&blob)?.mentions(ident) {
-            continue;
+        if ix.outline(&blob)?.mentions(ident) {
+            files.push((path, blob));
         }
+    }
+    // The outlines can come from the store without their blobs being local, as when another
+    // clone shares the store. A partial clone then fetches the blobs read below in one fetch.
+    if ix.source.partial() {
+        let mut blobs: Vec<ObjectId> = files.iter().map(|(_, b)| b.clone()).collect();
+        blobs.sort_unstable();
+        blobs.dedup();
+        ix.source.prefetch(tree, &blobs)?;
+    }
+    let mut hits = Vec::new();
+    for (path, blob) in files {
         let bytes = ix.source.blob(&blob)?;
         let text = String::from_utf8_lossy(&bytes);
         let all: Vec<&str> = text.lines().collect();
