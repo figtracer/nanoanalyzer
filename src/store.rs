@@ -39,8 +39,8 @@ impl Store {
         }
     }
 
-    /// `$NANOANALYZER_STORE`, else `~/.nanoanalyzer/store`. An empty value counts as unset, so
-    /// it does not put the store in the current directory.
+    /// `$NANOANALYZER_STORE`, else `~/.nanoanalyzer/store`. An empty value of either variable
+    /// counts as unset, so it does not put the store in the current directory.
     pub fn default_root() -> io::Result<PathBuf> {
         if let Some(dir) = std::env::var_os("NANOANALYZER_STORE")
             && !dir.is_empty()
@@ -48,6 +48,7 @@ impl Store {
             return Ok(PathBuf::from(dir));
         }
         let home = std::env::var_os("HOME")
+            .filter(|home| !home.is_empty())
             .ok_or_else(|| io::Error::other("neither NANOANALYZER_STORE nor HOME is set"))?;
         Ok(PathBuf::from(home).join(".nanoanalyzer").join("store"))
     }
