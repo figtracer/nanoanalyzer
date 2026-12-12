@@ -1100,3 +1100,39 @@ fn cli_json_output() {
         "nanoanalyzer: --format json is not supported for outline\n"
     );
 }
+
+/// The parser recurses with the nesting of the code. On the 8 MB main thread, a file with
+/// 10000 nested parentheses overflowed the stack, and the abort stopped every command on the
+/// repository, since each command derives the whole tree.
+#[test]
+fn deeply_nested_code_does_not_overflow_the_stack() {
+    let repo = Repo::new();
+    let n = 10_000;
+    repo.write(
+        "src/lib.rs",
+        &format!(
+            "pub fn f() -> u8 {{ {}1{} }}\n",
+            "(".repeat(n),
+            ")".repeat(n)
+        ),
+    );
+    repo.commit();
+    let store = TempDir::new().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_nanoanalyzer"))
+        .arg("-C")
+        .arg(repo.path())
+        .args(["outline", "HEAD", "src/lib.rs"])
+        .env("NANOANALYZER_STORE", store.path())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{:?}: {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "    1  pub fn f() -> u8\n"
+    );
+}
