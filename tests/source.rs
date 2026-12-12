@@ -143,6 +143,40 @@ impl Partial {
         .filter_map(|l| l.strip_prefix('?').map(str::to_string))
         .collect()
     }
+
+    /// Serves the clone's fetches through a wrapper that logs each fetch and runs `shell`
+    /// before it serves. Returns the log.
+    fn wrap_fetches(&self, shell: &str) -> PathBuf {
+        let calls = self.clone.join(".git/fetches.log");
+        let wrapper = self.clone.join(".git/upload-pack.sh");
+        script(
+            &wrapper,
+            &format!(
+                "#!/bin/sh\n\
+                 echo fetch >> '{calls}'\n\
+                 {shell}\n\
+                 exec git-upload-pack \"$@\"\n",
+                calls = calls.display(),
+            ),
+        );
+        git(
+            &self.clone,
+            &[
+                "config",
+                "remote.origin.uploadpack",
+                wrapper.to_str().unwrap(),
+            ],
+        );
+        calls
+    }
+
+    /// The number of fetches logged by [`Partial::wrap_fetches`].
+    fn fetches(&self) -> usize {
+        fs::read_to_string(self.clone.join(".git/fetches.log"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    }
 }
 
 /// A blobless clone fetches each missing blob on demand, one `git fetch` per blob, from inside
@@ -553,4 +587,25 @@ fn empty_store_variable_means_the_default_store() {
     stdout(&out);
     assert_eq!(git(&repo, &["status", "--short"]), "");
     assert!(home.join(".nanoanalyzer/store").is_dir());
+}
+
+// Findings of the na-source verification (docs/proofs/verify-na-source.md).
+
+/// The prefetch is one `git fetch`, but a `git gc` started by something else (a scheduled
+/// `git maintenance`, an editor, another fetch) can still run while it does. Fetch then read
+/// the new commit-graph with a stale pack list and died with "in the commit graph file but not
+/// in the object database", so the command failed.
+#[test]
+fn partial_clone_survives_a_gc_during_the_prefetch() {
+    let p = Partial::new();
+    p.wrap_fetches(&format!(
+        "env -u GIT_DIR git -C '{}' gc --quiet >/dev/null 2>&1",
+        p.clone.display()
+    ));
+    let store = TempDir::new().unwrap();
+    let got = stdout(&cli(&p.clone, store.path(), &[], &["index", "HEAD~2"]));
+    let full_store = TempDir::new().unwrap();
+    let want = stdout(&cli(&p.full, full_store.path(), &[], &["index", "HEAD~2"]));
+    assert_eq!(got, want);
+    assert_eq!(p.fetches(), 1);
 }
