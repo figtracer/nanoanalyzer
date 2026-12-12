@@ -187,12 +187,14 @@ pub fn defs<S: ObjectSource>(
                 }
             } else if !qualifier.is_empty() {
                 (2, "path suffix")
+            } else if targets.iter().any(|t| t.matches_in_any_crate(&full, last)) {
+                (3, "use path in a crate of another name")
             } else if from == Some(path.as_str()) {
-                (3, "same file module, name imported")
+                (4, "same file module, name imported")
             } else if from_crate.as_ref() == Some(&krate) {
-                (4, "same crate")
+                (5, "same crate")
             } else {
-                (5, "name")
+                (6, "name")
             };
             hits.push((
                 demote,
@@ -245,6 +247,19 @@ impl UseTarget {
                         .is_some_and(|(c, rest)| *c == dir && eq(full, rest))
             }
         }
+    }
+}
+
+impl UseTarget {
+    /// Another crate's path whose module path after the crate name is the candidate's module
+    /// path, from the crate root. The package name, which can differ from the crate dir name,
+    /// is not in the outlines, so the crate name is not checked.
+    fn matches_in_any_crate(&self, full: &[&str], name: &str) -> bool {
+        self.name == name
+            && self.krate.is_none()
+            && self.module.split_first().is_some_and(|(_, rest)| {
+                rest.len() == full.len() && rest.iter().zip(full).all(|(a, b)| a == b)
+            })
     }
 }
 
