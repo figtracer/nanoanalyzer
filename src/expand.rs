@@ -135,10 +135,9 @@ fn token_trees(node: &SyntaxNode) -> Vec<Tt> {
         all => all,
     };
     for el in inner {
+        // Doc comments are not trivia: they stay, as `#[doc]` attributes do in rustc.
         let kind = el.kind();
-        let doc = matches!(kind, SyntaxKind::COMMENT | SyntaxKind::DOC_COMMENT)
-            && el.as_token().is_some_and(|t| is_doc_comment(t.text()));
-        if kind.is_trivia() && !doc {
+        if kind.is_trivia() {
             gap = true;
             continue;
         }
@@ -193,13 +192,6 @@ fn token_trees(node: &SyntaxNode) -> Vec<Tt> {
         }
     }
     out
-}
-
-fn is_doc_comment(text: &str) -> bool {
-    (text.starts_with("///") && !text.starts_with("////"))
-        || text.starts_with("//!")
-        || (text.starts_with("/**") && !text.starts_with("/***") && text != "/**/")
-        || text.starts_with("/*!")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
