@@ -259,7 +259,7 @@ impl<S: ObjectSource> Index<S> {
     pub fn derive(&mut self, tree: &str) -> io::Result<Digest> {
         if self.source.partial() {
             let mut blobs = Vec::new();
-            self.needed_blobs(tree, &mut blobs)?;
+            self.needed_blobs(tree, false, &mut blobs)?;
             blobs.sort_unstable();
             blobs.dedup();
             self.source.prefetch(tree, &blobs)?;
@@ -267,15 +267,24 @@ impl<S: ObjectSource> Index<S> {
         Ok(self.derive_tree(tree, false)?.0)
     }
 
-    /// The `.rs` blobs that deriving `tree` will read: those under trees that are not in the
-    /// store and whose outlines are not in the store.
-    fn needed_blobs(&mut self, tree: &str, out: &mut Vec<ObjectId>) -> io::Result<()> {
-        if self.store.contains(Space::Symtree, tree) {
+    /// The `.rs` blobs that deriving `tree` will read: those whose outlines are not in the
+    /// store, under trees that are not in the store. With `want_names`, as for a subdirectory,
+    /// a stored tree whose names record is not in the store counts too, because
+    /// [`Index::tree_names`] rebuilds the names from its files' outlines.
+    fn needed_blobs(
+        &mut self,
+        tree: &str,
+        want_names: bool,
+        out: &mut Vec<ObjectId>,
+    ) -> io::Result<()> {
+        if self.store.contains(Space::Symtree, tree)
+            && (!want_names || self.store.contains(Space::Names, tree))
+        {
             return Ok(());
         }
         for e in self.source.tree(tree)? {
             match e.kind {
-                EntryKind::Tree => self.needed_blobs(&e.id, out)?,
+                EntryKind::Tree => self.needed_blobs(&e.id, true, out)?,
                 EntryKind::Blob
                     if e.name.ends_with(".rs") && !self.store.contains(Space::Outline, &e.id) =>
                 {
