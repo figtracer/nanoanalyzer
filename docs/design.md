@@ -117,10 +117,11 @@ every entry whose digest is the same on both sides.
   written items. The expander handles literal tokens, groups, repetitions, and the fragments
   `ident`, `lifetime`, `literal`, `tt`, `block`, `vis`, `ty`, `path`, `expr`, `stmt`, `pat` and
   `pat_param`. A fragment that spans several tokens ends at the first token that may follow it
-  by the `macro_rules!` follow-set rules, so an unusual input such as a closure in an `expr`
-  can end it early. A call does not expand if a rule uses another fragment (such as `item` or
-  `meta`), if no rule matches, or if the expansion does not parse. Calls inside an expansion
-  are not expanded.
+  by the `macro_rules!` follow-set rules, outside groups, generic lists (in an `expr` or a
+  `pat`, those of a turbofish or a leading qualified path) and the parameters of a closure
+  that starts an `expr`. A call does not expand if a rule uses another fragment (such as
+  `item` or `meta`), if no rule matches, if an `expr` holds a `|` that may start a closure
+  elsewhere, or if the expansion does not parse. Calls inside an expansion are not expanded.
 - Other items made by macros, and items inside function bodies, are not listed. A macro call
   inside a `mod`, `impl` or `trait` is part of that item's body. "May now be macro-generated"
   is a hint from the same file only: a macro defined or called in another file does not set

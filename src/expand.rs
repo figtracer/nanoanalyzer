@@ -4,9 +4,11 @@
 //! The matcher supports literal tokens, delimited groups, repetitions, and the fragments
 //! `ident`, `lifetime`, `literal`, `tt`, `block`, `vis`, `ty`, `path`, `expr`, `pat`,
 //! `pat_param` and `stmt`. The fragments that span several tokens end at the first token that
-//! the follow-set rules of `macro_rules!` allow after them. Another fragment, a rule that does
-//! not parse, or a step budget that runs out stop the expansion: the call then defines no
-//! known items.
+//! the follow-set rules of `macro_rules!` allow after them, outside groups, generic lists and
+//! the parameters of a closure that starts an `expr`. Another fragment, a rule that does not
+//! parse, a `|` in an `expr` that may start a closure, or a step budget that runs out stop the
+//! expansion: the call then defines no known items. The expansion never falls back to a later
+//! rule when it cannot tell where a fragment ends, since rustc may have taken the first one.
 
 use std::{cell::Cell, collections::BTreeMap};
 
@@ -302,6 +304,10 @@ const STEP_BUDGET: u32 = 20_000;
 
 struct Matcher {
     steps: Cell<u32>,
+    /// A fragment was met whose end this module cannot find as rustc would, such as a closure
+    /// that does not start an `expr`. The expansion then gives up: trying a later rule could
+    /// generate items that rustc never generates.
+    unsure: Cell<bool>,
 }
 
 impl Matcher {
@@ -340,7 +346,7 @@ impl Matcher {
                 self.seq(rest, toks, pos + 1, b, k)
             }
             Pat::Frag(name, frag) => {
-                let len = fragment_len(*frag, toks, pos)?;
+                let len = fragment_len(*frag, toks, pos, &self.unsure)?;
                 let mut text = String::new();
                 for t in &toks[pos..pos + len] {
                     t.write(&mut text);
@@ -426,8 +432,9 @@ fn pattern_names(pats: &[Pat], out: &mut Vec<String>) {
     }
 }
 
-/// How many token trees a fragment takes at `pos`, or `None` if it does not match.
-fn fragment_len(frag: Frag, toks: &[Tt], pos: usize) -> Option<usize> {
+/// How many token trees a fragment takes at `pos`, or `None` if it does not match. Sets
+/// `unsure` if the end cannot be found as rustc finds it.
+fn fragment_len(frag: Frag, toks: &[Tt], pos: usize, unsure: &Cell<bool>) -> Option<usize> {
     let tok = toks.get(pos);
     let leaf_kind = |t: Option<&Tt>| match t {
         Some(Tt::Leaf { kind, .. }) => Some(*kind),
@@ -470,31 +477,69 @@ fn fragment_len(frag: Frag, toks: &[Tt], pos: usize) -> Option<usize> {
                 Frag::Pat => &[",", "=>", "=", "if", "in"],
                 _ => &[",", "=>", "=", "|", "if", "in"],
             };
-            let mut depth = 0i32;
+            let ty = frag == Frag::Ty;
             let mut end = pos;
+            if frag == Frag::Expr {
+                // A closure's parameters may hold commas: `|a, b| a`.
+                let mut p = pos;
+                while toks
+                    .get(p)
+                    .is_some_and(|t| t.is("move") || t.is("async") || t.is("static"))
+                {
+                    p += 1;
+                }
+                if toks.get(p).is_some_and(|t| t.is("|")) {
+                    end = (p + 1..toks.len()).find(|&i| toks[i].is("|"))? + 1;
+                }
+            }
+            // Depth in generic lists. In a type every `<` opens one. In an expression or a
+            // pattern only the `<` of a turbofish or of a qualified path at the start does,
+            // and the lists nested in it; another `<` is a comparison.
+            let mut depth = 0i32;
             while let Some(t) = toks.get(end) {
                 if depth == 0 && end > pos {
                     let stop = t.text().is_some_and(|s| stops.contains(&s))
-                        || (frag == Frag::Ty && (t.group('{').is_some() || t.group('[').is_some()));
+                        || (ty
+                            && (t.group('{').is_some()
+                                || (t.group('[').is_some() && ends_type(&toks[end - 1]))));
                     if stop {
                         break;
                     }
+                    if frag == Frag::Expr && t.is("|") {
+                        // A closure here, as in `f = |a, b| a`, cannot be told from `|` as
+                        // an operator.
+                        unsure.set(true);
+                        return None;
+                    }
                 }
-                if frag == Frag::Ty {
-                    match t.text() {
-                        Some("<") => depth += 1,
-                        Some("<<") => depth += 2,
-                        Some(">") | Some(">=") => depth -= 1,
-                        Some(">>") | Some(">>=") => depth -= 2,
-                        _ => {}
-                    }
-                    if depth < 0 {
-                        break;
-                    }
+                let generic = ty || depth > 0 || end == pos || toks[end - 1].is("::");
+                match t.text() {
+                    Some("<") if generic => depth += 1,
+                    Some("<<") if generic => depth += 2,
+                    Some(">" | ">=") if ty || depth > 0 => depth -= 1,
+                    Some(">>" | ">>=") if ty || depth > 0 => depth -= 2,
+                    _ => {}
+                }
+                if depth < 0 {
+                    break;
                 }
                 end += 1;
             }
             (end > pos).then_some(end - pos)
+        }
+    }
+}
+
+/// Whether a type can end with `t`, so that a `[` group after it is not part of the type, as
+/// it is in `&[u8]` or `&'a mut [u8]`.
+fn ends_type(t: &Tt) -> bool {
+    match t {
+        Tt::Group { open, .. } => matches!(open, '(' | '['),
+        Tt::Leaf { text, kind, .. } => {
+            matches!(
+                kind,
+                SyntaxKind::IDENT | SyntaxKind::SELF_TYPE_KW | SyntaxKind::UNDERSCORE
+            ) || matches!(text.as_str(), ">" | ">>" | "!")
         }
     }
 }
@@ -633,18 +678,23 @@ impl MacroRules {
 
     /// The source text that a call expands to, given the call's argument token tree. Rules are
     /// tried in order, as `macro_rules!` does. `None` if no rule matches, or if a rule that
-    /// comes first cannot be checked.
+    /// comes first cannot be checked, or if a fragment's end is uncertain.
     pub fn expand(&self, args: &SyntaxNode) -> Option<String> {
         let toks = token_trees(args);
         let n = toks.len();
         let m = Matcher {
             steps: Cell::new(0),
+            unsure: Cell::new(false),
         };
         for (pats, transcriber) in &self.rules {
             let pats = pats.as_ref()?;
-            if let Some(b) = m.seq(pats, &toks, 0, Binds::new(), &mut |p, b| {
+            let found = m.seq(pats, &toks, 0, Binds::new(), &mut |p, b| {
                 (p == n).then_some(b)
-            }) {
+            });
+            if m.unsure.get() {
+                return None;
+            }
+            if let Some(b) = found {
                 let mut out = String::new();
                 transcribe(transcriber, &b, &mut out)?;
                 return Some(out);
