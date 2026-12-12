@@ -62,6 +62,22 @@ pub struct GitSource {
 
 impl GitSource {
     pub fn open(repo: &Path) -> io::Result<GitSource> {
+        let out = git(repo)
+            .args(["rev-parse", "--git-dir"])
+            .stdout(Stdio::null())
+            .output()?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            let err = err.lines().next().unwrap_or_default();
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!(
+                    "{}: {}",
+                    repo.display(),
+                    err.strip_prefix("fatal: ").unwrap_or(err)
+                ),
+            ));
+        }
         let mut child = git(repo)
             .args(["cat-file", "--batch"])
             .stdin(Stdio::piped())
