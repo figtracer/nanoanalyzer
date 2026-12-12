@@ -1328,3 +1328,44 @@ fn commands_keep_room_for_the_heap_under_an_address_space_limit() {
     }
     assert!(failed.is_empty(), "{failed:#?}");
 }
+
+/// Below the limits where a command thread fits, the command ran on the main thread anyway,
+/// with no room kept for the heap, while the tree thread kept the 2 MB default stack and the
+/// macro matcher could still take 256 MB. Commands then died by a signal where f11addb gave a
+/// one-line error: out of memory, or a path of 8000 segments, which parses on the 8 MB main
+/// thread but overflows a 2 MB tree thread. Every limit from 20 MB to 1.1 GB, in 20 MB steps,
+/// must give the digest of an unlimited run or a one-line error, and the main thread must run
+/// the command at some limit below the 16 MB stacks.
+#[cfg(target_os = "linux")]
+#[test]
+fn commands_on_the_main_thread_fail_cleanly_under_an_address_space_limit() {
+    let repo = Repo::new();
+    repo.write("src/a.rs", "pub fn a() {}\n");
+    repo.write(
+        "src/p.rs",
+        &format!("pub fn p() {{ a{}; }}\n", "::a".repeat(8_000)),
+    );
+    let many: String = (0..2_000)
+        .map(|i| format!("pub fn z{i}() {{}}\n"))
+        .collect();
+    repo.write("src/z.rs", &many);
+    repo.commit();
+    let want = index_under_limit(&repo, "unlimited");
+    assert!(want.status.success());
+    let mut failed = Vec::new();
+    let mut ran = Vec::new();
+    for kb in (1..=55).map(|i| i * 20_000) {
+        let out = index_under_limit(&repo, &kb.to_string());
+        let err = String::from_utf8_lossy(&out.stderr);
+        let clean = out.status.code() == Some(1)
+            && err.starts_with("nanoanalyzer: ")
+            && err.lines().count() == 1;
+        if out.status.success() && out.stdout == want.stdout {
+            ran.push(kb);
+        } else if !clean {
+            failed.push(format!("ulimit -v {kb}: {:?}: {}", out.status, err.trim()));
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+    assert!(ran.first().is_some_and(|&kb| kb < 300_000), "{ran:?}");
+}

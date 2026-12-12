@@ -1,0 +1,53 @@
+name: proof
+on:
+  push:
+    branches: ['proof/**']
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [stateless, reth, deep, deepp, suite]
+        bin: [fix128, fix256, fix384, fix512]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - run: rustup toolchain install stable --profile minimal && rustc -vV && git --version && uname -a && nproc && free -m && cat /proc/sys/vm/max_map_count && ldd --version | head -1
+      - run: (sudo apt-get update -q >/dev/null && sudo apt-get install -y -q gdb >/dev/null || echo no gdb) && sudo mkdir -p /tmp/cores && sudo chmod 1777 /tmp/cores && sudo sysctl -w kernel.core_pattern=/tmp/cores/core.%p
+      - name: build
+        run: |
+          set -e
+          cp -r .github/r5 /tmp/r5
+          mkdir -p /tmp/bin
+          case ${{ matrix.bin }} in pre) rev=f11addb ;; tip) rev=9f93909 ;; *) rev=HEAD ;; esac
+          git worktree add --detach /tmp/src $rev
+          case ${{ matrix.bin }} in fix*) n=${{ matrix.bin }}; n=${n#fix}; sed -i "s/^const SPARE: usize = [0-9]* << 20;/const SPARE: usize = $n << 20;/; s/^const MAIN_SPARE: usize = [0-9]* << 20;/const MAIN_SPARE: usize = $((n / 2)) << 20;/" /tmp/src/src/main.rs; grep -n "SPARE: usize" /tmp/src/src/main.rs ;; esac
+          git -C /tmp/src log --oneline -1
+          if [ ${{ matrix.part }} = suite ]; then (cd /tmp/src && cargo test --locked --test index -- --nocapture 2>&1 | grep -E '^test |test result|panicked|ulimit -v|^    \"' ); exit 0; fi
+          (cd /tmp/src && CARGO_PROFILE_RELEASE_STRIP=none CARGO_PROFILE_RELEASE_DEBUG=line-tables-only CARGO_TARGET_DIR=/tmp/target cargo build --release --locked)
+          cp /tmp/target/release/nanoanalyzer /tmp/bin/na-${{ matrix.bin }}
+      - name: diag
+        if: matrix.part != 'suite'
+        run: |
+          set -e
+          case ${{ matrix.part }} in
+            stateless)
+              git clone -q --depth 30 --single-branch https://github.com/paradigmxyz/stateless /tmp/repo
+              DEFS=StatelessTrie REFS=WitnessDatabase /tmp/r5/r5diag.sh stateless /tmp/repo /tmp/r5/limits-fine.txt all /tmp/bin/na-${{ matrix.bin }} > /tmp/out.txt ;;
+            reth)
+              git clone -q --depth 30 --single-branch https://github.com/paradigmxyz/reth /tmp/repo
+              DEFS=BlockchainProvider REFS=SealedBlock /tmp/r5/r5diag.sh reth /tmp/repo /tmp/r5/limits-reth.txt all /tmp/bin/na-${{ matrix.bin }} > /tmp/out.txt ;;
+            deep)
+              /tmp/r5/mkdeep.sh /tmp/repo
+              /tmp/r5/r5diag.sh deep /tmp/repo /tmp/r5/limits-fine.txt index /tmp/bin/na-${{ matrix.bin }} > /tmp/out.txt ;;
+            deepp)
+              /tmp/r5/mkdeepp.sh /tmp/repo
+              /tmp/r5/r5diag.sh deepp /tmp/repo /tmp/r5/limits-fine.txt index /tmp/bin/na-${{ matrix.bin }} > /tmp/out.txt ;;
+          esac
+          git -C /tmp/repo log --oneline -1
+          echo "== all lines"; cat /tmp/out.txt

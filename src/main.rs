@@ -1,4 +1,5 @@
 use std::{
+    alloc::Layout,
     ffi::OsString,
     io::{self, Write},
     path::PathBuf,
@@ -6,6 +7,7 @@ use std::{
 };
 
 use nanoanalyzer::{
+    expand::{self, MATCH_STACK},
     outline::{Item, Kind, UseEdge},
     query::{self, Change, FileStatus, ItemDiff},
     source::{GitSource, name_text},
@@ -31,15 +33,43 @@ The store is $NANOANALYZER_STORE, else ~/.nanoanalyzer/store.";
 /// nesting of the code, and the 8 MB main thread overflowed on a file with 10000 nested
 /// parentheses. Only the pages that a thread touches are used, but under an address-space limit
 /// (`ulimit -v`) a large stack may not fit, so `main` takes the first size for which two such
-/// threads can start: this one and the one on which `ra_ap_syntax` frees trees. If none fits,
-/// the command runs on the main thread.
+/// stacks, of this thread and of the one on which `ra_ap_syntax` frees trees, fit with
+/// [`SPARE`] left over. If none fits, the command runs on the main thread.
 const STACKS: [usize; 4] = [1 << 30, 256 << 20, 64 << 20, 16 << 20];
+
+/// Address space that must stay free beside the stacks, for the heap. glibc reserves 64 MB of
+/// it for each thread that allocates. Without it, a command aborted on an allocation just
+/// above each limit where the stacks fit.
+const SPARE: usize = 256 << 20;
+
+/// The stack of the main thread on Linux and macOS, unless `ulimit -s` changes it.
+const MAIN_STACK: usize = 8 << 20;
+
+/// Address space that must stay free when the command runs on the main thread, whose heap
+/// needs no reserve of its own.
+const MAIN_SPARE: usize = 128 << 20;
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let stack = STACKS.into_iter().find(|&size| two_threads_start(size));
-    if let Some(size) = stack {
-        start_tree_dropper(size);
+    let stack = STACKS
+        .into_iter()
+        .find(|&size| fits(&[size, size, SPARE]) && thread_starts(size));
+    // On the main thread, the tree thread gets the main thread's stack.
+    let (tree, spare) = match stack {
+        Some(size) => (size, SPARE),
+        None => (MAIN_STACK, MAIN_SPARE),
+    };
+    let started = stack.is_some() || fits(&[tree, spare]) && thread_starts(tree);
+    // The macro matcher gets a thread only if the heap keeps its room beside it.
+    expand::set_match_thread(
+        started && {
+            let mut sizes = vec![tree, MATCH_STACK, spare];
+            sizes.extend(stack);
+            fits(&sizes)
+        },
+    );
+    if started {
+        start_tree_dropper(tree);
     }
     let thread_args = args.clone();
     let spawned = stack.map(|size| {
@@ -49,6 +79,9 @@ fn main() -> ExitCode {
     });
     let result = match spawned {
         Some(Ok(t)) => t.join().unwrap_or_else(|p| std::panic::resume_unwind(p)),
+        _ if !started => Err(io::Error::other(
+            "too little address space to run (ulimit -v)",
+        )),
         _ => run(args),
     };
     match result {
@@ -61,20 +94,34 @@ fn main() -> ExitCode {
     }
 }
 
-/// Whether two threads with stacks of `size` can run at the same time. Both have ended when
-/// this returns.
-fn two_threads_start(size: usize) -> bool {
-    let (tx, rx) = std::sync::mpsc::channel::<()>();
-    let first = std::thread::Builder::new().stack_size(size).spawn(move || {
-        let _ = rx.recv();
-    });
-    let second = first
-        .is_ok()
-        .then(|| std::thread::Builder::new().stack_size(size).spawn(|| ()));
-    drop(tx);
-    let first = first.map(|t| t.join()).is_ok();
-    let second = second.is_some_and(|t| t.map(|t| t.join()).is_ok());
-    first && second
+/// Whether blocks of these sizes fit in the address space at the same time. Each is reserved
+/// and released without being touched, as a thread's stack is reserved. Threads would measure
+/// more: glibc reserves 64 MB for each new thread that allocates.
+fn fits(sizes: &[usize]) -> bool {
+    let mut held = Vec::with_capacity(sizes.len());
+    for &size in sizes {
+        let layout = Layout::from_size_align(size, 4096).expect("valid layout");
+        // SAFETY: the layout's size is not zero.
+        let p = unsafe { std::alloc::alloc(layout) };
+        if p.is_null() {
+            break;
+        }
+        held.push((p, layout));
+    }
+    let all = held.len() == sizes.len();
+    for (p, layout) in held {
+        // SAFETY: `p` was allocated above with `layout` and not freed.
+        unsafe { std::alloc::dealloc(p, layout) };
+    }
+    all
+}
+
+/// Whether a thread with a stack of `size` starts. It has ended when this returns.
+fn thread_starts(size: usize) -> bool {
+    std::thread::Builder::new()
+        .stack_size(size)
+        .spawn(|| ())
+        .is_ok_and(|t| t.join().is_ok())
 }
 
 /// Starts the thread on which `ra_ap_syntax` frees parse trees, with a stack of `size`, the
@@ -83,10 +130,10 @@ fn two_threads_start(size: usize) -> bool {
 /// default 2 MB stack, a file of 5000 nested blocks aborted the command. The library starts the
 /// thread when it frees its first tree, with the stack size of `RUST_MIN_STACK`, so that
 /// variable is set while a first tree is freed here, and then put back. The library panics if
-/// it cannot start the thread, so `main` calls this only after two threads of `size` started.
+/// it cannot start the thread, so `main` calls this only after a thread of `size` started.
 fn start_tree_dropper(size: usize) {
     let old = std::env::var_os("RUST_MIN_STACK");
-    // SAFETY: the threads that `two_threads_start` started have ended, so no other thread runs
+    // SAFETY: the thread that `thread_starts` started has ended, so no other thread runs
     // and none reads or writes the environment meanwhile.
     unsafe { std::env::set_var("RUST_MIN_STACK", size.to_string()) };
     drop(ra_ap_syntax::SourceFile::parse(
