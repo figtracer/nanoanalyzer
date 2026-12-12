@@ -213,9 +213,12 @@ impl ObjectSource for GitSource {
                 .map(|b| format!("{b:02x}"))
                 .collect();
             rest = &rest[nul + 1 + id_len..];
-            let kind = match mode {
-                b"40000" => EntryKind::Tree,
-                b"100644" | b"100755" => EntryKind::Blob,
+            // As git's `canon_mode`: the file type bits decide, so the zero-padded `040000`
+            // of some old tools is a directory and the `100664` of early git is a file.
+            // Symlinks (120000) and submodules (160000) are not followed.
+            let kind = match octal(mode).ok_or_else(bad)? & 0o170000 {
+                0o040000 => EntryKind::Tree,
+                0o100000 => EntryKind::Blob,
                 _ => continue,
             };
             entries.push(TreeEntry {
@@ -287,6 +290,15 @@ impl ObjectSource for GitSource {
             errors.join("; ")
         )))
     }
+}
+
+/// A tree entry mode: octal digits only, as git's tree parser requires.
+fn octal(mode: &[u8]) -> Option<u32> {
+    if mode.is_empty() || !mode.iter().all(|b| (b'0'..=b'7').contains(b)) {
+        return None;
+    }
+    // Like git, keep the low bits of an overlong mode.
+    Some(mode.iter().fold(0u32, |m, b| m << 3 | u32::from(b - b'0')))
 }
 
 /// Fetches objects by id from `remote` the way git's on-demand fetch does, but without
