@@ -183,7 +183,7 @@ impl ObjectSource for GitSource {
                 return Err(bad());
             }
             let mode = &rest[..sp];
-            let name = String::from_utf8_lossy(&rest[sp + 1..nul]).into_owned();
+            let name = entry_name(&rest[sp + 1..nul]);
             let oid: String = rest[nul + 1..nul + 1 + id_len]
                 .iter()
                 .map(|b| format!("{b:02x}"))
@@ -309,6 +309,19 @@ fn fetch(repo: &Path, remote: &str, ids: &[&str]) -> io::Result<Option<String>> 
     } else {
         err.join(" ")
     }))
+}
+
+/// A tree entry name as text. Bytes that are not UTF-8 become `\xNN`, so distinct names stay
+/// distinct; a lossy decoding would map them all to U+FFFD.
+fn entry_name(bytes: &[u8]) -> String {
+    let mut name = String::with_capacity(bytes.len());
+    for chunk in bytes.utf8_chunks() {
+        name.push_str(chunk.valid());
+        for b in chunk.invalid() {
+            name.push_str(&format!("\\x{b:02x}"));
+        }
+    }
+    name
 }
 
 impl Drop for GitSource {

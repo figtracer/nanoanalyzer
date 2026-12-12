@@ -86,6 +86,11 @@ every entry whose digest is the same on both sides.
 
 ## Limits
 
+- A file or directory name that is not UTF-8 is shown with `\xNN` for each byte that is not
+  UTF-8, so `outline` takes it in that form. It can only clash with a UTF-8 name that is
+  spelled the same way in the same directory.
+- Symlinks and submodules are not followed, so a `.rs` file reached through a symlink is not
+  indexed.
 - In a treeless clone (`--filter=tree:0`), git fetches each missing tree on its own while the
   symbol tree is derived. That is slow on a large repository and can meet the `git gc` race
   that blobless clones avoid (see above). Use a blobless or a full clone.
