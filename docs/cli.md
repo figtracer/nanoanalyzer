@@ -139,7 +139,7 @@ Each change has `op` (`+`, `-` or `~`) and `kind`:
 ## Store
 
 The store is `$NANOANALYZER_STORE`, else `~/.nanoanalyzer/store`. Records are files named by
-object id under `v<INDEX_VERSION>/{outline,symtree}/`. Each record is written to a temporary
+object id under `v<INDEX_VERSION>/{outline,symtree,names}/`. Each record is written to a temporary
 file and renamed into place, so concurrent writers are safe. `INDEX_VERSION` names the encoding,
 the parser and its version, and the parse edition. A change to any of them gives new keys, and
 old records stop matching.

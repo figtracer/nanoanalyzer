@@ -9,7 +9,7 @@ use std::{
 use crate::{
     outline::{self, Item, Kind, Outline, TopLevel, UseEdge},
     source::{EntryKind, ObjectId, ObjectSource},
-    symtree::{Entry, Index, join},
+    symtree::{Entry, Index, join, name_hash},
 };
 
 #[derive(Clone, Debug)]
@@ -136,7 +136,8 @@ pub fn defs<S: ObjectSource>(
     }
 
     let mut hits = Vec::new();
-    for (path, blob) in ix.files(tree)? {
+    let h = name_hash(last);
+    for (path, blob) in ix.files_where(tree, |e| e.defs.contains(h))? {
         let (krate, module) = module_path(&path);
         let outline = ix.outline(&blob)?;
         let defs = outline
@@ -252,7 +253,8 @@ pub fn refs<S: ObjectSource>(
 ) -> io::Result<Vec<RefHit>> {
     let ident = unraw(ident);
     let mut hits = Vec::new();
-    for (path, blob) in ix.files(tree)? {
+    let h = name_hash(ident);
+    for (path, blob) in ix.files_where(tree, |e| e.idents.contains(h))? {
         if !ix.outline(&blob)?.mentions(ident) {
             continue;
         }

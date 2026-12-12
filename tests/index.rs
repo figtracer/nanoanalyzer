@@ -1020,7 +1020,7 @@ fn cli_json_output() {
             r#"{"path":"src/lib.rs","line":4,"kind":"fn","name":"b","qualified_name":"b","container":[],"#,
             r#""signature":"pub fn b()","rank":0,"reason":"same file"}],"#,
             r#""stats":{"blobs_parsed":0,"blobs_reused":0,"nodes_built":0,"nodes_reused":1,"#,
-            r#""nodes_read":6,"outlines_read":3,"blobs_read":0}}"#,
+            r#""nodes_read":6,"outlines_read":2,"blobs_read":0}}"#,
             "\n"
         )
     );
@@ -1031,7 +1031,7 @@ fn cli_json_output() {
             r#"{"version":1,"command":"refs","rev":"HEAD","ident":"b","files":[{"path":"src/lib.rs","lines":["#,
             r#"{"line":4,"text":"pub fn b() {}"},{"line":5,"text":"fn c() { let s = \"q\\\"\\\\\"; b(); }"}]}],"#,
             r#""stats":{"blobs_parsed":0,"blobs_reused":0,"nodes_built":0,"nodes_reused":1,"#,
-            r#""nodes_read":2,"outlines_read":2,"blobs_read":1}}"#,
+            r#""nodes_read":2,"outlines_read":1,"blobs_read":1}}"#,
             "\n"
         )
     );

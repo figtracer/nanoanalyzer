@@ -15,6 +15,9 @@ pub enum Space {
     Outline,
     /// Symbol tree node, keyed by tree id.
     Symtree,
+    /// Name hashes of the subtree under a symbol tree node, keyed by tree id. Only derivation
+    /// reads them, to build the parent's summaries.
+    Names,
 }
 
 impl Space {
@@ -22,6 +25,7 @@ impl Space {
         match self {
             Space::Outline => "outline",
             Space::Symtree => "symtree",
+            Space::Names => "names",
         }
     }
 }

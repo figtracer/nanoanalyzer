@@ -76,6 +76,13 @@ directory's digest is the hash of its encoded node. Nodes are stored by tree id,
 stops at the first subtree that is already in the store. `item-diff` walks both trees and skips
 every entry whose digest is the same on both sides.
 
+Each entry also carries two Bloom filters, about 12 bits per name: one over the names that
+`defs` can find under it (items, fields and variants), one over its identifiers. `defs` and
+`refs` descend only into entries whose filter contains the name, so a rare name reads a few
+nodes and outlines instead of all of them. To build a directory's filters, derivation needs
+the exact name sets of its subdirectories, so each node has a name record beside it (sorted
+64-bit name hashes, stored by tree id). Only derivation reads the name records.
+
 ## Limits
 
 - Blobless clones (`--filter=blob:none`) can fail: when git fetches a missing blob on demand
@@ -101,8 +108,13 @@ every entry whose digest is the same on both sides.
   them, because the enclosing item's hashes cover them. A macro call inside a
   `mod`, `impl` or `trait` is part of that item's body. "May now be macro-generated" is a hint
   from the same file only: a macro defined or called in another file does not set it.
-- Queries other than `item-diff` read every outline of the tree. Nodes do not yet carry
-  per-subtree summaries, such as a name index, that would let `symbols` or `refs` skip subtrees.
+- `defs` and `refs` skip the subtrees whose filters do not contain the name, but a common
+  name such as `new` is in most subtrees, so those queries still read most outlines. About
+  0.5% of the skipped checks are false positives, which cost a read but not a wrong answer.
+  `symbols` matches substrings, so it cannot use the filters and reads every outline.
+- The filters and the name records make a from-scratch store about a third larger (reth:
+  18 MB to 24 MB). A rebuilt directory node reads the outlines of its unchanged files and the
+  name records of its unchanged subdirectories, to rebuild its filters.
 
 ## Milestones
 
@@ -123,7 +135,6 @@ every entry whose digest is the same on both sides.
   records in a local directory.
 - The deterministic simulator check and the cache hit rate target of milestone 1. The tests
   check that two derivations from an empty store give byte-identical records.
-- Per-subtree summaries in symbol tree nodes, for queries that skip subtrees.
 - The semantic layer (milestone 2).
 
 ## Open questions

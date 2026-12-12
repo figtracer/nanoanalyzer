@@ -1,18 +1,26 @@
 //! Merkle symbol tree: one node per directory, stored by tree id. A node lists the `.rs` files
 //! and the non-empty subdirectories with their digests. A file's digest is the hash of its
 //! encoded outline; a directory's digest is the hash of its encoded node.
+//!
+//! Each entry also carries two Bloom filters over the names under it: the names that `defs`
+//! can find, and the identifiers that `refs` can find. A query skips an entry whose filter does
+//! not contain its name, so it reads only the subtrees and outlines that can match. To build a
+//! node's filters, derivation needs the exact name sets of its subdirectories, so each node has
+//! a [`Names`] record beside it.
 
 use std::io;
 
 use crate::{
     codec::{Reader, Writer},
-    outline::{self, Outline},
+    outline::{self, Kind, Outline},
     source::{EntryKind, ObjectId, ObjectSource},
     store::{Space, Store},
 };
 
 const MAGIC: &[u8; 4] = b"NAST";
-const FORMAT: u8 = 1;
+const FORMAT: u8 = 2;
+const NAMES_MAGIC: &[u8; 4] = b"NANM";
+const NAMES_FORMAT: u8 = 1;
 
 pub type Digest = [u8; 32];
 
@@ -22,6 +30,10 @@ pub struct Entry {
     pub kind: EntryKind,
     pub id: ObjectId,
     pub digest: Digest,
+    /// The names of items, fields and variants under the entry, as `defs` matches them.
+    pub defs: Bloom,
+    /// The identifiers under the entry, as `refs` matches them.
+    pub idents: Bloom,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -43,6 +55,8 @@ impl Node {
             });
             w.str(&e.id);
             w.fixed(&e.digest);
+            w.bytes(&e.defs.bits);
+            w.bytes(&e.idents.bits);
         }
         w.buf
     }
@@ -62,10 +76,146 @@ impl Node {
                 },
                 id: r.str()?,
                 digest: r.array()?,
+                defs: Bloom::read(&mut r)?,
+                idents: Bloom::read(&mut r)?,
             });
         }
         r.finish()?;
         Ok(Node { entries })
+    }
+}
+
+/// A Bloom filter over [`name_hash`] values. The filter of an empty set has no bits and
+/// contains nothing. It has about 12 bits per name and 5 probes, so about 0.5% false positives.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Bloom {
+    bits: Vec<u8>,
+}
+
+const BLOOM_BITS_PER_NAME: usize = 12;
+const BLOOM_PROBES: u32 = 5;
+
+impl Bloom {
+    /// The filter of a set of hashes.
+    pub fn new(hashes: &[u64]) -> Bloom {
+        if hashes.is_empty() {
+            return Bloom::default();
+        }
+        let mut bloom = Bloom {
+            bits: vec![0; (hashes.len() * BLOOM_BITS_PER_NAME).div_ceil(8).max(8)],
+        };
+        for &h in hashes {
+            for bit in probes(bloom.bits.len(), h) {
+                bloom.bits[bit / 8] |= 1 << (bit % 8);
+            }
+        }
+        bloom
+    }
+
+    /// Whether the set may contain the hash. False means it does not.
+    pub fn contains(&self, h: u64) -> bool {
+        !self.bits.is_empty()
+            && probes(self.bits.len(), h).all(|bit| self.bits[bit / 8] & (1 << (bit % 8)) != 0)
+    }
+
+    fn read(r: &mut Reader) -> io::Result<Bloom> {
+        let n = r.count()?;
+        Ok(Bloom {
+            bits: r.fixed(n)?.to_vec(),
+        })
+    }
+}
+
+/// The bit positions of a hash in a filter of `len` bytes: double hashing, each value mapped
+/// to the bit range by a multiply.
+fn probes(len: usize, h: u64) -> impl Iterator<Item = usize> {
+    let m = len as u64 * 8;
+    let (h1, h2) = (h as u32, (h >> 32) as u32 | 1);
+    (0..BLOOM_PROBES).map(move |i| {
+        let x = h1.wrapping_add(i.wrapping_mul(h2));
+        ((u64::from(x) * m) >> 32) as usize
+    })
+}
+
+/// A stable 64-bit hash of a name: FNV-1a, then the SplitMix64 finalizer to spread the bits.
+pub fn name_hash(name: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in name.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h ^= h >> 30;
+    h = h.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    h ^= h >> 27;
+    h = h.wrapping_mul(0x94d0_49bb_1331_11eb);
+    h ^ (h >> 31)
+}
+
+/// The sorted, deduplicated name hashes of a file or a subtree: the summary that its entry's
+/// filters are built from.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Names {
+    pub defs: Vec<u64>,
+    pub idents: Vec<u64>,
+}
+
+impl Names {
+    /// The names of one file. Names are matched without their raw `r#` prefix.
+    pub fn of_outline(o: &Outline) -> Names {
+        let items = o
+            .items
+            .iter()
+            .filter(|it| !matches!(it.kind, Kind::Use | Kind::Impl))
+            .map(|it| it.name.as_str());
+        let defs = items.chain(o.defs.iter().map(|d| d.name.as_str()));
+        let mut n = Names {
+            defs: defs
+                .map(|s| name_hash(s.strip_prefix("r#").unwrap_or(s)))
+                .collect(),
+            idents: o.idents.iter().map(|s| name_hash(s)).collect(),
+        };
+        n.normalize();
+        n
+    }
+
+    fn extend(&mut self, other: Names) {
+        self.defs.extend(other.defs);
+        self.idents.extend(other.idents);
+    }
+
+    fn normalize(&mut self) {
+        for v in [&mut self.defs, &mut self.idents] {
+            v.sort_unstable();
+            v.dedup();
+        }
+    }
+
+    fn encode(&self) -> Vec<u8> {
+        let mut w = Writer::default();
+        w.fixed(NAMES_MAGIC);
+        w.u8(NAMES_FORMAT);
+        for v in [&self.defs, &self.idents] {
+            w.varint(v.len() as u64);
+            for h in v {
+                w.fixed(&h.to_le_bytes());
+            }
+        }
+        w.buf
+    }
+
+    fn decode(bytes: &[u8]) -> io::Result<Names> {
+        let mut r = Reader::new(bytes);
+        r.header(NAMES_MAGIC, NAMES_FORMAT)?;
+        let mut list = || -> io::Result<Vec<u64>> {
+            let n = r.count()?;
+            (0..n).map(|_| Ok(u64::from_le_bytes(r.array()?))).collect()
+        };
+        let names = Names {
+            defs: list()?,
+            idents: list()?,
+        };
+        r.finish()?;
+        Ok(names)
     }
 }
 
@@ -107,22 +257,33 @@ impl<S: ObjectSource> Index<S> {
     /// Derives the symbol tree for `tree` and returns its root digest. Only trees and blobs
     /// missing from the store are read and parsed.
     pub fn derive(&mut self, tree: &str) -> io::Result<Digest> {
-        Ok(self.derive_tree(tree)?.0)
+        Ok(self.derive_tree(tree, false)?.0)
     }
 
-    /// Returns the digest and whether the node has any entries.
-    fn derive_tree(&mut self, tree: &str) -> io::Result<(Digest, bool)> {
+    /// Returns the digest, whether the node has any entries, and with `want_names` (or when the
+    /// node is built) the names under it.
+    fn derive_tree(
+        &mut self,
+        tree: &str,
+        want_names: bool,
+    ) -> io::Result<(Digest, bool, Option<Names>)> {
         if let Some(bytes) = self.store.get(Space::Symtree, tree)? {
             self.stats.nodes_reused += 1;
             let node = Node::decode(&bytes)?;
-            return Ok((digest(&bytes), !node.entries.is_empty()));
+            let names = if want_names {
+                Some(self.tree_names(tree, &node)?)
+            } else {
+                None
+            };
+            return Ok((digest(&bytes), !node.entries.is_empty(), names));
         }
         let mut node = Node::default();
+        let mut all = Names::default();
         for e in self.source.tree(tree)? {
-            let digest = match e.kind {
-                EntryKind::Tree => match self.derive_tree(&e.id)? {
-                    (d, true) => d,
-                    (_, false) => continue,
+            let (digest, names) = match e.kind {
+                EntryKind::Tree => match self.derive_tree(&e.id, true)? {
+                    (d, true, Some(names)) => (d, names),
+                    _ => continue,
                 },
                 EntryKind::Blob if e.name.ends_with(".rs") => self.derive_blob(&e.id)?,
                 EntryKind::Blob => continue,
@@ -132,23 +293,49 @@ impl<S: ObjectSource> Index<S> {
                 kind: e.kind,
                 id: e.id,
                 digest,
+                defs: Bloom::new(&names.defs),
+                idents: Bloom::new(&names.idents),
             });
+            all.extend(names);
         }
+        all.normalize();
+        // The names first: a node in the store means its names are there too.
+        self.store.put(Space::Names, tree, &all.encode())?;
         let bytes = node.encode();
         self.store.put(Space::Symtree, tree, &bytes)?;
         self.stats.nodes_built += 1;
-        Ok((digest(&bytes), !node.entries.is_empty()))
+        Ok((digest(&bytes), !node.entries.is_empty(), Some(all)))
     }
 
-    fn derive_blob(&mut self, blob: &str) -> io::Result<Digest> {
+    /// The names under a stored node: its names record, or if that is missing, the union of
+    /// its entries' names.
+    fn tree_names(&mut self, tree: &str, node: &Node) -> io::Result<Names> {
+        if let Some(bytes) = self.store.get(Space::Names, tree)? {
+            return Names::decode(&bytes);
+        }
+        let mut all = Names::default();
+        for e in &node.entries {
+            all.extend(match e.kind {
+                EntryKind::Tree => self.derive_tree(&e.id, true)?.2.unwrap_or_default(),
+                EntryKind::Blob => self.derive_blob(&e.id)?.1,
+            });
+        }
+        all.normalize();
+        self.store.put(Space::Names, tree, &all.encode())?;
+        Ok(all)
+    }
+
+    fn derive_blob(&mut self, blob: &str) -> io::Result<(Digest, Names)> {
         if let Some(bytes) = self.store.get(Space::Outline, blob)? {
             self.stats.blobs_reused += 1;
-            return Ok(digest(&bytes));
+            let names = Names::of_outline(&Outline::decode(&bytes)?);
+            return Ok((digest(&bytes), names));
         }
-        let bytes = outline::parse(&self.source.blob(blob)?).encode();
+        let outline = outline::parse(&self.source.blob(blob)?);
+        let bytes = outline.encode();
         self.store.put(Space::Outline, blob, &bytes)?;
         self.stats.blobs_parsed += 1;
-        Ok(digest(&bytes))
+        Ok((digest(&bytes), Names::of_outline(&outline)))
     }
 
     pub fn node(&mut self, tree: &str) -> io::Result<Node> {
@@ -156,7 +343,7 @@ impl<S: ObjectSource> Index<S> {
         if let Some(bytes) = self.store.get(Space::Symtree, tree)? {
             return Node::decode(&bytes);
         }
-        self.derive_tree(tree)?;
+        self.derive_tree(tree, false)?;
         let bytes = self
             .store
             .get(Space::Symtree, tree)?
@@ -166,9 +353,10 @@ impl<S: ObjectSource> Index<S> {
 
     pub fn outline(&mut self, blob: &str) -> io::Result<Outline> {
         self.reads.outlines += 1;
-        if self.store.get(Space::Outline, blob)?.is_none() {
-            self.derive_blob(blob)?;
+        if let Some(bytes) = self.store.get(Space::Outline, blob)? {
+            return Outline::decode(&bytes);
         }
+        self.derive_blob(blob)?;
         let bytes = self
             .store
             .get(Space::Outline, blob)?
@@ -178,8 +366,18 @@ impl<S: ObjectSource> Index<S> {
 
     /// All indexed `.rs` files under `tree` as `(path, blob id)`, in tree order.
     pub fn files(&mut self, tree: &str) -> io::Result<Vec<(String, ObjectId)>> {
+        self.files_where(tree, |_| true)
+    }
+
+    /// The indexed `.rs` files under `tree` whose entry and every ancestor entry pass `keep`,
+    /// in tree order. A subtree whose entry fails is not read.
+    pub fn files_where(
+        &mut self,
+        tree: &str,
+        keep: impl Fn(&Entry) -> bool,
+    ) -> io::Result<Vec<(String, ObjectId)>> {
         let mut out = Vec::new();
-        self.collect_files(tree, "", &mut out)?;
+        self.collect_files(tree, "", &keep, &mut out)?;
         Ok(out)
     }
 
@@ -187,12 +385,16 @@ impl<S: ObjectSource> Index<S> {
         &mut self,
         tree: &str,
         prefix: &str,
+        keep: &impl Fn(&Entry) -> bool,
         out: &mut Vec<(String, ObjectId)>,
     ) -> io::Result<()> {
         for e in self.node(tree)?.entries {
+            if !keep(&e) {
+                continue;
+            }
             let path = join(prefix, &e.name);
             match e.kind {
-                EntryKind::Tree => self.collect_files(&e.id, &path, out)?,
+                EntryKind::Tree => self.collect_files(&e.id, &path, keep, out)?,
                 EntryKind::Blob => out.push((path, e.id)),
             }
         }
