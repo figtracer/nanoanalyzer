@@ -541,3 +541,24 @@ fn defs_finds_trait_impl_items_by_the_trait_path() {
         ["src/lib.rs:3 fn <Wrap as Default>::default"]
     );
 }
+
+#[test]
+fn refs_of_a_module_qualified_name_keep_bare_uses() {
+    let repo = Repo::new(&[
+        ("src/lib.rs", "pub mod net;\n"),
+        ("src/net.rs", "pub fn connect() {}\n"),
+        (
+            "src/main.rs",
+            "use crate::net::connect;\nfn main() {\n    connect();\n    crate::net::connect();\n}\n",
+        ),
+    ]);
+    let all = [
+        "src/main.rs:1",
+        "src/main.rs:3",
+        "src/main.rs:4",
+        "src/net.rs:1",
+    ];
+    assert_eq!(ref_lines(&repo, "net::connect"), all);
+    assert_eq!(ref_lines(&repo, "crate::net::connect"), all);
+    assert_eq!(ref_lines(&repo, "crate::connect"), all);
+}
