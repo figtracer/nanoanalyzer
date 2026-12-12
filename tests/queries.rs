@@ -339,3 +339,25 @@ fn defs_prefers_an_import_over_a_same_file_module_of_that_name() {
         ["src/recover.rs:1 fn recover", "src/lib.rs:1 mod recover"]
     );
 }
+
+#[test]
+fn defs_follows_a_use_path_into_a_crate_whose_dir_has_another_name() {
+    // The package `my_fixtures` lives in `crates/fixtures-dir`; only Cargo.toml says so.
+    let repo = Repo::new(&[
+        ("aaa/src/lib.rs", "pub fn load() {}\n"),
+        ("crates/fixtures-dir/src/lib.rs", "pub mod fixture;\n"),
+        ("crates/fixtures-dir/src/fixture.rs", "pub fn load() {}\n"),
+        ("crates/fixtures-dir/src/other.rs", "pub fn load() {}\n"),
+        (
+            "runner/tests/run.rs",
+            "use my_fixtures::fixture::load;\nfn main() { load(); }\n",
+        ),
+    ]);
+    let hits = repo.defs("load", Some("runner/tests/run.rs"));
+    assert_eq!(
+        hit_text(&hits[0]),
+        "crates/fixtures-dir/src/fixture.rs:1 fn load"
+    );
+    assert_eq!(hits[0].reason, "use path in a crate of another name");
+    assert_eq!(hits.len(), 3);
+}
