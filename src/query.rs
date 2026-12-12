@@ -138,10 +138,26 @@ pub fn defs<S: ObjectSource>(
     let mut hits = Vec::new();
     for (path, blob) in ix.files(tree)? {
         let (krate, module) = module_path(&path);
-        for item in ix.outline(&blob)?.items {
+        let outline = ix.outline(&blob)?;
+        let defs = outline
+            .defs
+            .iter()
+            .filter(|d| unraw(&d.name) == last)
+            .map(|d| (d.to_item(), true));
+        let items = outline.items.into_iter().map(|it| (it, false));
+        for (item, inner) in items.chain(defs) {
             if unraw(&item.name) != last || matches!(item.kind, Kind::Use | Kind::Impl) {
                 continue;
             }
+            // Within a rank, a field after the others when the name is a path, because a path
+            // cannot name a field, and an item inside a body last, because only that body
+            // sees it.
+            let demote = match item.kind {
+                Kind::Field if !qualifier.is_empty() => 1,
+                Kind::Field | Kind::Variant => 0,
+                _ if inner => 2,
+                _ => 0,
+            };
             let full: Vec<&str> = module
                 .iter()
                 .map(String::as_str)
@@ -166,16 +182,21 @@ pub fn defs<S: ObjectSource>(
             } else {
                 (4, "name")
             };
-            hits.push(DefHit {
-                path: path.clone(),
-                item,
-                rank,
-                reason,
-            });
+            hits.push((
+                demote,
+                DefHit {
+                    path: path.clone(),
+                    item,
+                    rank,
+                    reason,
+                },
+            ));
         }
     }
-    hits.sort_by(|a, b| (a.rank, &a.path, a.item.line).cmp(&(b.rank, &b.path, b.item.line)));
-    Ok(hits)
+    hits.sort_by(|(da, a), (db, b)| {
+        (a.rank, da, &a.path, a.item.line).cmp(&(b.rank, db, &b.path, b.item.line))
+    });
+    Ok(hits.into_iter().map(|(_, h)| h).collect())
 }
 
 /// The definition one `use` edge of the `from` file points at.

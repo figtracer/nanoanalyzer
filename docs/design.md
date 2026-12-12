@@ -65,8 +65,10 @@ inner attributes of an item list, so a doc edit on a field is not a body change.
 comma before a closing bracket is not hashed, so rustfmt's reflows are not changes. The outline
 also lists the `mod` declarations, the `use` edges (one per leaf of a use tree), the file-level
 code outside every item (each inner attribute, `extern crate`, macro call and extern block, with
-a label and a token hash), and the sorted set of identifiers in the file. The encoding is a
-versioned binary format.
+a label and a token hash), and the sorted set of identifiers in the file. For `defs`, it also
+lists the named fields, the enum variants and the items inside function bodies and other
+expressions, each with kind, name, container, line and signature. Their container is the struct,
+enum or variant, or the enclosing function. The encoding is a versioned binary format.
 
 A symbol tree node lists the `.rs` files and the subdirectories that contain `.rs` files, each
 with its object id and digest. A file's digest is the BLAKE3 hash of its encoded outline. A
@@ -94,7 +96,9 @@ every entry whose digest is the same on both sides.
   file is paired only with an added file, so code moved into a file that already existed shows
   as removed and added.
 - A trailing comma is not hashed, so `(x)` and `(x,)` give the same hash.
-- Items made by macros and items inside function bodies are not listed. A macro call inside a
+- Items made by macros are not listed. Items inside function bodies and other expressions, named
+  fields and enum variants are recorded for `defs` only: `outline` and `item-diff` do not list
+  them, because the enclosing item's hashes cover them. A macro call inside a
   `mod`, `impl` or `trait` is part of that item's body. "May now be macro-generated" is a hint
   from the same file only: a macro defined or called in another file does not set it.
 - Queries other than `item-diff` read every outline of the tree. Nodes do not yet carry
