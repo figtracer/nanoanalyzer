@@ -357,7 +357,7 @@ impl Builder {
                 ast::Item::Enum(it) => self.named(Kind::Enum, &it, container),
                 ast::Item::Union(it) => self.named(Kind::Union, &it, container),
                 ast::Item::TypeAlias(it) => self.named(Kind::Type, &it, container),
-                ast::Item::Const(it) => self.named(Kind::Const, &it, container),
+                ast::Item::Const(it) => self.constant(&it, container),
                 ast::Item::Static(it) => self.named(Kind::Static, &it, container),
                 ast::Item::MacroRules(it) => {
                     self.named(Kind::MacroRules, &it, container);
@@ -461,7 +461,7 @@ impl Builder {
         for item in items {
             match item {
                 ast::AssocItem::Fn(it) => self.named(Kind::Fn, &it, container),
-                ast::AssocItem::Const(it) => self.named(Kind::Const, &it, container),
+                ast::AssocItem::Const(it) => self.constant(&it, container),
                 ast::AssocItem::TypeAlias(it) => self.named(Kind::Type, &it, container),
                 ast::AssocItem::MacroCall(it) => self.expand_call(&it, container),
             }
@@ -567,6 +567,16 @@ impl Builder {
     fn named(&mut self, kind: Kind, it: &impl HasName, container: &[String]) {
         if let Some(name) = it.name() {
             self.push(kind, name.text().to_string(), it.syntax(), container);
+        }
+    }
+
+    /// Records a `const`. An unnamed one, `const _`, is listed under the name `_`, so edits to
+    /// it, such as a static assertion, are compared like other items.
+    fn constant(&mut self, it: &ast::Const, container: &[String]) {
+        if it.name().is_some() {
+            self.named(Kind::Const, it, container);
+        } else if it.underscore_token().is_some() {
+            self.push(Kind::Const, "_".to_string(), it.syntax(), container);
         }
     }
 

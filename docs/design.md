@@ -56,7 +56,7 @@ the blob bytes only.
 
 An outline holds, for each item (`fn`, `struct`, `enum`, `union`, `trait`, `impl`, `type`,
 `const`, `static`, `mod`, `macro_rules`, `macro`, `use`): kind, name, container path, byte span,
-line, signature and first doc line. It also holds a hash of the body tokens and a hash of the
+line, signature and first doc line. An unnamed `const _` is listed under the name `_`. It also holds a hash of the body tokens and a hash of the
 attribute and doc comment tokens. The container path has inline modules, `Type` for an inherent
 impl, `<Type as Trait>` for a trait impl, and the trait for trait items. The signature is the
 header without its body, normalized so that one-line and multi-line layouts give the same text.
