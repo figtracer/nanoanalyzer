@@ -288,6 +288,17 @@ fn write_item_diff_text(out: &mut impl Write, diff: &ItemDiff) -> io::Result<()>
                     }
                     writeln!(out, "  :{}{}", new.line, origin(new))?;
                 }
+                Change::Moved { from, old, new, .. } => {
+                    write!(out, "  > {}", label(new))?;
+                    let parts = changed_parts(c);
+                    if !parts.is_empty() {
+                        write!(out, " [{}]", parts.join(", "))?;
+                    }
+                    if old.signature != new.signature {
+                        write!(out, "  `{}` -> `{}`", old.signature, new.signature)?;
+                    }
+                    writeln!(out, "  from {from}  :{}{}", new.line, origin(new))?;
+                }
                 Change::UseAdded(u) => writeln!(out, "  + use {}", use_text(u))?,
                 Change::UseRemoved(u) => writeln!(out, "  - use {}", use_text(u))?,
                 Change::TopLevelAdded(t) => writeln!(out, "  + toplevel {}  :{}", t.label, t.line)?,
@@ -309,9 +320,13 @@ fn write_item_diff_text(out: &mut impl Write, diff: &ItemDiff) -> io::Result<()>
         }
     }
     let (added, removed, changed) = diff.totals();
+    let moved = match diff.moved() {
+        0 => String::new(),
+        n => format!(", {n} moved"),
+    };
     writeln!(
         out,
-        "# {} files: {added} added, {removed} removed, {changed} changed items",
+        "# {} files: {added} added, {removed} removed, {changed} changed{moved} items",
         diff.files.len()
     )
 }
@@ -362,6 +377,18 @@ fn write_item_diff_json(
                         new.generated,
                         js_list(changed_parts(c))
                     ),
+                    Change::Moved { from, old, new, .. } => format!(
+                        "{{\"op\":\">\",{},\"from\":{},\"old_qualified_name\":{},\"signature\":{},\"old_signature\":{},\"line\":{},\"old_line\":{},\"generated\":{},\"changed\":{}}}",
+                        item_json(new),
+                        js(from),
+                        js(&old.qualified_name()),
+                        js(&new.signature),
+                        js(&old.signature),
+                        new.line,
+                        old.line,
+                        new.generated,
+                        js_list(changed_parts(c))
+                    ),
                     Change::UseAdded(u) | Change::UseRemoved(u) => format!(
                         "{{\"op\":\"{}\",\"kind\":\"use\",\"path\":{},\"alias\":{},\"glob\":{},\"container\":{},\"line\":{}}}",
                         if matches!(c, Change::UseAdded(_)) { '+' } else { '-' },
@@ -398,11 +425,12 @@ fn write_item_diff_json(
     writeln!(
         out,
         "{{\"version\":{JSON_VERSION},\"command\":\"item-diff\",\"from\":{},\"to\":{},\"files\":[{}],\
-         \"totals\":{{\"files\":{},\"added\":{added},\"removed\":{removed},\"changed\":{changed}}},\"stats\":{}}}",
+         \"totals\":{{\"files\":{},\"added\":{added},\"removed\":{removed},\"changed\":{changed},\"moved\":{}}},\"stats\":{}}}",
         js(from),
         js(to),
         files.join(","),
         diff.files.len(),
+        diff.moved(),
         stats_json(stats, Some(diff))
     )
 }
@@ -418,14 +446,17 @@ fn status_str(s: &FileStatus) -> &'static str {
 
 /// The parts of a changed item that differ: `signature`, `body` and `attrs`, in that order.
 fn changed_parts(c: &Change) -> Vec<&'static str> {
-    let Change::Changed {
-        signature,
-        body,
-        attrs,
-        ..
-    } = c
-    else {
-        return Vec::new();
+    let (signature, body, attrs) = match c {
+        Change::Changed {
+            signature,
+            body,
+            attrs,
+            ..
+        } => (signature, body, attrs),
+        Change::Moved {
+            signature, attrs, ..
+        } => (signature, &false, attrs),
+        _ => return Vec::new(),
     };
     [
         (*signature, "signature"),

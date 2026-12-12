@@ -92,10 +92,14 @@ every entry whose digest is the same on both sides.
   left over then match with generic arguments removed from the key, so `impl Foo` and
   `impl<T> Foo<T>` are one impl. This can also pair `impl Foo<A>` with `impl Foo<B>` when one
   replaces the other.
-- A renamed item, or an item moved to another file, is a removal and an addition. In a split,
-  only the new file with the largest share of the old file's item names is paired with it. A
-  file is paired only with an added file, so code moved into a file that already existed shows
-  as removed and added.
+- A renamed item is a removal and an addition. In a split, only the new file with the largest
+  share of the old file's item names is paired with it, and a file is paired only with an
+  added file.
+- An item removed from one file and added to another, with the same kind, container (generic
+  arguments aside), name and body hash, is a move, whatever the files' status. The pair must be
+  the only removed and the only added item with that key, so moves of several items that look
+  the same, such as two empty `fn new() {}` of the same container, stay removals and additions.
+  A move with a new body is a removal and an addition. A `mod` is never a move.
 - Inside a macro's token tree the syntax is unknown, so a one-element tuple is recognized by
   shape: a parenthesized group with one comma at its end and no name, `>`, `)`, `]` or `!`
   right before it.

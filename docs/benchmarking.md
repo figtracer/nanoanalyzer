@@ -50,14 +50,16 @@ op	file	kind	name	changes
 R	crates/tries/src/default.rs	file	crates/stateless/src/trie.rs	-
 ```
 
-- `op` is `+`, `-`, `~`, or `R` for a file pair (renamed or moved with edits).
+- `op` is `+`, `-`, `~`, `>` for an item moved from another file (listed under the new file
+  only), or `R` for a file pair (renamed or moved with edits).
 - `file` is the path in the new revision; for a removed file, the old path. Items of a renamed
   file are under the new path.
 - `kind` is the item kind as `item-diff` names it, `toplevel` for file-level code, or `file`
   for a file pair.
 - `name` is the qualified name, the `toplevel` label, or for `R` the old path. Whitespace does
   not count when names are compared.
-- `changes` is a comma-separated subset of `signature`, `body`, `attrs` for `~`, else `-`.
+- `changes` is a comma-separated subset of `signature`, `body`, `attrs` for `~`, of
+  `signature`, `attrs` for `>` (`-` if neither changed), else `-`.
 
 Lines that start with `#` are comments. Every judgment call has a comment above its lines
 that says why. `use` edges are not scored.
@@ -68,7 +70,7 @@ one function are two entries. It reports:
 - precision: matched entries divided by reported entries;
 - recall: matched entries divided by truth entries;
 - op accuracy: matched entries with the same `op`;
-- change-type accuracy: matched `~` entries with the same `changes`.
+- change-type accuracy: matched `~` and `>` entries with the same `changes`.
 
 For each commit it also prints the false positives (FP), false negatives (FN) and matched
 entries with a wrong op or change types.

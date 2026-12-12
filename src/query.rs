@@ -277,6 +277,16 @@ pub enum Change {
         body: bool,
         attrs: bool,
     },
+    /// An item that left another file and arrived in this one with the same kind, container,
+    /// name and body. `from` is the other file's old path. The flags say whether the
+    /// signature or the attributes changed on the way.
+    Moved {
+        from: String,
+        old: Item,
+        new: Item,
+        signature: bool,
+        attrs: bool,
+    },
     UseAdded(UseEdge),
     UseRemoved(UseEdge),
     TopLevelAdded(TopLevel),
@@ -318,10 +328,19 @@ impl ItemDiff {
                 Change::Added(_) | Change::TopLevelAdded(_) => n.0 += 1,
                 Change::Removed(_) | Change::TopLevelRemoved(_) => n.1 += 1,
                 Change::Changed { .. } | Change::TopLevelChanged { .. } => n.2 += 1,
-                Change::UseAdded(_) | Change::UseRemoved(_) => {}
+                Change::Moved { .. } | Change::UseAdded(_) | Change::UseRemoved(_) => {}
             }
         }
         n
+    }
+
+    /// Items moved between files, counted once each.
+    pub fn moved(&self) -> usize {
+        self.files
+            .iter()
+            .flat_map(|f| &f.changes)
+            .filter(|c| matches!(c, Change::Moved { .. }))
+            .count()
     }
 }
 
@@ -372,9 +391,75 @@ pub fn item_diff<S: ObjectSource>(ix: &mut Index<S>, from: &str, to: &str) -> io
             diff_outlines(&empty, &s.outline),
         ));
     }
+    find_moves(&mut d.files);
     d.files
         .sort_by(|a, b| a.path.split('/').cmp(b.path.split('/')));
     Ok(d)
+}
+
+/// Turns an item removed from one file and an item added to another into one move, when
+/// they have the same kind, container (generic arguments aside), name and body hash, and no
+/// other removed or added item has that key. A module is never a move: its body hash leaves
+/// out its items. A modified file left with no changes is dropped.
+fn find_moves(files: &mut Vec<FileDiff>) {
+    type Key = (Kind, Vec<String>, String, [u8; 16]);
+    let key = |it: &Item| -> Key {
+        let container = it.container.iter().map(|s| strip_generics(s)).collect();
+        (it.kind, container, strip_generics(&it.name), it.body_hash)
+    };
+    let mut removed: BTreeMap<Key, Vec<(usize, usize)>> = BTreeMap::new();
+    let mut added: BTreeMap<Key, Vec<(usize, usize)>> = BTreeMap::new();
+    for (fi, f) in files.iter().enumerate() {
+        for (ci, c) in f.changes.iter().enumerate() {
+            match c {
+                Change::Removed(it) if it.kind != Kind::Mod => {
+                    removed.entry(key(it)).or_default().push((fi, ci))
+                }
+                Change::Added(it) if it.kind != Kind::Mod => {
+                    added.entry(key(it)).or_default().push((fi, ci))
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut dropped = BTreeSet::new();
+    for (k, rs) in &removed {
+        let (&[r], Some(&[a])) = (rs.as_slice(), added.get(k).map(Vec::as_slice)) else {
+            continue;
+        };
+        if r.0 == a.0 {
+            continue;
+        }
+        let (Change::Removed(old), Change::Added(new)) =
+            (&files[r.0].changes[r.1], &files[a.0].changes[a.1])
+        else {
+            unreachable!("indexed above");
+        };
+        let from = match &files[r.0].status {
+            FileStatus::Renamed { from, .. } => from.clone(),
+            _ => files[r.0].path.clone(),
+        };
+        let moved = Change::Moved {
+            from,
+            signature: old.signature != new.signature,
+            attrs: old.attr_hash != new.attr_hash,
+            old: old.clone(),
+            new: new.clone(),
+        };
+        files[a.0].changes[a.1] = moved;
+        dropped.insert(r);
+    }
+    if dropped.is_empty() {
+        return;
+    }
+    for (fi, f) in files.iter_mut().enumerate() {
+        let mut ci = 0;
+        f.changes.retain(|_| {
+            ci += 1;
+            !dropped.contains(&(fi, ci - 1))
+        });
+    }
+    files.retain(|f| f.status != FileStatus::Modified || !f.changes.is_empty());
 }
 
 /// Pairs removed and added files as renames and returns `(removed, added, kept)`. Files with

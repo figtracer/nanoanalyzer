@@ -578,6 +578,16 @@ fn summary(diff: &ItemDiff) -> Vec<(String, FileStatus, Vec<String>)> {
                     } => {
                         format!("~{} s={signature} b={body} a={attrs}", new.qualified_name())
                     }
+                    Change::Moved {
+                        from,
+                        new,
+                        signature,
+                        attrs,
+                        ..
+                    } => format!(
+                        ">{} from {from} s={signature} a={attrs}",
+                        new.qualified_name()
+                    ),
                     Change::UseAdded(u) => format!("+use {}", u.path),
                     Change::UseRemoved(u) => format!("-use {}", u.path),
                     Change::TopLevelAdded(t) => format!("+toplevel {}", t.label),
@@ -644,16 +654,17 @@ fn item_diff_pairs_edited_renames_and_splits() {
     assert_eq!(
         summary(&diff),
         vec![
+            // Items that keep their body in another file are moves.
+            ("src/gone.rs".into(), FileStatus::Removed, s(&["-y", "-w"])),
             (
-                "src/gone.rs".into(),
-                FileStatus::Removed,
-                s(&["-x", "-y", "-w"])
+                "src/other.rs".into(),
+                FileStatus::Added,
+                s(&[">x from src/gone.rs s=false a=false", "+z"])
             ),
-            ("src/other.rs".into(), FileStatus::Added, s(&["+x", "+z"])),
             (
                 "tests/it/eth/nodes.rs".into(),
                 FileStatus::Added,
-                s(&["+d", "+e"])
+                s(&[">d from tests/it/eth.rs s=false a=false", "+e"])
             ),
             (
                 "tests/it/eth/wire.rs".into(),
@@ -664,7 +675,6 @@ fn item_diff_pairs_edited_renames_and_splits() {
                 s(&[
                     "-use std::io",
                     "+use super::helpers",
-                    "-d",
                     "~c s=false b=true a=false"
                 ])
             ),
@@ -1022,7 +1032,7 @@ fn cli_json_output() {
             r#""signature":"pub fn a(x: u64)","old_signature":"pub fn a(x: u32)","line":3,"generated":false,"changed":["signature"]}"#,
             r#"],"use_edges":0},"#,
             r#"{"path":"src/new.rs","status":"renamed","renamed_from":"src/old.rs","kept":null,"changes":[],"use_edges":0}],"#,
-            r#""totals":{"files":2,"added":3,"removed":1,"changed":1},"#,
+            r#""totals":{"files":2,"added":3,"removed":1,"changed":1,"moved":0},"#,
             r#""stats":{"blobs_parsed":3,"blobs_reused":1,"nodes_built":4,"nodes_reused":0,"nodes_read":4,"outlines_read":4}}"#,
             "\n"
         )

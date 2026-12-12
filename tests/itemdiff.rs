@@ -30,6 +30,16 @@ fn compact(c: &Change) -> String {
             attrs,
             ..
         } => format!("~{} s={signature} b={body} a={attrs}", new.qualified_name()),
+        Change::Moved {
+            from,
+            new,
+            signature,
+            attrs,
+            ..
+        } => format!(
+            ">{} from {from} s={signature} a={attrs}",
+            new.qualified_name()
+        ),
         Change::UseAdded(u) => format!("+use {}", u.path),
         Change::UseRemoved(u) => format!("-use {}", u.path),
         Change::TopLevelAdded(t) => format!("+toplevel {}", t.label),
