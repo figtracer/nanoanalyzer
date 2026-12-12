@@ -1,0 +1,45 @@
+name: proof
+on:
+  push:
+    branches: ['proof/**']
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [stateless, reth, deep]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - run: rustup toolchain install stable --profile minimal && rustc -vV && git --version && uname -a && nproc && free -m
+      - name: build f11addb (pre) and this commit (tip)
+        run: |
+          set -e
+          cp -r .github/r5 /tmp/r5
+          mkdir -p /tmp/bin
+          cargo build --release --locked && cp target/release/nanoanalyzer /tmp/bin/na-tip
+          git worktree add --detach /tmp/pre f11addb
+          (cd /tmp/pre && CARGO_TARGET_DIR=/tmp/target-pre cargo build --release --locked) && cp /tmp/target-pre/release/nanoanalyzer /tmp/bin/na-pre
+          ls -la /tmp/bin
+      - name: diag
+        run: |
+          set -e
+          case ${{ matrix.part }} in
+            stateless)
+              git clone -q --depth 30 --single-branch https://github.com/paradigmxyz/stateless /tmp/repo
+              git -C /tmp/repo log --oneline -1
+              DEFS=StatelessTrie REFS=WitnessDatabase /tmp/r5/r5diag.sh stateless /tmp/repo /tmp/r5/limits-real.txt all /tmp/bin/na-pre /tmp/bin/na-tip | tee /tmp/out.txt ;;
+            reth)
+              git clone -q --depth 30 --single-branch https://github.com/paradigmxyz/reth /tmp/repo
+              git -C /tmp/repo log --oneline -1
+              DEFS=BlockchainProvider REFS=SealedBlock /tmp/r5/r5diag.sh reth /tmp/repo /tmp/r5/limits-real.txt all /tmp/bin/na-pre /tmp/bin/na-tip | tee /tmp/out.txt ;;
+            deep)
+              /tmp/r5/mkdeep.sh /tmp/repo
+              /tmp/r5/r5diag.sh deep /tmp/repo /tmp/r5/limits-deep.txt index /tmp/bin/na-pre /tmp/bin/na-tip | tee /tmp/out.txt ;;
+          esac
+          echo "== not ok lines"; grep -v ' index=ok\( item-diff=ok defs=ok refs=ok\)\?$' /tmp/out.txt || true
