@@ -107,7 +107,8 @@ every entry whose digest is the same on both sides.
   A move with a new body is a removal and an addition. A `mod` is never a move.
 - Inside a macro's token tree the syntax is unknown, so a one-element tuple is recognized by
   shape: a parenthesized group with one comma at its end and no name, `>`, `)`, `]` or `!`
-  right before it. The `>` of `->` or `=>` does not count.
+  right before it. The `>` of `->` or `=>` does not count. A `>` there is a plain token, so a
+  comma before it is hashed.
   The braces of a match arm or closure and the `;` after a final `return` are kept there, so
   rustfmt's layout changes inside macro arguments, such as a closure in `assert!(..)`, and
   inside `macro_rules!` bodies count as body changes.

@@ -614,7 +614,8 @@ fn head_start(node: &SyntaxNode) -> TextSize {
         .map_or(node.text_range().start(), |el| el.text_range().start())
 }
 
-/// Hashes a token sequence. A comma before a closing bracket or `>` is left out, as in
+/// Hashes a token sequence. A comma before a closing bracket or the `>` that closes a
+/// generic list is left out, as in
 /// [`Norm`], so rustfmt's trailing commas do not change the hash. The comma of a
 /// one-element tuple is kept: see [`comma_is_semantic`]. rustfmt also adds and removes the
 /// braces of a match arm or closure body that holds only a tail expression ([`bare_brace`]),
@@ -634,7 +635,7 @@ impl TokenHasher {
         if bare_brace(t) || arm_comma(t) || final_jump_semicolon(t) {
             return;
         }
-        if self.comma && !matches!(text, ")" | "]" | "}" | ">") {
+        if self.comma && !matches!(text, ")" | "]" | "}") && !closes_generics(t) {
             self.h.update(b",\0");
         }
         self.comma = text == "," && !comma_is_semantic(t);
@@ -770,8 +771,7 @@ impl Norm {
             return;
         }
         let closing = matches!(text, ")" | "]" | "}");
-        // A `>` after a comma closes a generic list.
-        let trailing = !self.kept && self.out.ends_with(',') && (closing || text == ">");
+        let trailing = !self.kept && self.out.ends_with(',') && (closing || closes_generics(t));
         if trailing {
             self.out.pop();
         }
@@ -786,15 +786,26 @@ impl Norm {
         }
         self.space = false;
         self.kept = comma_is_semantic(t);
-        self.angle = text == "<"
-            && t.parent().is_some_and(|p| {
-                matches!(
-                    p.kind(),
-                    SyntaxKind::GENERIC_PARAM_LIST | SyntaxKind::GENERIC_ARG_LIST
-                )
-            });
+        self.angle = text == "<" && in_generic_list(t);
         self.out.push_str(text);
     }
+}
+
+/// Whether `t` is the `<` or `>` of a generic parameter or argument list. A `<` or `>` in a
+/// macro's token tree is a plain token, as in a comparison.
+fn in_generic_list(t: &SyntaxToken) -> bool {
+    t.parent().is_some_and(|p| {
+        matches!(
+            p.kind(),
+            SyntaxKind::GENERIC_PARAM_LIST | SyntaxKind::GENERIC_ARG_LIST
+        )
+    })
+}
+
+/// Whether `t` is the `>` that closes a generic list, so that a comma before it is rustfmt's
+/// trailing comma.
+fn closes_generics(t: &SyntaxToken) -> bool {
+    t.kind() == SyntaxKind::R_ANGLE && in_generic_list(t)
 }
 
 /// Whether `t` is a brace of a block that holds only a tail expression and is a match arm's
