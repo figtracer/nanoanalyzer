@@ -1042,7 +1042,7 @@ fn cli_json_output() {
     assert_eq!(
         run(&["item-diff", "HEAD~1", "HEAD"]),
         concat!(
-            r#"{"version":1,"command":"item-diff","from":"HEAD~1","to":"HEAD","files":["#,
+            r#"{"version":2,"command":"item-diff","from":"HEAD~1","to":"HEAD","files":["#,
             r#"{"path":"src/lib.rs","status":"modified","renamed_from":null,"kept":null,"changes":["#,
             r#"{"op":"+","kind":"use","path":"std::fmt","alias":null,"glob":false,"container":[],"line":2},"#,
             r#"{"op":"-","kind":"fn","name":"gone","qualified_name":"gone","container":[],"signature":"pub fn gone()","line":2,"generated":false,"may_be_macro_generated":false},"#,
@@ -1061,7 +1061,7 @@ fn cli_json_output() {
     assert_eq!(
         run(&["defs", "HEAD", "b", "--from", "src/lib.rs"]),
         concat!(
-            r#"{"version":1,"command":"defs","rev":"HEAD","name":"b","from":"src/lib.rs","hits":["#,
+            r#"{"version":2,"command":"defs","rev":"HEAD","name":"b","from":"src/lib.rs","hits":["#,
             r#"{"path":"src/lib.rs","line":4,"kind":"fn","name":"b","qualified_name":"b","container":[],"#,
             r#""signature":"pub fn b()","rank":0,"reason":"same file"}],"#,
             r#""stats":{"blobs_parsed":0,"blobs_reused":0,"nodes_built":0,"nodes_reused":1}}"#,
@@ -1072,7 +1072,7 @@ fn cli_json_output() {
     assert_eq!(
         run(&["refs", "HEAD", "b"]),
         concat!(
-            r#"{"version":1,"command":"refs","rev":"HEAD","ident":"b","files":[{"path":"src/lib.rs","lines":["#,
+            r#"{"version":2,"command":"refs","rev":"HEAD","ident":"b","files":[{"path":"src/lib.rs","lines":["#,
             r#"{"line":4,"text":"pub fn b() {}"},{"line":5,"text":"fn c() { let s = \"q\\\"\\\\\"; b(); }"}]}],"#,
             r#""stats":{"blobs_parsed":0,"blobs_reused":0,"nodes_built":0,"nodes_reused":1}}"#,
             "\n"
@@ -1080,7 +1080,7 @@ fn cli_json_output() {
     );
     let index = run(&["index", "HEAD"]);
     assert!(
-        index.starts_with(r#"{"version":1,"command":"index","rev":"HEAD","root":""#),
+        index.starts_with(r#"{"version":2,"command":"index","rev":"HEAD","root":""#),
         "{index}"
     );
 

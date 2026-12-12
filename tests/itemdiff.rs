@@ -153,6 +153,12 @@ fn items_generated_by_a_local_macro_are_not_removed() {
 /// Commits `before`, then `after` in a new repository, and returns the text output of
 /// `item-diff HEAD~1 HEAD`.
 fn cli_diff(before: &[(&str, &str)], after: &[(&str, &str)]) -> String {
+    cli_run(before, after, &["item-diff", "HEAD~1", "HEAD"])
+}
+
+/// Commits `before`, then `after` in a new repository, and returns the output of the CLI
+/// with `args`.
+fn cli_run(before: &[(&str, &str)], after: &[(&str, &str)], args: &[&str]) -> String {
     let repo = TempDir::new().unwrap();
     let store = TempDir::new().unwrap();
     let git = |args: &[&str]| {
@@ -192,7 +198,7 @@ fn cli_diff(before: &[(&str, &str)], after: &[(&str, &str)]) -> String {
     let out = Command::new(env!("CARGO_BIN_EXE_nanoanalyzer"))
         .arg("-C")
         .arg(repo.path())
-        .args(["item-diff", "HEAD~1", "HEAD"])
+        .args(args)
         .env("NANOANALYZER_STORE", store.path())
         .output()
         .unwrap();
@@ -572,4 +578,40 @@ fn trailing_comma_in_macro_arguments_that_the_macro_distinguishes_is_a_change() 
                   fn f() -> u8 { m!(x) }\n";
     let after = before.replace("m!(x)", "m!(x,)");
     assert_eq!(changes(before, &after), ["~f s=false b=true a=false"]);
+}
+
+#[test]
+fn json_output_with_moves_is_version_2() {
+    // A version 1 consumer reads a moved item as a `-` in the old file and a `+` in the new
+    // one. Moves now give one `>` entry and drop the `-`, so the version changes.
+    let out = cli_run(
+        &[
+            ("src/a.rs", "pub fn keep() {}\npub fn moved() -> u8 { 1 }\n"),
+            ("src/b.rs", "pub fn other() {}\n"),
+        ],
+        &[
+            ("src/a.rs", "pub fn keep() {}\n"),
+            (
+                "src/b.rs",
+                "pub fn other() {}\npub fn moved() -> u8 { 1 }\n",
+            ),
+        ],
+        &["--format", "json", "item-diff", "HEAD~1", "HEAD"],
+    );
+    assert!(
+        out.starts_with(r#"{"version":2,"command":"item-diff","#),
+        "{out}"
+    );
+    assert!(
+        out.contains(concat!(
+            r#"{"op":">","kind":"fn","name":"moved","qualified_name":"moved","container":[],"#,
+            r#""from":"src/a.rs","old_qualified_name":"moved","signature":"pub fn moved() -> u8","#,
+            r#""old_signature":"pub fn moved() -> u8","line":2,"old_line":2,"generated":false,"changed":[]}"#
+        )),
+        "{out}"
+    );
+    assert!(
+        out.contains(r#""totals":{"files":1,"added":0,"removed":0,"changed":0,"moved":1}"#),
+        "{out}"
+    );
 }
