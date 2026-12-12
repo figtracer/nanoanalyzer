@@ -487,3 +487,13 @@ fn one_element_tuple_comma_after_an_arrow_in_a_token_tree_is_a_change() {
         Vec::<String>::new()
     );
 }
+
+#[test]
+fn comma_before_a_comparison_in_a_token_tree_is_a_change() {
+    // The comma before the `>` that closes a generic list is rustfmt's, but a `>` in a macro's
+    // token tree is a plain token, as in a comparison: `a, > b` is not `a > b`.
+    assert_eq!(
+        changes("fn m() { cmp!(a > b); }\n", "fn m() { cmp!(a, > b); }\n"),
+        ["~m s=false b=true a=false"]
+    );
+}
