@@ -469,7 +469,8 @@ pub fn ident_uses(bytes: &[u8], ident: &str) -> Vec<(u32, u32, IdentUse)> {
                 }
                 if depth == 0 {
                     if colon2(m) {
-                        seg = name(m - 3);
+                        // `Foo::<T>::x`; at the start of the file, `::<T>::x` has no segment.
+                        seg = m.checked_sub(3).map(name).unwrap_or_default();
                     } else if m >= 1 && matches!(kind(m - 1), IDENT | SELF_TYPE_KW) {
                         seg = name(m - 1);
                     } else if m + 1 < toks.len() {
