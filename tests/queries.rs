@@ -401,3 +401,45 @@ fn defs_puts_trait_impl_items_after_the_trait_item() {
         ]
     );
 }
+
+#[test]
+fn defs_resolves_self_paths() {
+    let repo = Repo::new(&[
+        (
+            "src/a.rs",
+            "pub struct A;\nimpl A {\n    pub fn new() -> Self { A }\n    fn make() -> Self { Self::new() }\n}\n",
+        ),
+        (
+            "src/b.rs",
+            "pub struct B;\nimpl B {\n    pub fn new() -> Self { B }\n}\npub fn new() {}\n",
+        ),
+    ]);
+    // Without a from file, `Self::new` is any associated `new`, not a free function.
+    assert_eq!(
+        repo.defs_text("Self::new", None),
+        ["src/a.rs:3 fn A::new", "src/b.rs:3 fn B::new"]
+    );
+    // From b.rs, `Self` is a type that b.rs implements.
+    assert_eq!(
+        repo.defs_text("Self::new", Some("src/b.rs")),
+        ["src/b.rs:3 fn B::new", "src/a.rs:3 fn A::new"]
+    );
+}
+
+#[test]
+fn defs_follows_a_renaming_import() {
+    let repo = Repo::new(&[
+        ("src/a.rs", "pub struct Config;\n"),
+        ("src/b.rs", "pub struct Config;\n"),
+        (
+            "src/main.rs",
+            "use crate::b::Config as DiskConfig;\nfn main() { let _ = DiskConfig; }\n",
+        ),
+    ]);
+    let hits = repo.defs("DiskConfig", Some("src/main.rs"));
+    assert_eq!(
+        hits.iter().map(hit_text).collect::<Vec<_>>(),
+        ["src/b.rs:1 struct Config"]
+    );
+    assert_eq!(hits[0].reason, "use in from file");
+}
