@@ -491,6 +491,38 @@ Scorer: unchanged.
 
 Complete: every printed qualified name in the test maps back to its own hit.
 
+## na-queries-13: `refs Self::name` drops `Self::` paths (regression of na-queries-8 on this branch)
+
+Defect: after `cea0ae6`, `refs Self::new` kept the definition but dropped `Self::new()` calls,
+because `Self` was compared with the owner of the enclosing impl. This defect was never on
+main.
+
+Reproduce:
+
+```sh
+cargo test --locked --test queries -- self_path_keep
+```
+
+Test-only commit `5fa4ef1`. Output there:
+
+```text
+test refs_of_a_self_path_keep_self_paths ... FAILED
+thread 'refs_of_a_self_path_keep_self_paths' panicked at tests/queries.rs:641:5:
+  left: ["src/lib.rs:3"]
+ right: ["src/lib.rs:3", "src/lib.rs:4"]
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 22 filtered out; finished in 0.05s
+```
+
+Fix commit `b719382`. The same command then gives:
+
+```text
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 22 filtered out; finished in 0.05s
+```
+
+A `Self` qualifier keeps every `Self::` path. Scorer: unchanged.
+
+Complete: without a position, `Self` is any type, so `Self::new` paths of every impl are kept.
+
 ## Rejected
 
 - `defs moved::relocated` finds nothing for a module loaded with `#[path = "other_place.rs"]`,
