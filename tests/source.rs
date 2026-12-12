@@ -675,3 +675,41 @@ fn damaged_records_in_a_partial_clone_are_prefetched() {
     assert_eq!(got, want);
     assert_eq!(p.fetches(), 1, "one fetch for the five blobs");
 }
+
+/// Names that are not UTF-8 are spelled with `\xNN`, but a UTF-8 name may contain the text
+/// `\xNN` itself. `n\xff.rs` (the byte 0xff) and `n\\xff.rs` (a backslash, then `xff`) then
+/// had one path, and `item-diff` missed a change to one of them, as in na-source-4.
+#[test]
+fn escaped_names_do_not_collide_with_literal_backslashes() {
+    let dir = TempDir::new().unwrap();
+    let repo = dir.path();
+    git(repo, &["init", "-q", "-b", "main"]);
+    let c1 = commit_raw(
+        repo,
+        &[
+            (b"n\xff.rs", "pub fn a() {}\n"),
+            (b"n\\xff.rs", "pub fn b1() {}\n"),
+        ],
+        None,
+    );
+    let c2 = commit_raw(
+        repo,
+        &[
+            (b"n\xff.rs", "pub fn a() {}\n"),
+            (b"n\\xff.rs", "pub fn b2() {}\n"),
+        ],
+        Some(&c1),
+    );
+    let store = TempDir::new().unwrap();
+    // The literal backslash is spelled `\x5c` where it would read as an escape.
+    assert_eq!(
+        stdout(&cli(repo, store.path(), &[], &["item-diff", &c1, &c2])),
+        "n\\x5cxff.rs (modified)\n  \
+         - fn b1  pub fn b1()\n  \
+         + fn b2  pub fn b2()\n\
+         # 1 files: 1 added, 1 removed, 0 changed items\n"
+    );
+    let outline = |path: &str| stdout(&cli(repo, store.path(), &[], &["outline", &c2, path]));
+    assert_eq!(outline("n\\x5cxff.rs"), "    1  pub fn b2()\n");
+    assert_eq!(outline("n\\xff.rs"), "    1  pub fn a()\n");
+}
