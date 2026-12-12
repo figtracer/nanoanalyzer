@@ -1,0 +1,259 @@
+//! `defs` and `refs` queries: coverage, ranking and cost.
+
+use std::{fs, path::Path, process::Command};
+
+use nanoanalyzer::{
+    query::{self, DefHit},
+    source::GitSource,
+    store::Store,
+    symtree::Index,
+};
+use tempfile::TempDir;
+
+/// A throwaway git repository with its own store.
+struct Repo {
+    dir: TempDir,
+    store: TempDir,
+}
+
+impl Repo {
+    fn new(files: &[(&str, &str)]) -> Repo {
+        let repo = Repo {
+            dir: TempDir::new().unwrap(),
+            store: TempDir::new().unwrap(),
+        };
+        repo.git(&["init", "-q", "-b", "main"]);
+        for (path, text) in files {
+            let p = repo.dir.path().join(path);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, text).unwrap();
+        }
+        repo.git(&["add", "-A"]);
+        repo.git(&["commit", "-q", "--allow-empty", "-m", "c"]);
+        repo
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(self.dir.path())
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
+    fn tree(&self) -> String {
+        self.git(&["rev-parse", "HEAD^{tree}"])
+    }
+
+    fn index(&self) -> Index<GitSource> {
+        let mut ix = Index::new(
+            GitSource::open(self.dir.path()).unwrap(),
+            Store::open(self.store.path()),
+        );
+        ix.derive(&self.tree()).unwrap();
+        ix
+    }
+
+    fn defs(&self, name: &str, from: Option<&str>) -> Vec<DefHit> {
+        query::defs(&mut self.index(), &self.tree(), name, from).unwrap()
+    }
+
+    /// `path:line kind qualified_name` for each hit, best first.
+    fn defs_text(&self, name: &str, from: Option<&str>) -> Vec<String> {
+        self.defs(name, from).iter().map(hit_text).collect()
+    }
+
+    #[allow(dead_code)]
+    fn path(&self) -> &Path {
+        self.dir.path()
+    }
+}
+
+fn hit_text(h: &DefHit) -> String {
+    format!(
+        "{}:{} {} {}",
+        h.path,
+        h.item.line,
+        h.item.kind.as_str(),
+        h.item.qualified_name()
+    )
+}
+
+#[test]
+fn defs_finds_named_fields() {
+    let repo = Repo::new(&[(
+        "src/lib.rs",
+        "pub struct Config {\n    /// Port.\n    #[allow(dead_code)]\n    pub port: u16,\n    r#type: u8,\n}\n\
+         pub union Bits { word: u32, bytes: [u8; 4] }\n\
+         pub struct Pair(u8, u8);\n",
+    )]);
+    assert_eq!(
+        repo.defs_text("port", None),
+        ["src/lib.rs:4 field Config::port"]
+    );
+    assert_eq!(repo.defs("port", None)[0].item.signature, "pub port: u16");
+    assert_eq!(
+        repo.defs_text("type", None),
+        ["src/lib.rs:5 field Config::r#type"]
+    );
+    assert_eq!(
+        repo.defs_text("word", None),
+        ["src/lib.rs:7 field Bits::word"]
+    );
+    // Tuple fields have no names.
+    assert_eq!(repo.defs_text("0", None), Vec::<String>::new());
+}
+
+#[test]
+fn defs_ranks_fields_after_methods_for_a_path() {
+    let repo = Repo::new(&[(
+        "src/lib.rs",
+        "pub struct Trie {\n    hash: u64,\n}\n\nimpl Trie {\n    pub fn hash(&self) -> u64 { self.hash }\n}\n",
+    )]);
+    // A path cannot name a field, so the method comes first.
+    assert_eq!(
+        repo.defs_text("Trie::hash", None),
+        [
+            "src/lib.rs:6 fn Trie::hash",
+            "src/lib.rs:2 field Trie::hash"
+        ]
+    );
+    // Without a path, file order.
+    assert_eq!(
+        repo.defs_text("hash", None),
+        [
+            "src/lib.rs:2 field Trie::hash",
+            "src/lib.rs:6 fn Trie::hash"
+        ]
+    );
+}
+
+#[test]
+fn defs_finds_enum_variants_and_their_fields() {
+    let repo = Repo::new(&[(
+        "src/lib.rs",
+        "pub enum Fork {\n    /// Old.\n    Prague,\n    Amsterdam(u8),\n    Later { id: u32 },\n    Code = 3,\n}\n",
+    )]);
+    assert_eq!(
+        repo.defs_text("Prague", None),
+        ["src/lib.rs:3 variant Fork::Prague"]
+    );
+    assert_eq!(
+        repo.defs_text("Fork::Amsterdam", None),
+        ["src/lib.rs:4 variant Fork::Amsterdam"]
+    );
+    assert_eq!(
+        repo.defs("Amsterdam", None)[0].item.signature,
+        "Amsterdam(u8)"
+    );
+    assert_eq!(repo.defs("Later", None)[0].item.signature, "Later");
+    assert_eq!(repo.defs("Code", None)[0].item.signature, "Code = 3");
+    assert_eq!(
+        repo.defs_text("id", None),
+        ["src/lib.rs:5 field Fork::Later::id"]
+    );
+}
+
+#[test]
+fn defs_finds_items_inside_bodies() {
+    let repo = Repo::new(&[
+        (
+            "src/lib.rs",
+            "pub mod z;\npub struct Msg;\nimpl Msg {\n    pub fn decode() {\n        macro_rules! variant { () => {} }\n        \
+             struct Local { depth: u8 }\n        fn helper() { fn deeper() {} }\n        \
+             let f = || { const LIMIT: u8 = 1; };\n    }\n}\n\
+             const _: () = { impl Msg { fn hidden() {} } };\n",
+        ),
+        ("src/z.rs", "pub fn helper() {}\n"),
+    ]);
+    assert_eq!(
+        repo.defs_text("variant", None),
+        ["src/lib.rs:5 macro_rules Msg::decode::variant"]
+    );
+    assert_eq!(
+        repo.defs_text("depth", None),
+        ["src/lib.rs:6 field Msg::decode::Local::depth"]
+    );
+    assert_eq!(
+        repo.defs_text("deeper", None),
+        ["src/lib.rs:7 fn Msg::decode::helper::deeper"]
+    );
+    assert_eq!(
+        repo.defs_text("LIMIT", None),
+        ["src/lib.rs:8 const Msg::decode::LIMIT"]
+    );
+    assert_eq!(
+        repo.defs_text("hidden", None),
+        ["src/lib.rs:11 fn _::Msg::hidden"]
+    );
+    // An item inside a body ranks after a module-level item of the same rank.
+    assert_eq!(
+        repo.defs_text("helper", None),
+        [
+            "src/z.rs:1 fn helper",
+            "src/lib.rs:7 fn Msg::decode::helper"
+        ]
+    );
+}
+
+#[test]
+fn defs_finds_associated_consts_and_types() {
+    let repo = Repo::new(&[(
+        "src/lib.rs",
+        "pub trait Codec {\n    const ID: u8;\n    type Out;\n}\n\
+         impl Codec for u8 {\n    const ID: u8 = 1;\n    type Out = u16;\n}\n",
+    )]);
+    assert_eq!(
+        repo.defs_text("ID", None),
+        [
+            "src/lib.rs:2 const Codec::ID",
+            "src/lib.rs:6 const <u8 as Codec>::ID"
+        ]
+    );
+    assert_eq!(
+        repo.defs_text("Out", None),
+        [
+            "src/lib.rs:3 type Codec::Out",
+            "src/lib.rs:7 type <u8 as Codec>::Out"
+        ]
+    );
+}
+
+#[test]
+fn item_diff_does_not_list_fields_or_body_items() {
+    let repo = Repo::new(&[(
+        "src/lib.rs",
+        "pub struct A { x: u8 }\nfn f() { struct B; }\n",
+    )]);
+    let tree = repo.tree();
+    repo.git(&["rm", "-q", "src/lib.rs"]);
+    repo.git(&["commit", "-q", "-m", "rm"]);
+    let mut ix = repo.index();
+    let after = repo.tree();
+    ix.derive(&after).unwrap();
+    let diff = query::item_diff(&mut ix, &tree, &after).unwrap();
+    let names: Vec<String> = diff.files[0]
+        .changes
+        .iter()
+        .map(|c| match c {
+            query::Change::Removed(it) => it.qualified_name(),
+            _ => panic!("unexpected change"),
+        })
+        .collect();
+    assert_eq!(names, ["A", "f"]);
+}
