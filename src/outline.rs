@@ -444,6 +444,9 @@ pub fn ident_uses(bytes: &[u8], ident: &str) -> Vec<(u32, u32, IdentUse)> {
     let colon2 = |j: usize| {
         j >= 2 && kind(j - 1) == COLON && kind(j - 2) == COLON && start(j - 2) + 1 == start(j - 1)
     };
+    // The `<` that each `>` closes, found once for the file: walking back from each use took
+    // time quadratic in the file when many `>` close nothing. `->` is not a bracket.
+    let mut opener: Option<Vec<Option<usize>>> = None;
     let mut out = Vec::new();
     for j in 0..toks.len() {
         if kind(j) != IDENT || lexed.text(toks[j]).trim_start_matches("r#") != ident {
@@ -453,21 +456,22 @@ pub fn ident_uses(bytes: &[u8], ident: &str) -> Vec<(u32, u32, IdentUse)> {
             let mut k = j - 2;
             let mut seg = String::new();
             if k >= 1 && kind(k - 1) == R_ANGLE {
-                // Walk back over a generic argument list to its `<`; `->` is not a bracket.
-                let mut depth = 0i32;
-                let mut m = k - 1;
-                loop {
-                    match kind(m) {
-                        R_ANGLE if !(m >= 1 && kind(m - 1) == MINUS) => depth += 1,
-                        L_ANGLE => depth -= 1,
-                        _ => {}
+                // Back over a generic argument list to its `<`. The `>` of `->` stands for
+                // itself.
+                let open = opener.get_or_insert_with(|| {
+                    let mut open = vec![None; toks.len()];
+                    let mut stack = Vec::new();
+                    for (i, o) in open.iter_mut().enumerate() {
+                        match kind(i) {
+                            L_ANGLE => stack.push(i),
+                            R_ANGLE if i >= 1 && kind(i - 1) == MINUS => *o = Some(i),
+                            R_ANGLE => *o = stack.pop(),
+                            _ => {}
+                        }
                     }
-                    if depth == 0 || m == 0 {
-                        break;
-                    }
-                    m -= 1;
-                }
-                if depth == 0 {
+                    open
+                });
+                if let Some(m) = open[k - 1] {
                     if colon2(m) {
                         // `Foo::<T>::x`; at the start of the file, `::<T>::x` has no segment.
                         seg = m.checked_sub(3).map(name).unwrap_or_default();
