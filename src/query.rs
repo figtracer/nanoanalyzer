@@ -155,13 +155,15 @@ pub fn defs<S: ObjectSource>(
             if unraw(&item.name) != last || matches!(item.kind, Kind::Use | Kind::Impl) {
                 continue;
             }
-            // Within a rank, a field after the others when the name is a path, because a path
-            // cannot name a field, and an item inside a body last, because only that body
-            // sees it.
+            // Within a rank: an item of a trait impl after the trait's own item and inherent
+            // items, because it implements a name that the trait declares; a field after the
+            // others when the name is a path, because a path cannot name a field; and an item
+            // inside a body last, because only that body sees it.
             let demote = match item.kind {
-                Kind::Field if !qualifier.is_empty() => 1,
+                Kind::Field if !qualifier.is_empty() => 2,
                 Kind::Field | Kind::Variant => 0,
-                _ if inner => 2,
+                _ if inner => 3,
+                _ if item.container.last().is_some_and(|c| c.contains(" as ")) => 1,
                 _ => 0,
             };
             let full: Vec<&str> = module
