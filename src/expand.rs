@@ -312,7 +312,7 @@ const STEP_BUDGET: u32 = 20_000;
 /// Stack of the thread that matches a call. The matcher recurses at each step, and a debug
 /// build takes a few kilobytes per step, so this holds [`STEP_BUDGET`] steps with room to
 /// spare. Only the pages it touches are used.
-const MATCH_STACK: usize = 256 << 20;
+pub const MATCH_STACK: usize = 256 << 20;
 
 struct Matcher {
     steps: Cell<u32>,

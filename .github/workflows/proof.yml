@@ -1,0 +1,50 @@
+name: proof
+on:
+  push:
+    branches: ['proof/**']
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [stateless, reth, deep, deepf]
+        bin: [pre, tip, fix]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - run: rustup toolchain install stable --profile minimal && rustc -vV && git --version && uname -a && nproc && free -m && cat /proc/sys/vm/max_map_count && ldd --version | head -1
+      - name: build f11addb (pre), 9f93909 (tip) or this commit (fix)
+        run: |
+          set -e
+          cp -r .github/r5 /tmp/r5
+          mkdir -p /tmp/bin
+          case ${{ matrix.bin }} in pre) rev=f11addb ;; tip) rev=9f93909 ;; fix) rev=HEAD ;; esac
+          git worktree add --detach /tmp/src $rev
+          git -C /tmp/src log --oneline -1
+          (cd /tmp/src && CARGO_TARGET_DIR=/tmp/target cargo build --release --locked)
+          cp /tmp/target/release/nanoanalyzer /tmp/bin/na-${{ matrix.bin }}
+      - name: diag
+        run: |
+          set -e
+          case ${{ matrix.part }} in
+            stateless)
+              git clone -q --depth 30 --single-branch https://github.com/paradigmxyz/stateless /tmp/repo
+              git -C /tmp/repo log --oneline -1
+              DEFS=StatelessTrie REFS=WitnessDatabase /tmp/r5/r5diag.sh stateless /tmp/repo /tmp/r5/limits-fine.txt all /tmp/bin/na-${{ matrix.bin }} > /tmp/out.txt ;;
+            reth)
+              git clone -q --depth 30 --single-branch https://github.com/paradigmxyz/reth /tmp/repo
+              git -C /tmp/repo log --oneline -1
+              DEFS=BlockchainProvider REFS=SealedBlock /tmp/r5/r5diag.sh reth /tmp/repo /tmp/r5/limits-reth.txt all /tmp/bin/na-${{ matrix.bin }} > /tmp/out.txt ;;
+            deep)
+              /tmp/r5/mkdeep.sh /tmp/repo
+              /tmp/r5/r5diag.sh deep /tmp/repo /tmp/r5/limits-fine.txt index /tmp/bin/na-${{ matrix.bin }} > /tmp/out.txt ;;
+            deepf)
+              /tmp/r5/mkdeepf.sh /tmp/repo
+              /tmp/r5/r5diag.sh deepf /tmp/repo /tmp/r5/limits-deepf.txt index /tmp/bin/na-${{ matrix.bin }} > /tmp/out.txt ;;
+          esac
+          echo "== all lines"; cat /tmp/out.txt
