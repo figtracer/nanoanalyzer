@@ -336,7 +336,7 @@ na-itemdiff-6.
 
 ## Hunt
 
-- Synthetic edit generator, `tests/synth_edits.rs` (commits `24c31cb`, `5f0d97b`, and the arm comma kind in the commit after `b7e4c8f`). Seeds: 4
+- Synthetic edit generator, `tests/synth_edits.rs` (commits `24c31cb`, `5f0d97b`, `93d091c`). Seeds: 4
   small reth files (76bed73b88), 4 stateless files (7df3897), and this crate's `query.rs` and
   `expand.rs`, in `tests/data/synth/`. Each case applies one edit. Kept meaning (must give no
   change): whitespace, block comment, line comment, comment text, rustfmt's vertical layout with
