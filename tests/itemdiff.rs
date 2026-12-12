@@ -431,3 +431,25 @@ fn impls_with_other_generic_arguments_pair_only_when_left_over() {
         ["~Foo<B>::x s=false b=true a=false"]
     );
 }
+
+#[test]
+fn optional_comma_after_a_block_arm_is_not_a_change() {
+    // A comma after an arm whose body ends in a block is optional, and rustfmt removes it
+    // (`match_block_trailing_comma = false`, the default) or adds it (`true`).
+    for (before, after) in [
+        ("A => {},", "A => {}"),
+        ("A => { g(); },", "A => { g(); }"),
+        ("A => if c { 1 } else { 2 },", "A => if c { 1 } else { 2 }"),
+        ("A => match y { _ => 1 },", "A => match y { _ => 1 }"),
+        ("A => unsafe { g() },", "A => unsafe { g() }"),
+    ] {
+        let wrap = |arm: &str| {
+            format!("fn f() {{\n    match x {{\n        {arm}\n        B => 1,\n    }}\n}}\n")
+        };
+        assert_eq!(
+            changes(&wrap(before), &wrap(after)),
+            Vec::<String>::new(),
+            "{before}"
+        );
+    }
+}
