@@ -61,6 +61,10 @@ impl Store {
         }
     }
 
+    pub fn contains(&self, space: Space, id: &str) -> bool {
+        self.path(space, id).is_file()
+    }
+
     pub fn put(&self, space: Space, id: &str, bytes: &[u8]) -> io::Result<()> {
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let path = self.path(space, id);

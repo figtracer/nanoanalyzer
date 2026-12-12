@@ -96,7 +96,34 @@ impl<S: ObjectSource> Index<S> {
     /// Derives the symbol tree for `tree` and returns its root digest. Only trees and blobs
     /// missing from the store are read and parsed.
     pub fn derive(&mut self, tree: &str) -> io::Result<Digest> {
+        if self.source.partial() {
+            let mut blobs = Vec::new();
+            self.needed_blobs(tree, &mut blobs)?;
+            blobs.sort_unstable();
+            blobs.dedup();
+            self.source.prefetch(tree, &blobs)?;
+        }
         Ok(self.derive_tree(tree)?.0)
+    }
+
+    /// The `.rs` blobs that deriving `tree` will read: those under trees that are not in the
+    /// store and whose outlines are not in the store.
+    fn needed_blobs(&mut self, tree: &str, out: &mut Vec<ObjectId>) -> io::Result<()> {
+        if self.store.contains(Space::Symtree, tree) {
+            return Ok(());
+        }
+        for e in self.source.tree(tree)? {
+            match e.kind {
+                EntryKind::Tree => self.needed_blobs(&e.id, out)?,
+                EntryKind::Blob
+                    if e.name.ends_with(".rs") && !self.store.contains(Space::Outline, &e.id) =>
+                {
+                    out.push(e.id)
+                }
+                EntryKind::Blob => {}
+            }
+        }
+        Ok(())
     }
 
     /// Returns the digest and whether the node has any entries.

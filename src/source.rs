@@ -28,11 +28,24 @@ pub trait ObjectSource {
     /// Entries of a tree, in the source's canonical order.
     fn tree(&mut self, id: &str) -> io::Result<Vec<TreeEntry>>;
     fn blob(&mut self, id: &str) -> io::Result<Vec<u8>>;
+
+    /// Whether blobs can be missing locally and fetched on demand, as in a partial clone.
+    /// Then derivation lists the blobs it will read and calls [`ObjectSource::prefetch`].
+    fn partial(&self) -> bool {
+        false
+    }
+
+    /// Makes the listed blobs under the tree `root` local, in one round trip where possible.
+    fn prefetch(&mut self, _root: &str, _blobs: &[ObjectId]) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Reads objects from a git repository through one long-lived `git cat-file --batch`.
 pub struct GitSource {
     repo: std::path::PathBuf,
+    /// Promisor remotes, in the order git tries them. Empty unless this is a partial clone.
+    promisors: Vec<String>,
     child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
@@ -51,6 +64,7 @@ impl GitSource {
         let stdout = BufReader::new(child.stdout.take().expect("piped stdout"));
         Ok(GitSource {
             repo: repo.to_path_buf(),
+            promisors: promisor_remotes(repo)?,
             child,
             stdin,
             stdout,
@@ -101,6 +115,45 @@ impl GitSource {
     }
 }
 
+/// The promisor remotes of a partial clone, in the order git's on-demand fetch tries them:
+/// `remote.<name>.promisor` remotes in config order, then `extensions.partialClone`.
+fn promisor_remotes(repo: &Path) -> io::Result<Vec<String>> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args([
+            "config",
+            "--get-regexp",
+            r"^(remote\..+\.promisor|extensions\.partialclone)$",
+        ])
+        .stderr(Stdio::null())
+        .output()?;
+    let mut remotes = Vec::new();
+    let mut extension = None;
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let (key, value) = line.split_once(' ').unwrap_or((line, "true"));
+        if key == "extensions.partialclone" {
+            extension = Some(value.to_string());
+        } else if let Some(name) = key
+            .strip_prefix("remote.")
+            .and_then(|k| k.strip_suffix(".promisor"))
+            && matches!(
+                value.to_ascii_lowercase().as_str(),
+                "true" | "yes" | "on" | "1"
+            )
+            && !remotes.iter().any(|r| r == name)
+        {
+            remotes.push(name.to_string());
+        }
+    }
+    if let Some(name) = extension
+        && !remotes.contains(&name)
+    {
+        remotes.push(name);
+    }
+    Ok(remotes)
+}
+
 impl ObjectSource for GitSource {
     fn tree(&mut self, id: &str) -> io::Result<Vec<TreeEntry>> {
         // Raw tree format: `<octal mode> <name>\0<binary id>`, repeated.
@@ -139,6 +192,113 @@ impl ObjectSource for GitSource {
     fn blob(&mut self, id: &str) -> io::Result<Vec<u8>> {
         self.object(id, "blob")
     }
+
+    fn partial(&self) -> bool {
+        !self.promisors.is_empty()
+    }
+
+    /// Fetches the listed blobs that are missing in one `git fetch`. Left to `cat-file`, git
+    /// would fetch each blob on its own. That is slow, and each fetch can start a detached
+    /// `git gc` that races with the next fetch.
+    fn prefetch(&mut self, root: &str, blobs: &[ObjectId]) -> io::Result<()> {
+        if self.promisors.is_empty() || blobs.is_empty() {
+            return Ok(());
+        }
+        // `--missing=print` lists missing objects as `?<id>` and never fetches.
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&self.repo)
+            .args(["rev-list", "--objects", "--missing=print", root])
+            .stderr(Stdio::piped())
+            .output()?;
+        if !out.status.success() {
+            return Err(io::Error::other(format!(
+                "git rev-list --missing=print {root}: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            )));
+        }
+        let mut missing: Vec<&str> = std::str::from_utf8(&out.stdout)
+            .map_err(|_| crate::codec::invalid("git rev-list printed non-UTF-8"))?
+            .lines()
+            .filter_map(|l| l.strip_prefix('?'))
+            .collect();
+        missing.sort_unstable();
+        let mut want: Vec<&str> = blobs
+            .iter()
+            .map(String::as_str)
+            .filter(|b| missing.binary_search(b).is_ok())
+            .collect();
+        want.sort_unstable();
+        want.dedup();
+        if want.is_empty() {
+            return Ok(());
+        }
+        let mut errors = Vec::new();
+        for remote in &self.promisors {
+            match fetch(&self.repo, remote, &want)? {
+                None => return Ok(()),
+                Some(err) => errors.push(err),
+            }
+        }
+        Err(io::Error::other(format!(
+            "cannot fetch {} missing blobs from promisor remote {}: {}",
+            want.len(),
+            self.promisors
+                .iter()
+                .map(|r| format!("`{r}`"))
+                .collect::<Vec<_>>()
+                .join(", "),
+            errors.join("; ")
+        )))
+    }
+}
+
+/// Fetches objects by id from `remote` the way git's on-demand fetch does, but without
+/// starting automatic maintenance. Returns git's error output if the fetch fails.
+fn fetch(repo: &Path, remote: &str, ids: &[&str]) -> io::Result<Option<String>> {
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args([
+            "-c",
+            "fetch.negotiationAlgorithm=noop",
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--recurse-submodules=no",
+            "--filter=blob:none",
+            "--no-auto-gc",
+            "--stdin",
+            "--end-of-options",
+            remote,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut stdin = child.stdin.take().expect("piped stdin");
+    let mut input = ids.join("\n");
+    input.push('\n');
+    // git reads all of stdin before it talks to the remote, so this cannot deadlock on stderr.
+    let written = stdin.write_all(input.as_bytes());
+    drop(stdin);
+    let out = child.wait_with_output()?;
+    if out.status.success() {
+        written?;
+        return Ok(None);
+    }
+    let err = String::from_utf8_lossy(&out.stderr);
+    let err: Vec<&str> = err
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    Ok(Some(if err.is_empty() {
+        format!("git fetch {remote}: {}", out.status)
+    } else {
+        err.join(" ")
+    }))
 }
 
 impl Drop for GitSource {
