@@ -1,0 +1,48 @@
+name: proof
+on:
+  push:
+    branches: ['proof/**']
+permissions:
+  contents: read
+jobs:
+  matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        bin: [new]
+        env: [128M, 256M]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - run: rustup toolchain install stable --profile minimal && rustc -vV
+      - name: build the binary under test
+        run: |
+          case "${{ matrix.bin }}" in
+            base) rev=4ca5269 ;;
+            tip) rev=1ce581e ;;
+            new) rev=HEAD ;;
+          esac
+          git worktree add --detach "$RUNNER_TEMP/bin" "$rev"
+          git -C "$RUNNER_TEMP/bin" log -1 --format='%H %s'
+          cargo build --release --locked --manifest-path "$RUNNER_TEMP/bin/Cargo.toml" --target-dir "$RUNNER_TEMP/bt"
+          echo "MATRIX_BIN=$RUNNER_TEMP/bt/release/nanoanalyzer" >> "$GITHUB_ENV"
+      - run: cargo test --release --locked --test matrix --no-run
+      - name: matrix
+        env:
+          MATRIX_ENVS: ${{ matrix.env }}
+        run: timeout 6000 cargo test --release --locked --test matrix -- --ignored --nocapture
+      - name: one run of normal code
+        if: always()
+        run: |
+          set -x
+          d=$(mktemp -d); git -C $d init -q; git -C $d -c user.name=a -c user.email=a@b commit -q --allow-empty -m 0
+          mkdir $d/src; for i in $(seq 1 10000); do echo "pub fn f$i() -> u32 { $i }"; done > $d/src/x.rs
+          git -C $d add -A; git -C $d -c user.name=a -c user.email=a@b commit -q -m 1
+          for kb in 131072 196608 262144; do
+            s=$(mktemp -d)
+            (ulimit -v $kb; NANOANALYZER_STORE=$s strace -f -e trace=mmap,clone,clone3,mprotect -o $RUNNER_TEMP/st.$kb $MATRIX_BIN -C $d item-diff HEAD~1 HEAD | tail -1); echo "exit $?"
+            grep -E "ENOMEM|clone" $RUNNER_TEMP/st.$kb | head -20
+          done

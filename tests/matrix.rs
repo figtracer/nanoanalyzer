@@ -81,7 +81,8 @@ enum Want {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Outcome {
     Ok,
-    Err,
+    /// One error line, kept for the log.
+    Err(String),
     /// Anything else, with a short reason.
     Fail(String),
 }
@@ -426,7 +427,7 @@ fn run(repo: &Path, env: Env, added: usize) -> Outcome {
         return Outcome::Ok;
     }
     if code == 1 && stderr.lines().count() == 1 && stderr.starts_with("nanoanalyzer: ") {
-        return Outcome::Err;
+        return Outcome::Err(trim(&first_err));
     }
     Outcome::Fail(format!(
         "exit {code}, {} stderr lines: {}",
@@ -447,8 +448,8 @@ fn allowed(want: Want, got: &Outcome) -> bool {
     matches!(
         (want, got),
         (Want::Ok, Outcome::Ok)
-            | (Want::Err, Outcome::Err)
-            | (Want::OkOrErr, Outcome::Ok | Outcome::Err)
+            | (Want::Err, Outcome::Err(_))
+            | (Want::OkOrErr, Outcome::Ok | Outcome::Err(_))
     )
 }
 
@@ -482,7 +483,7 @@ fn input_contract_matrix() {
             let got = run(dir.path(), e, i.added);
             let mark = match &got {
                 Outcome::Ok => "ok",
-                Outcome::Err => "err",
+                Outcome::Err(_) => "err",
                 Outcome::Fail(_) => "FAIL",
             };
             let ok = allowed(want, &got);
