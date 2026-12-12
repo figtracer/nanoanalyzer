@@ -102,7 +102,7 @@ is the text that the text output shows in brackets.
 ```json
 {"version":1,"command":"defs","rev":"HEAD","name":"Config","from":null,
  "hits":[{"path":"src/a.rs","line":3,"kind":"struct","name":"Config","qualified_name":"Config",
-          "container":[],"signature":"pub struct Config","rank":6,"reason":"name"}],
+          "container":[],"signature":"pub struct Config","rank":7,"reason":"name"}],
  "stats":{...}}
 ```
 

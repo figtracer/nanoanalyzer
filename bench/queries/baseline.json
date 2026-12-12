@@ -105,7 +105,7 @@
    },
    {
     "category": "method",
-    "from": 44,
+    "from": 5,
     "from_results": 77,
     "name": "path",
     "plain": 38,
@@ -175,7 +175,7 @@
    },
    {
     "category": "method",
-    "from": 7,
+    "from": 4,
     "from_results": 15,
     "name": "decompress",
     "plain": 7,
@@ -189,7 +189,7 @@
    },
    {
     "category": "method",
-    "from": 2,
+    "from": 1,
     "from_results": 2,
     "name": "get_safe_header",
     "plain": 2,
@@ -413,7 +413,7 @@
    },
    {
     "category": "common",
-    "from": 589,
+    "from": 3,
     "from_results": 842,
     "name": "new",
     "plain": 589,
@@ -427,7 +427,7 @@
    },
    {
     "category": "common",
-    "from": 65,
+    "from": 2,
     "from_results": 309,
     "name": "from",
     "plain": 65,
@@ -439,7 +439,7 @@
    },
    {
     "category": "common",
-    "from": 88,
+    "from": 1,
     "from_results": 116,
     "name": "Error",
     "plain": 88,
@@ -451,7 +451,7 @@
    },
    {
     "category": "common",
-    "from": 201,
+    "from": 2,
     "from_results": 257,
     "name": "default",
     "plain": 201,
@@ -465,7 +465,7 @@
    }
   ],
   "totals": {
-   "defs_from_hit1": 0.7778,
+   "defs_from_hit1": 0.8333,
    "defs_from_hit_any": 1.0,
    "defs_from_n": 36,
    "defs_plain_hit1": 0.6389,
@@ -839,7 +839,7 @@
    },
    {
     "category": "common",
-    "from": 4,
+    "from": 1,
     "from_results": 7,
     "name": "insert",
     "plain": 4,
@@ -853,7 +853,7 @@
    },
    {
     "category": "common",
-    "from": 4,
+    "from": 3,
     "from_results": 9,
     "name": "hash",
     "plain": 4,
@@ -895,7 +895,7 @@
    },
    {
     "category": "trait-method",
-    "from": 3,
+    "from": 2,
     "from_results": 4,
     "name": "account",
     "plain": 3,
@@ -909,7 +909,7 @@
    },
    {
     "category": "trait-method",
-    "from": 4,
+    "from": 3,
     "from_results": 5,
     "name": "calculate_state_root",
     "plain": 4,
@@ -937,7 +937,7 @@
    },
    {
     "category": "trait-method",
-    "from": 4,
+    "from": 3,
     "from_results": 6,
     "name": "storage",
     "plain": 4,
@@ -1049,7 +1049,7 @@
    }
   ],
   "totals": {
-   "defs_from_hit1": 0.7727,
+   "defs_from_hit1": 0.7955,
    "defs_from_hit_any": 1.0,
    "defs_from_n": 44,
    "defs_plain_hit1": 0.6136,

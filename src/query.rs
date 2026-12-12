@@ -189,12 +189,14 @@ pub fn defs<S: ObjectSource>(
                 (2, "path suffix")
             } else if targets.iter().any(|t| t.matches_in_any_crate(&full, last)) {
                 (3, "use path in a crate of another name")
+            } else if owner_types(&item).any(|t| imported.contains(t)) {
+                (4, "member of an imported name")
             } else if from == Some(path.as_str()) {
-                (4, "same file module, name imported")
+                (5, "same file module, name imported")
             } else if from_crate.as_ref() == Some(&krate) {
-                (5, "same crate")
+                (6, "same crate")
             } else {
-                (6, "name")
+                (7, "name")
             };
             hits.push((
                 demote,
@@ -784,6 +786,30 @@ fn segment_key(seg: &str) -> &str {
         .unwrap_or(seg);
     let ty = ty.split('<').next().unwrap_or(ty);
     ty.rsplit("::").next().unwrap_or(ty).trim()
+}
+
+/// The names that own an associated item, field or variant: `Foo` for `Foo<T>::x`, `Foo`
+/// and `Tr` for `<Foo as Tr<U>>::x`. A container does not say whether a segment is a type or
+/// an inline module, so a `fn` of `mod m { .. }` is owned by `m`.
+fn owner_types(item: &Item) -> impl Iterator<Item = &str> {
+    let owner = match item.kind {
+        Kind::Fn | Kind::Const | Kind::Type | Kind::Field | Kind::Variant => item.container.last(),
+        _ => None,
+    };
+    let (ty, tr) = match owner.map(String::as_str) {
+        Some(seg) => match seg.strip_prefix('<').and_then(|s| s.strip_suffix('>')) {
+            Some(inner) => match inner.split_once(" as ") {
+                Some((ty, tr)) => (Some(ty), Some(tr.trim_start_matches('!'))),
+                None => (Some(inner), None),
+            },
+            None => (Some(seg), None),
+        },
+        None => (None, None),
+    };
+    [ty, tr]
+        .into_iter()
+        .flatten()
+        .map(|s| unraw(segment_key(s)))
 }
 
 /// An identifier without its raw `r#` prefix.
