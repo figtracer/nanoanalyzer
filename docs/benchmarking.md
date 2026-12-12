@@ -37,6 +37,15 @@ The item-diff run over all 35 commits takes about 65 s of CPU on one core, most 
 the parent of each reth commit (3.4 min of wall time on a loaded Mac, 2026-12-12). The query run
 takes about 1 minute on reth.
 
+## Synthetic edits
+
+`tests/synth_edits.rs` runs with `cargo test`. It applies one edit at a time to small reth and
+stateless files (`tests/data/synth/`) and to this crate's sources. Edits that keep the meaning
+(whitespace, comments, rustfmt layouts, trailing commas, item order) must give no change; edits
+that change it must give exactly the right item and part. The default run checks 4 sites per
+kind of edit and seed, in about 9 s in a debug build. `SYNTH_SAMPLES=40` checks about 1,300
+cases in a minute.
+
 ## item-diff truth
 
 `bench/itemdiff/commits.tsv` lists the commits: repository, full sha, and a note. Each commit
