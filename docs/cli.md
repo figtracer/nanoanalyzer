@@ -71,7 +71,7 @@ The lines under a header are:
 | `- toplevel <label>  :line` / `~ toplevel <label>  :line` | File-level code removed or changed. |
 
 Comments, whitespace, trailing commas before a closing bracket, and the order of items do not
-count as changes. The last line counts files and changes; file-level changes count as items.
+count as changes. The comma of a one-element tuple, `(x,)`, does count. The last line counts files and changes; file-level changes count as items.
 
 ## JSON output
 
@@ -139,5 +139,5 @@ Each change has `op` (`+`, `-` or `~`) and `kind`:
 The store is `$NANOANALYZER_STORE`, else `~/.nanoanalyzer/store`. Records are files named by
 object id under `v<INDEX_VERSION>/{outline,symtree}/`. Each record is written to a temporary
 file and renamed into place, so concurrent writers are safe. `INDEX_VERSION` names the encoding,
-the parser and its version, and the parse edition. A change to any of them gives new keys, and
+the token hashing rules, the parser and its version, and the parse edition. A change to any of them gives new keys, and
 old records stop matching.

@@ -3,8 +3,8 @@
 use std::io;
 
 use ra_ap_syntax::{
-    AstNode, Edition, NodeOrToken, SourceFile, SyntaxElement, SyntaxKind, SyntaxNode, TextSize,
-    WalkEvent,
+    AstNode, Edition, NodeOrToken, SourceFile, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken,
+    TextSize, WalkEvent,
     ast::{self, HasAttrs, HasModuleItem, HasName},
 };
 
@@ -525,7 +525,8 @@ impl Builder {
 }
 
 /// Hashes a token sequence. A comma before a closing bracket is left out, as in
-/// [`push_token`], so rustfmt's trailing commas do not change the hash.
+/// [`Norm`], so rustfmt's trailing commas do not change the hash. The comma of a
+/// one-element tuple is kept: see [`comma_is_semantic`].
 #[derive(Default)]
 struct TokenHasher {
     h: blake3::Hasher,
@@ -533,11 +534,14 @@ struct TokenHasher {
 }
 
 impl TokenHasher {
-    fn push(&mut self, text: &str) {
+    /// Hashes one token. A comma is held back until the next token shows whether it is a
+    /// trailing comma, unless it is semantic.
+    fn token(&mut self, t: &SyntaxToken) {
+        let text = t.text();
         if self.comma && !matches!(text, ")" | "]" | "}") {
             self.h.update(b",\0");
         }
-        self.comma = text == ",";
+        self.comma = text == "," && !comma_is_semantic(t);
         if !self.comma {
             self.h.update(text.as_bytes());
             self.h.update(&[0]);
@@ -605,10 +609,9 @@ fn body_start(node: &SyntaxNode, kind: Kind) -> TextSize {
         .map_or(node.text_range().end(), |el| el.text_range().start())
 }
 
-/// The item header, normalized by [`push_token`].
+/// The item header, normalized by [`Norm`].
 fn signature(node: &SyntaxNode, body: TextSize) -> String {
-    let mut out = String::new();
-    let mut space = false;
+    let mut n = Norm::default();
     for el in node.children_with_tokens() {
         if el.text_range().start() >= body {
             break;
@@ -617,52 +620,112 @@ fn signature(node: &SyntaxNode, body: TextSize) -> String {
             continue;
         }
         match el {
-            NodeOrToken::Token(t) => {
-                push_token(&mut out, &mut space, t.kind().is_trivia(), t.text())
-            }
-            NodeOrToken::Node(n) => {
-                for t in n
+            NodeOrToken::Token(t) => n.push(&t),
+            NodeOrToken::Node(node) => {
+                for t in node
                     .descendants_with_tokens()
                     .filter_map(NodeOrToken::into_token)
                 {
-                    push_token(&mut out, &mut space, t.kind().is_trivia(), t.text());
+                    n.push(&t);
                 }
             }
         }
     }
-    out.strip_suffix(',').map(str::to_string).unwrap_or(out)
+    let out = n.out;
+    match out.strip_suffix(',') {
+        Some(s) if !n.kept => s.to_string(),
+        _ => out,
+    }
 }
 
-/// The node's tokens, normalized by [`push_token`].
+/// The node's tokens, normalized by [`Norm`].
 fn normalize(node: &SyntaxNode) -> String {
-    let mut out = String::new();
-    let mut space = false;
+    let mut n = Norm::default();
     for t in node
         .descendants_with_tokens()
         .filter_map(NodeOrToken::into_token)
     {
-        push_token(&mut out, &mut space, t.kind().is_trivia(), t.text());
+        n.push(&t);
     }
-    out
+    n.out
 }
 
-/// Appends a token so that one-line and rustfmt's multi-line layouts give the same text: a run
-/// of trivia becomes one space, except after an opening bracket and before a closing bracket
-/// or a comma, and a trailing comma before a closing bracket is dropped.
-fn push_token(out: &mut String, space: &mut bool, trivia: bool, text: &str) {
-    if trivia {
-        *space = !out.is_empty();
-        return;
+/// Joins tokens so that one-line and rustfmt's multi-line layouts give the same text: a run of
+/// trivia becomes one space, except after an opening bracket and before a closing bracket or
+/// a comma, and a trailing comma before a closing bracket is dropped. The comma of a
+/// one-element tuple is kept: see [`comma_is_semantic`].
+#[derive(Default)]
+struct Norm {
+    out: String,
+    /// Trivia came after the last token.
+    space: bool,
+    /// The last token is a semantic comma.
+    kept: bool,
+}
+
+impl Norm {
+    fn push(&mut self, t: &SyntaxToken) {
+        let text = t.text();
+        if t.kind().is_trivia() {
+            self.space = !self.out.is_empty();
+            return;
+        }
+        let closing = matches!(text, ")" | "]" | "}");
+        if closing && !self.kept && self.out.ends_with(',') {
+            self.out.pop();
+        }
+        if self.space && !closing && text != "," && !self.out.ends_with(['(', '[', '{']) {
+            self.out.push(' ');
+        }
+        self.space = false;
+        self.kept = comma_is_semantic(t);
+        self.out.push_str(text);
     }
-    let closing = matches!(text, ")" | "]" | "}");
-    if closing && out.ends_with(',') {
-        out.pop();
+}
+
+/// Whether a comma changes the meaning: the comma of a one-element tuple, `(x,)`, in an
+/// expression, a type or a pattern. In a macro's token tree, where the syntax is unknown, a
+/// parenthesized group with one comma at its end is taken as a tuple unless a name, `>`, `)`,
+/// `]` or `!` comes right before it, as in a call `f(x,)`. Other trailing commas, as in
+/// `f(x,)`, `[x,]`, `S { x, }` and `(x, y,)`, do not change the meaning.
+fn comma_is_semantic(t: &SyntaxToken) -> bool {
+    use SyntaxKind::*;
+    if t.kind() != COMMA {
+        return false;
     }
-    if *space && !closing && text != "," && !out.ends_with(['(', '[', '{']) {
-        out.push(' ');
+    let Some(parent) = t.parent() else {
+        return false;
+    };
+    let commas = || {
+        parent
+            .children_with_tokens()
+            .filter(|el| el.kind() == COMMA)
+            .count()
+    };
+    let next_is_close = || {
+        std::iter::successors(t.next_sibling_or_token(), |el| el.next_sibling_or_token())
+            .find(|el| !el.kind().is_trivia())
+            .is_some_and(|el| el.kind() == R_PAREN)
+    };
+    match parent.kind() {
+        TUPLE_EXPR | TUPLE_TYPE | TUPLE_PAT => commas() == 1 && next_is_close(),
+        TOKEN_TREE => {
+            let opens_paren = parent.first_token().is_some_and(|f| f.kind() == L_PAREN);
+            let nested = parent.parent().is_some_and(|p| p.kind() == TOKEN_TREE);
+            let call = std::iter::successors(parent.prev_sibling_or_token(), |el| {
+                el.prev_sibling_or_token()
+            })
+            .find(|el| !el.kind().is_trivia())
+            .is_some_and(|el| {
+                matches!(
+                    el.kind(),
+                    IDENT | SELF_TYPE_KW | R_ANGLE | R_PAREN | R_BRACK | BANG
+                )
+            });
+            opens_paren && nested && !call && commas() == 1 && next_is_close()
+        }
+        _ => false,
     }
-    *space = false;
-    out.push_str(text);
 }
 
 /// Hashes the body tokens (from `body` on) and the attribute and doc comment tokens. The
@@ -696,7 +759,7 @@ fn content_hashes(node: &SyntaxNode, body: TextSize, container: bool) -> ([u8; 1
                 } else {
                     continue;
                 };
-                h.push(t.text());
+                h.token(&t);
             }
             WalkEvent::Enter(NodeOrToken::Token(_)) | WalkEvent::Leave(NodeOrToken::Token(_)) => {}
         }
@@ -736,12 +799,12 @@ fn attr_of(attr: &SyntaxNode, item: &SyntaxNode) -> bool {
 fn hash_tokens(h: &mut TokenHasher, el: &SyntaxElement) {
     let mut walk = match el {
         NodeOrToken::Node(n) => n.preorder_with_tokens(),
-        NodeOrToken::Token(t) => return h.push(t.text()),
+        NodeOrToken::Token(t) => return h.token(t),
     };
     while let Some(event) = walk.next() {
         match event {
             WalkEvent::Enter(NodeOrToken::Node(n)) if is_indexed(n.kind()) => walk.skip_subtree(),
-            WalkEvent::Enter(NodeOrToken::Token(t)) if !t.kind().is_trivia() => h.push(t.text()),
+            WalkEvent::Enter(NodeOrToken::Token(t)) if !t.kind().is_trivia() => h.token(&t),
             _ => {}
         }
     }

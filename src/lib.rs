@@ -11,6 +11,7 @@ pub mod source;
 pub mod store;
 pub mod symtree;
 
-/// Version of the derived data. Bump it when the outline or node encoding, the parser, or the
-/// parse edition changes; the store keys include it, so old entries stop matching.
-pub const INDEX_VERSION: &str = "2-ra_ap_syntax-0.0.370-e2024";
+/// Version of the derived data. Bump it when the outline or node encoding, the token hashing
+/// rules, the parser, or the parse edition changes; the store keys include it, so old entries
+/// stop matching.
+pub const INDEX_VERSION: &str = "3-ra_ap_syntax-0.0.370-e2024";

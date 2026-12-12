@@ -62,7 +62,8 @@ impl, `<Type as Trait>` for a trait impl, and the trait for trait items. The sig
 header without its body, normalized so that one-line and multi-line layouts give the same text.
 The attribute hash also covers the attributes and doc comments of fields and variants, and the
 inner attributes of an item list, so a doc edit on a field is not a body change. A trailing
-comma before a closing bracket is not hashed, so rustfmt's reflows are not changes. The outline
+comma before a closing bracket is not hashed, so rustfmt's reflows are not changes. The comma
+of a one-element tuple, `(x,)`, is hashed, because it changes the meaning. The outline
 also lists the `mod` declarations, the `use` edges (one per leaf of a use tree), the file-level
 code outside every item (each inner attribute, `extern crate`, macro call and extern block, with
 a label and a token hash), and the sorted set of identifiers in the file. The encoding is a
@@ -93,7 +94,9 @@ every entry whose digest is the same on both sides.
   only the new file with the largest share of the old file's item names is paired with it. A
   file is paired only with an added file, so code moved into a file that already existed shows
   as removed and added.
-- A trailing comma is not hashed, so `(x)` and `(x,)` give the same hash.
+- Inside a macro's token tree the syntax is unknown, so a one-element tuple is recognized by
+  shape: a parenthesized group with one comma at its end and no name, `>`, `)`, `]` or `!`
+  right before it.
 - Items made by macros and items inside function bodies are not listed. A macro call inside a
   `mod`, `impl` or `trait` is part of that item's body. "May now be macro-generated" is a hint
   from the same file only: a macro defined or called in another file does not set it.
