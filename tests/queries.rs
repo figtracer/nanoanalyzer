@@ -508,3 +508,36 @@ fn refs_of_a_qualified_trait_item_keep_generic_paths() {
         ["src/lib.rs:2", "src/lib.rs:5", "src/lib.rs:7"]
     );
 }
+
+#[test]
+fn defs_resolves_a_use_path_that_starts_with_a_local_module() {
+    // Since edition 2018, `use net::Config` in a file that declares `mod net` is that module,
+    // not a crate named `net`.
+    let repo = Repo::new(&[
+        ("crates/net/src/lib.rs", "pub struct Config;\n"),
+        (
+            "src/lib.rs",
+            "mod net;\nmod app {\n    mod net {}\n}\nuse net::Config;\n",
+        ),
+        ("src/net.rs", "pub struct Config;\n"),
+    ]);
+    let hits = repo.defs("Config", Some("src/lib.rs"));
+    assert_eq!(hit_text(&hits[0]), "src/net.rs:1 struct Config");
+    assert_eq!(hits[0].reason, "use in from file");
+}
+
+#[test]
+fn defs_finds_trait_impl_items_by_the_trait_path() {
+    let repo = Repo::new(&[(
+        "src/lib.rs",
+        "pub struct Wrap;\nimpl Default for Wrap {\n    fn default() -> Self { Wrap }\n}\n",
+    )]);
+    assert_eq!(
+        repo.defs_text("Default::default", None),
+        ["src/lib.rs:3 fn <Wrap as Default>::default"]
+    );
+    assert_eq!(
+        repo.defs_text("Wrap::default", None),
+        ["src/lib.rs:3 fn <Wrap as Default>::default"]
+    );
+}
