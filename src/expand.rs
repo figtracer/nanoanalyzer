@@ -10,7 +10,12 @@
 //! expansion: the call then defines no known items. The expansion never falls back to a later
 //! rule when it cannot tell where a fragment ends, since rustc may have taken the first one.
 
-use std::{cell::Cell, collections::BTreeMap, rc::Rc};
+use std::{
+    cell::Cell,
+    collections::BTreeMap,
+    rc::Rc,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use ra_ap_syntax::{NodeOrToken, SyntaxElement, SyntaxKind, SyntaxNode};
 
@@ -312,7 +317,17 @@ const STEP_BUDGET: u32 = 20_000;
 /// Stack of the thread that matches a call. The matcher recurses at each step, and a debug
 /// build takes a few kilobytes per step, so this holds [`STEP_BUDGET`] steps with room to
 /// spare. Only the pages it touches are used.
-const MATCH_STACK: usize = 256 << 20;
+pub const MATCH_STACK: usize = 256 << 20;
+
+/// Whether the matcher may run on a thread of its own. See [`set_match_thread`].
+static MATCH_THREAD: AtomicBool = AtomicBool::new(true);
+
+/// Lets the matcher run on a thread with a stack of [`MATCH_STACK`], or makes it run on the
+/// caller's thread. The CLI turns the thread off when the address space has no room for it
+/// beside the heap (`ulimit -v`), since the thread would take the room that the heap needs.
+pub fn set_match_thread(on: bool) {
+    MATCH_THREAD.store(on, Ordering::Relaxed);
+}
 
 struct Matcher {
     steps: Cell<u32>,
@@ -724,6 +739,9 @@ impl MacroRules {
     /// comes first cannot be checked, or if a fragment's end is uncertain.
     pub fn expand(&self, args: &SyntaxNode) -> Option<String> {
         let toks = token_trees(args);
+        if !MATCH_THREAD.load(Ordering::Relaxed) {
+            return self.expand_tokens(&toks);
+        }
         // The matcher recurses at each step, so a long call can need more stack than the
         // caller's thread has. It runs on a thread whose stack fits the whole step budget.
         std::thread::scope(|s| {
