@@ -137,7 +137,8 @@ Each change has `op` (`+`, `-` or `~`) and `kind`:
 
 ## Store
 
-The store is `$NANOANALYZER_STORE`, else `~/.nanoanalyzer/store`. Records are files named by
+The store is `$NANOANALYZER_STORE`, else `~/.nanoanalyzer/store`. An empty
+`NANOANALYZER_STORE` counts as unset. Records are files named by
 object id under `v<INDEX_VERSION>/{outline,symtree}/`. Each record is written to a temporary
 file and renamed into place, so concurrent writers are safe. Each record ends with the first
 8 bytes of the BLAKE3 hash of its content. A record that fails that check, such as one left
