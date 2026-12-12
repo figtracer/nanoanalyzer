@@ -383,6 +383,90 @@ pub fn ident_lines(bytes: &[u8], ident: &str) -> Vec<u32> {
     lines
 }
 
+/// How an identifier token is used, judged by the tokens before it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum IdentUse {
+    /// After `::`, with the segment before it, without `r#`: `Foo` in `Foo::x`,
+    /// `Foo::<T>::x` and `Foo<T>::x`, `Self` in `Self::x`, and the first identifier after
+    /// `<` in `<Foo as Tr>::x`. Empty when there is no such segment, as in `::x`.
+    Path(String),
+    /// After `.`: a method call or a field access.
+    Member,
+    /// After `fn`: the name of a function being defined.
+    FnName,
+    /// Anything else.
+    Bare,
+}
+
+/// Each IDENT token equal to `ident` (without `r#`), as `(line, byte offset, use)`.
+pub fn ident_uses(bytes: &[u8], ident: &str) -> Vec<(u32, u32, IdentUse)> {
+    use SyntaxKind::*;
+    let text = String::from_utf8_lossy(bytes);
+    let starts = line_starts(&text);
+    let lexed = ra_ap_parser::LexedStr::new(EDITION, &text);
+    let toks: Vec<usize> = (0..lexed.len())
+        .filter(|&i| !lexed.kind(i).is_trivia())
+        .collect();
+    let kind = |j: usize| lexed.kind(toks[j]);
+    let start = |j: usize| lexed.text_start(toks[j]);
+    let name = |j: usize| match kind(j) {
+        IDENT => lexed.text(toks[j]).trim_start_matches("r#").to_string(),
+        SELF_TYPE_KW => "Self".to_string(),
+        _ => String::new(),
+    };
+    // `::` ending just before token `j`: two adjacent colons.
+    let colon2 = |j: usize| {
+        j >= 2 && kind(j - 1) == COLON && kind(j - 2) == COLON && start(j - 2) + 1 == start(j - 1)
+    };
+    let mut out = Vec::new();
+    for j in 0..toks.len() {
+        if kind(j) != IDENT || lexed.text(toks[j]).trim_start_matches("r#") != ident {
+            continue;
+        }
+        let how = if colon2(j) {
+            let mut k = j - 2;
+            let mut seg = String::new();
+            if k >= 1 && kind(k - 1) == R_ANGLE {
+                // Walk back over a generic argument list to its `<`; `->` is not a bracket.
+                let mut depth = 0i32;
+                let mut m = k - 1;
+                loop {
+                    match kind(m) {
+                        R_ANGLE if !(m >= 1 && kind(m - 1) == MINUS) => depth += 1,
+                        L_ANGLE => depth -= 1,
+                        _ => {}
+                    }
+                    if depth == 0 || m == 0 {
+                        break;
+                    }
+                    m -= 1;
+                }
+                if depth == 0 {
+                    if colon2(m) {
+                        seg = name(m - 3);
+                    } else if m >= 1 && matches!(kind(m - 1), IDENT | SELF_TYPE_KW) {
+                        seg = name(m - 1);
+                    } else if m + 1 < toks.len() {
+                        seg = name(m + 1);
+                    }
+                }
+            } else if k >= 1 {
+                k -= 1;
+                seg = name(k);
+            }
+            IdentUse::Path(seg)
+        } else if j >= 1 && kind(j - 1) == DOT {
+            IdentUse::Member
+        } else if j >= 1 && kind(j - 1) == FN_KW {
+            IdentUse::FnName
+        } else {
+            IdentUse::Bare
+        };
+        out.push((line_of(&starts, start(j) as u32), start(j) as u32, how));
+    }
+    out
+}
+
 struct Builder {
     line_starts: Vec<u32>,
     out: Outline,

@@ -7,7 +7,7 @@ use std::{
 };
 
 use crate::{
-    outline::{self, Item, Kind, Outline, TopLevel, UseEdge},
+    outline::{self, IdentUse, Item, Kind, Outline, TopLevel, UseEdge},
     source::{EntryKind, ObjectId, ObjectSource},
     symtree::{Entry, Index, join, name_hash},
 };
@@ -304,22 +304,64 @@ pub struct RefHit {
 
 /// Files whose identifier set contains `ident`, with the lines where it occurs as an
 /// identifier token. These are syntactic candidates: names are not resolved.
+///
+/// A qualified `ident` such as `Type::name` keeps fewer lines: a path whose segment before
+/// `name` is `Type`, or `Self` inside an item of `Type`; a method call or field access, which
+/// cannot be resolved; and the definitions that `defs Type::name` finds. Other paths, other
+/// `fn name` definitions and bare uses are dropped, unless `Type::name` is a field or variant,
+/// whose bare uses (struct literals, patterns) are kept.
 pub fn refs<S: ObjectSource>(
     ix: &mut Index<S>,
     tree: &str,
     ident: &str,
 ) -> io::Result<Vec<RefHit>> {
-    let ident = unraw(ident);
+    let segs: Vec<&str> = ident.split("::").filter(|s| !s.is_empty()).collect();
+    let Some((&last, qualifier)) = segs.split_last() else {
+        return Ok(Vec::new());
+    };
+    let name = unraw(last);
+    let filter = match qualifier.last() {
+        Some(owner) => {
+            let defs = defs(ix, tree, ident, None)?;
+            let owner = unraw(segment_key(owner));
+            let trait_owner = query_defs_kind(ix, tree, owner, Kind::Trait)?;
+            Some(QualifiedFilter {
+                owner: owner.to_string(),
+                any_path: trait_owner,
+                bare: defs
+                    .iter()
+                    .any(|d| matches!(d.item.kind, Kind::Field | Kind::Variant)),
+                sites: defs.into_iter().map(|d| (d.path, d.item.line)).collect(),
+            })
+        }
+        None => None,
+    };
     let mut hits = Vec::new();
-    let h = name_hash(ident);
+    let h = name_hash(name);
     for (path, blob) in ix.files_where(tree, |e| e.idents.contains(h))? {
-        if !ix.outline(&blob)?.mentions(ident) {
+        let outline = ix.outline(&blob)?;
+        if !outline.mentions(name) {
             continue;
         }
         let bytes = ix.blob(&blob)?;
+        let lines = match &filter {
+            None => outline::ident_lines(&bytes, name),
+            Some(f) => {
+                let mut lines: Vec<u32> = outline::ident_uses(&bytes, name)
+                    .into_iter()
+                    .filter(|(line, offset, how)| f.keeps(&path, &outline, *line, *offset, how))
+                    .map(|(line, _, _)| line)
+                    .collect();
+                lines.dedup();
+                lines
+            }
+        };
+        if lines.is_empty() {
+            continue;
+        }
         let text = String::from_utf8_lossy(&bytes);
         let all: Vec<&str> = text.lines().collect();
-        let lines = outline::ident_lines(&bytes, ident)
+        let lines = lines
             .into_iter()
             .map(|l| {
                 (
@@ -331,6 +373,60 @@ pub fn refs<S: ObjectSource>(
         hits.push(RefHit { path, lines });
     }
     Ok(hits)
+}
+
+/// Which uses of `name` a qualified `refs Owner::name` keeps.
+struct QualifiedFilter {
+    /// The segment before the name, such as `Type` in `a::Type::name`.
+    owner: String,
+    /// The owner is a trait, so every path is kept: `T::name` with `T: Trait` cannot be told
+    /// from another type's `Other::name`.
+    any_path: bool,
+    /// The name is a field or variant, so bare uses are kept.
+    bare: bool,
+    /// `(path, line)` of each definition that `defs` finds for the qualified name.
+    sites: BTreeSet<(String, u32)>,
+}
+
+impl QualifiedFilter {
+    fn keeps(&self, path: &str, o: &Outline, line: u32, offset: u32, how: &IdentUse) -> bool {
+        // A definition's line is its first token after attributes; the name follows within
+        // two lines.
+        let site =
+            (line.saturating_sub(2)..=line).any(|l| self.sites.contains(&(path.to_string(), l)));
+        match how {
+            IdentUse::Path(seg) if seg == "Self" => {
+                enclosing_owners(o, offset).iter().any(|t| *t == self.owner)
+            }
+            IdentUse::Path(seg) => self.any_path || *seg == self.owner,
+            IdentUse::Member => true,
+            IdentUse::FnName => site,
+            IdentUse::Bare => site || self.bare,
+        }
+    }
+}
+
+/// Whether some item named `name` has kind `kind`.
+fn query_defs_kind<S: ObjectSource>(
+    ix: &mut Index<S>,
+    tree: &str,
+    name: &str,
+    kind: Kind,
+) -> io::Result<bool> {
+    Ok(defs(ix, tree, name, None)?
+        .iter()
+        .any(|d| d.item.kind == kind))
+}
+
+/// The owners (see [`owner_types`]) of the innermost item around `offset` that has one, such
+/// as the `impl` of a method.
+fn enclosing_owners(o: &Outline, offset: u32) -> Vec<&str> {
+    o.items
+        .iter()
+        .filter(|it| it.start <= offset && offset < it.end && owner_types(it).next().is_some())
+        .max_by_key(|it| it.start)
+        .map(|it| owner_types(it).collect())
+        .unwrap_or_default()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
