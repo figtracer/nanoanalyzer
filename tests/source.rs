@@ -444,3 +444,27 @@ fn wrong_repository_is_named_in_the_error() {
         );
     }
 }
+
+/// A store that cannot be written gave "Permission denied (os error 13)" with no path, so the
+/// caller could not tell the store from the repository.
+#[test]
+fn store_errors_name_the_path() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new().unwrap();
+    let repo = dir.path().join("repo");
+    fs::create_dir(&repo).unwrap();
+    history(&repo);
+    let locked = dir.path().join("locked");
+    fs::create_dir(&locked).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+    let store = locked.join("store");
+    let out = cli(&repo, &store, &[], &["index", "HEAD"]);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.starts_with(&format!("nanoanalyzer: {}", store.display())),
+        "{err}"
+    );
+    assert!(err.contains("Permission denied"), "{err}");
+}
