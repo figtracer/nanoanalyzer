@@ -159,6 +159,11 @@ fn hidden(n: &SyntaxNode) -> bool {
         .any(|a| matches!(a.kind(), TOKEN_TREE | BLOCK_EXPR))
 }
 
+/// Whether `n` is inside a macro's token tree, where the syntax is unknown.
+fn in_tt(n: &SyntaxNode) -> bool {
+    n.ancestors().any(|a| a.kind() == TOKEN_TREE)
+}
+
 /// The names of the file's `macro_rules!`, whose calls the outline expands.
 fn local_macros(file: &SyntaxNode) -> Vec<String> {
     file.descendants()
@@ -316,6 +321,62 @@ fn cases(src: &str, rng: &mut Rng, k: usize) -> Vec<Case> {
     }
     for s in rng.sample(&unreflows, k) {
         keep("trailing comma removed", s);
+    }
+
+    // Kept meaning: rustfmt wraps a match arm or closure body in a block when it no longer
+    // fits, and adds `;` after a `return`, `break` or `continue` that ends a block.
+    let mut arms = Vec::new();
+    for n in nodes.iter().filter(|n| n.kind() == MATCH_ARM && !in_tt(n)) {
+        let Some(e) = n
+            .children()
+            .filter(|c| ast::Expr::can_cast(c.kind()))
+            .last()
+        else {
+            continue;
+        };
+        if e.kind() == BLOCK_EXPR {
+            continue;
+        }
+        let mut splices = vec![
+            (start(&e), 0, "{\n".to_string()),
+            (end(&e), 0, "\n}".to_string()),
+        ];
+        if let Some(comma) = n.children_with_tokens().find(|t| t.kind() == COMMA) {
+            splices.push((usize::from(comma.text_range().start()), 1, String::new()));
+        }
+        arms.push(splices);
+    }
+    for s in rng.sample(&arms, k) {
+        keep("match arm block", s);
+    }
+    let closures: Vec<Vec<Splice>> = nodes
+        .iter()
+        .filter(|n| n.kind() == CLOSURE_EXPR && !in_tt(n))
+        .filter(|n| !n.children().any(|c| c.kind() == RET_TYPE))
+        .filter_map(|n| {
+            n.children()
+                .filter(|c| ast::Expr::can_cast(c.kind()))
+                .last()
+        })
+        .filter(|e| e.kind() != BLOCK_EXPR)
+        .map(|e| {
+            vec![
+                (start(&e), 0, "{ ".to_string()),
+                (end(&e), 0, " }".to_string()),
+            ]
+        })
+        .collect();
+    for s in rng.sample(&closures, k) {
+        keep("closure block", s);
+    }
+    let jumps: Vec<Vec<Splice>> = nodes
+        .iter()
+        .filter(|n| matches!(n.kind(), RETURN_EXPR | BREAK_EXPR | CONTINUE_EXPR) && !in_tt(n))
+        .filter(|n| n.parent().is_some_and(|p| p.kind() == STMT_LIST))
+        .map(|n| vec![(end(n), 0, ";".to_string())])
+        .collect();
+    for s in rng.sample(&jumps, k) {
+        keep("final jump semicolon", s);
     }
 
     // Kept meaning: two adjacent items swap places. Macros are left alone: a `macro_rules!`
@@ -556,6 +617,83 @@ fn cases(src: &str, rng: &mut Rng, k: usize) -> Vec<Case> {
         change("variant added", at, vec![(at, 0, " Synth,".into())], want);
     }
 
+    // Two fields or two variants swap places: the order is the layout and the discriminants.
+    let mut member_swaps = Vec::new();
+    for list in nodes.iter().filter(|n| {
+        matches!(
+            n.kind(),
+            RECORD_FIELD_LIST | TUPLE_FIELD_LIST | VARIANT_LIST
+        ) && !hidden(n)
+    }) {
+        let members: Vec<SyntaxNode> = list.children().collect();
+        for w in members.windows(2) {
+            let (a, b) = (&w[0], &w[1]);
+            if src[start(a)..end(a)] == src[start(b)..end(b)] {
+                continue;
+            }
+            // Their attributes and doc comments move with them. The attribute hash covers them
+            // in order, so it changes when both have some and they differ.
+            let attr_text = |m: &SyntaxNode| -> String {
+                m.children_with_tokens()
+                    .filter(|el| matches!(el.kind(), ATTR | DOC_COMMENT))
+                    .map(|el| el.to_string())
+                    .collect()
+            };
+            let (ta, tb) = (attr_text(a), attr_text(b));
+            let attrs = !ta.is_empty() && !tb.is_empty() && ta != tb;
+            member_swaps.push((
+                start(a),
+                attrs,
+                vec![
+                    (
+                        start(a),
+                        end(a) - start(a),
+                        src[start(b)..end(b)].to_string(),
+                    ),
+                    (
+                        start(b),
+                        end(b) - start(b),
+                        src[start(a)..end(a)].to_string(),
+                    ),
+                ],
+            ));
+        }
+    }
+    for (at, attrs, splices) in rng.sample(&member_swaps, k) {
+        let want = item_at(at).map(|it| {
+            // A tuple struct's fields are part of its signature; record fields are its body.
+            let in_sig = it.kind == Kind::Struct
+                && nodes
+                    .iter()
+                    .any(|n| n.kind() == TUPLE_FIELD_LIST && start(n) < at && at < end(n));
+            changed(&it, in_sig, !in_sig, attrs)
+        });
+        change("member swap", at, splices, want);
+    }
+
+    // A type in a function's parameters or return type.
+    let sig_types: Vec<&SyntaxNode> = nodes
+        .iter()
+        .filter(|n| n.kind() == PATH_TYPE && !hidden(n))
+        .filter(|n| {
+            n.ancestors()
+                .skip(1)
+                .take_while(|a| a.kind() != FN)
+                .any(|a| matches!(a.kind(), PARAM | RET_TYPE))
+                && n.ancestors().skip(1).all(|a| a.kind() != BLOCK_EXPR)
+        })
+        .collect();
+    for t in rng.sample(&sig_types, k) {
+        let at = start(t);
+        let want = item_at(at).map(|it| changed(&it, true, false, false));
+        change(
+            "signature type",
+            at,
+            vec![(end(t), 0, "Synth".into())],
+            want,
+        );
+    }
+
     // A macro argument: a file-level call is file-level code, a call in a module is part of
     // the module body. Calls of local macros also change the items they generate, so they are
     // left out.
@@ -667,6 +805,9 @@ fn synthetic_edits_give_the_right_changes() {
         "vertical layout",
         "trailing comma removed",
         "item swap",
+        "match arm block",
+        "closure block",
+        "final jump semicolon",
         "body token",
         "parameter name",
         "attribute",
@@ -679,6 +820,8 @@ fn synthetic_edits_give_the_right_changes() {
         "variant added",
         "macro argument",
         "rename",
+        "member swap",
+        "signature type",
     ];
     for kind in kinds {
         assert!(
