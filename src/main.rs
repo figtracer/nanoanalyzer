@@ -273,10 +273,10 @@ fn write_item_diff_text(out: &mut impl Write, diff: &ItemDiff) -> io::Result<()>
         }
         for c in &f.changes {
             match c {
-                Change::Added(it) => writeln!(out, "  + {}", describe(it))?,
+                Change::Added(it) => writeln!(out, "  + {}{}", describe(it), origin(it))?,
                 Change::Removed(it) => {
-                    write!(out, "  - {}", describe(it))?;
-                    if f.macros_changed {
+                    write!(out, "  - {}{}", describe(it), origin(it))?;
+                    if f.macros_changed && !it.generated {
                         write!(out, "  (may now be macro-generated)")?;
                     }
                     writeln!(out)?;
@@ -286,7 +286,7 @@ fn write_item_diff_text(out: &mut impl Write, diff: &ItemDiff) -> io::Result<()>
                     if old.signature != new.signature {
                         write!(out, "  `{}` -> `{}`", old.signature, new.signature)?;
                     }
-                    writeln!(out, "  :{}", new.line)?;
+                    writeln!(out, "  :{}{}", new.line, origin(new))?;
                 }
                 Change::UseAdded(u) => writeln!(out, "  + use {}", use_text(u))?,
                 Change::UseRemoved(u) => writeln!(out, "  - use {}", use_text(u))?,
@@ -338,25 +338,28 @@ fn write_item_diff_json(
                 .iter()
                 .map(|c| match c {
                     Change::Added(it) => format!(
-                        "{{\"op\":\"+\",{},\"signature\":{},\"line\":{}}}",
-                        item_json(it),
-                        js(&it.signature),
-                        it.line
-                    ),
-                    Change::Removed(it) => format!(
-                        "{{\"op\":\"-\",{},\"signature\":{},\"line\":{},\"may_be_macro_generated\":{}}}",
+                        "{{\"op\":\"+\",{},\"signature\":{},\"line\":{},\"generated\":{}}}",
                         item_json(it),
                         js(&it.signature),
                         it.line,
-                        f.macros_changed
+                        it.generated
+                    ),
+                    Change::Removed(it) => format!(
+                        "{{\"op\":\"-\",{},\"signature\":{},\"line\":{},\"generated\":{},\"may_be_macro_generated\":{}}}",
+                        item_json(it),
+                        js(&it.signature),
+                        it.line,
+                        it.generated,
+                        f.macros_changed && !it.generated
                     ),
                     Change::Changed { old, new, .. } => format!(
-                        "{{\"op\":\"~\",{},\"old_qualified_name\":{},\"signature\":{},\"old_signature\":{},\"line\":{},\"changed\":{}}}",
+                        "{{\"op\":\"~\",{},\"old_qualified_name\":{},\"signature\":{},\"old_signature\":{},\"line\":{},\"generated\":{},\"changed\":{}}}",
                         item_json(new),
                         js(&old.qualified_name()),
                         js(&new.signature),
                         js(&old.signature),
                         new.line,
+                        new.generated,
                         js_list(changed_parts(c))
                     ),
                     Change::UseAdded(u) | Change::UseRemoved(u) => format!(
@@ -483,6 +486,15 @@ fn js(s: &str) -> String {
     }
     out.push('"');
     out
+}
+
+/// Marks an item that a call of a local `macro_rules!` generates.
+fn origin(it: &Item) -> &'static str {
+    if it.generated {
+        "  (from a macro call)"
+    } else {
+        ""
+    }
 }
 
 fn describe(it: &Item) -> String {

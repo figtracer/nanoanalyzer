@@ -547,7 +547,8 @@ fn side<S: ObjectSource>(
 
 /// Item, file-level and use-edge changes between two outlines of one file. Items match by
 /// container, kind and name, so moving an item inside a file is not a change, and a rename is
-/// a removal plus an addition. Items that share a key match by content first, then by order.
+/// a removal plus an addition. Items that a local macro generates take part like written
+/// ones, so an item moved into a macro call is not a removal. Items that share a key match by content first, then by order.
 /// Items left over then match by the same key without generic arguments, so `impl Foo` and
 /// `impl<T> Foo<T>` are one impl with a changed signature.
 pub fn diff_outlines(old: &Outline, new: &Outline) -> Vec<Change> {
@@ -575,6 +576,7 @@ pub fn diff_outlines(old: &Outline, new: &Outline) -> Vec<Change> {
     let [old_items, new_items] = [old, new].map(|o| {
         o.items
             .iter()
+            .chain(&o.generated)
             .filter(|it| it.kind != Kind::Use)
             .collect::<Vec<_>>()
     });

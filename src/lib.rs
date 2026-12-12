@@ -5,6 +5,7 @@
 //! unchanged subtree is reused as-is. Queries walk the symbol tree and read outlines.
 
 pub mod codec;
+pub mod expand;
 pub mod outline;
 pub mod query;
 pub mod source;

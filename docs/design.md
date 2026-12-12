@@ -67,7 +67,8 @@ reflows are not changes. The comma
 of a one-element tuple, `(x,)`, is hashed, because it changes the meaning. The outline
 also lists the `mod` declarations, the `use` edges (one per leaf of a use tree), the file-level
 code outside every item (each inner attribute, `extern crate`, macro call and extern block, with
-a label and a token hash), and the sorted set of identifiers in the file. The encoding is a
+a label and a token hash), the items that calls of the file's own `macro_rules!` generate, and
+the sorted set of identifiers in the file. The encoding is a
 versioned binary format.
 
 A symbol tree node lists the `.rs` files and the subdirectories that contain `.rs` files, each
@@ -98,9 +99,19 @@ every entry whose digest is the same on both sides.
 - Inside a macro's token tree the syntax is unknown, so a one-element tuple is recognized by
   shape: a parenthesized group with one comma at its end and no name, `>`, `)`, `]` or `!`
   right before it.
-- Items made by macros and items inside function bodies are not listed. A macro call inside a
-  `mod`, `impl` or `trait` is part of that item's body. "May now be macro-generated" is a hint
-  from the same file only: a macro defined or called in another file does not set it.
+- A call of a `macro_rules!` defined earlier in the same file, in the same module or an
+  enclosing one, is expanded to list the items it generates, and `item-diff` compares them like
+  written items. The expander handles literal tokens, groups, repetitions, and the fragments
+  `ident`, `lifetime`, `literal`, `tt`, `block`, `vis`, `ty`, `path`, `expr`, `stmt`, `pat` and
+  `pat_param`. A fragment that spans several tokens ends at the first token that may follow it
+  by the `macro_rules!` follow-set rules, so an unusual input such as a closure in an `expr`
+  can end it early. A call does not expand if a rule uses another fragment (such as `item` or
+  `meta`), if no rule matches, or if the expansion does not parse. Calls inside an expansion
+  are not expanded.
+- Other items made by macros, and items inside function bodies, are not listed. A macro call
+  inside a `mod`, `impl` or `trait` is part of that item's body. "May now be macro-generated"
+  is a hint from the same file only: a macro defined or called in another file does not set
+  it.
 - Queries other than `item-diff` read every outline of the tree. Nodes do not yet carry
   per-subtree summaries, such as a name index, that would let `symbols` or `refs` skip subtrees.
 

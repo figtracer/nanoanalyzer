@@ -774,21 +774,35 @@ fn item_diff_counts_field_docs_and_attrs_as_attrs() {
 #[test]
 fn item_diff_marks_removals_that_macros_may_now_generate() {
     let before = "pub struct V1 { a: u8 }\npub struct V2 { a: u8, b: u8 }\npub fn keep() {}\n";
+    // A macro defined in another file is not expanded.
+    let after = "payload!(V1 {});\npayload!(V2 { b: u8 });\npub fn keep() {}\n";
+    let diff = diff_files(&[("src/lib.rs", before)], &[("src/lib.rs", after)]);
+    assert_eq!(
+        summary(&diff)[0].2,
+        s(&["-V1", "-V2", "+toplevel payload!", "+toplevel payload!"])
+    );
+    assert!(diff.files[0].macros_changed);
+
+    // Neither is a local macro with a fragment that the expander does not support.
+    let after = "macro_rules! payload {\n    ($i:item) => { $i };\n}\n\
+                 payload!(pub struct V1 { a: u8 });\npub struct V2 { a: u8, b: u8 }\n\
+                 pub fn keep() {}\n";
+    let diff = diff_files(&[("src/lib.rs", before)], &[("src/lib.rs", after)]);
+    assert_eq!(
+        summary(&diff)[0].2,
+        s(&["-V1", "+payload", "+toplevel payload!"])
+    );
+    assert!(diff.files[0].macros_changed);
+
+    // A local macro that it expands generates the items, so they are not removed.
     let after = "macro_rules! payload {\n    ($name:ident { $($f:ident: $t:ty),* }) => {\n        \
                  pub struct $name { a: u8, $($f: $t),* }\n    };\n}\n\
                  payload!(V1 {});\npayload!(V2 { b: u8 });\npub fn keep() {}\n";
     let diff = diff_files(&[("src/lib.rs", before)], &[("src/lib.rs", after)]);
     assert_eq!(
         summary(&diff)[0].2,
-        s(&[
-            "-V1",
-            "-V2",
-            "+payload",
-            "+toplevel payload!",
-            "+toplevel payload!"
-        ])
+        s(&["+payload", "+toplevel payload!", "+toplevel payload!"])
     );
-    assert!(diff.files[0].macros_changed);
 
     // Without macro changes, a removal is a plain removal.
     let diff = diff_files(
@@ -1000,12 +1014,12 @@ fn cli_json_output() {
             r#"{"version":1,"command":"item-diff","from":"HEAD~1","to":"HEAD","files":["#,
             r#"{"path":"src/lib.rs","status":"modified","renamed_from":null,"kept":null,"changes":["#,
             r#"{"op":"+","kind":"use","path":"std::fmt","alias":null,"glob":false,"container":[],"line":2},"#,
-            r#"{"op":"-","kind":"fn","name":"gone","qualified_name":"gone","container":[],"signature":"pub fn gone()","line":2,"may_be_macro_generated":false},"#,
+            r#"{"op":"-","kind":"fn","name":"gone","qualified_name":"gone","container":[],"signature":"pub fn gone()","line":2,"generated":false,"may_be_macro_generated":false},"#,
             r##"{"op":"+","kind":"toplevel","label":"#![allow(dead_code)]","line":1},"##,
-            r#"{"op":"+","kind":"fn","name":"b","qualified_name":"b","container":[],"signature":"pub fn b()","line":4},"#,
-            r#"{"op":"+","kind":"fn","name":"c","qualified_name":"c","container":[],"signature":"fn c()","line":5},"#,
+            r#"{"op":"+","kind":"fn","name":"b","qualified_name":"b","container":[],"signature":"pub fn b()","line":4,"generated":false},"#,
+            r#"{"op":"+","kind":"fn","name":"c","qualified_name":"c","container":[],"signature":"fn c()","line":5,"generated":false},"#,
             r#"{"op":"~","kind":"fn","name":"a","qualified_name":"a","container":[],"old_qualified_name":"a","#,
-            r#""signature":"pub fn a(x: u64)","old_signature":"pub fn a(x: u32)","line":3,"changed":["signature"]}"#,
+            r#""signature":"pub fn a(x: u64)","old_signature":"pub fn a(x: u32)","line":3,"generated":false,"changed":["signature"]}"#,
             r#"],"use_edges":0},"#,
             r#"{"path":"src/new.rs","status":"renamed","renamed_from":"src/old.rs","kept":null,"changes":[],"use_edges":0}],"#,
             r#""totals":{"files":2,"added":3,"removed":1,"changed":1},"#,

@@ -8,10 +8,13 @@ use ra_ap_syntax::{
     ast::{self, HasAttrs, HasModuleItem, HasName},
 };
 
-use crate::codec::{Reader, Writer};
+use crate::{
+    codec::{Reader, Writer},
+    expand::MacroRules,
+};
 
 const MAGIC: &[u8; 4] = b"NAOL";
-const FORMAT: u8 = 2;
+const FORMAT: u8 = 3;
 
 /// Every file is parsed with one fixed edition, because the edition is a crate-level fact that
 /// the bytes of a blob do not carry.
@@ -98,6 +101,9 @@ pub struct Item {
     pub body_hash: [u8; 16],
     /// Hash of the doc comments and attributes.
     pub attr_hash: [u8; 16],
+    /// Defined by a call of a `macro_rules!` of the same file. The span and line are the
+    /// call's. Not encoded: [`Outline::generated`] holds these items.
+    pub generated: bool,
 }
 
 impl Item {
@@ -156,6 +162,9 @@ pub struct Outline {
     pub uses: Vec<UseEdge>,
     /// File-level code that no item covers, in file order.
     pub toplevel: Vec<TopLevel>,
+    /// Items that calls of the file's own `macro_rules!` define, in call order. See
+    /// [`crate::expand`] for the macros it can expand.
+    pub generated: Vec<Item>,
     /// Sorted, deduplicated identifiers the file mentions, raw prefixes removed.
     pub idents: Vec<String>,
 }
@@ -171,19 +180,7 @@ impl Outline {
         let mut w = Writer::default();
         w.fixed(MAGIC);
         w.u8(FORMAT);
-        w.varint(self.items.len() as u64);
-        for it in &self.items {
-            w.u8(it.kind as u8);
-            w.str(&it.name);
-            w.strs(&it.container);
-            w.varint(it.start.into());
-            w.varint(it.end.into());
-            w.varint(it.line.into());
-            w.str(&it.signature);
-            w.str(&it.doc);
-            w.fixed(&it.body_hash);
-            w.fixed(&it.attr_hash);
-        }
+        encode_items(&mut w, &self.items);
         w.varint(self.mods.len() as u64);
         for m in &self.mods {
             w.strs(&m.container);
@@ -211,6 +208,7 @@ impl Outline {
             w.varint(t.line.into());
             w.fixed(&t.hash);
         }
+        encode_items(&mut w, &self.generated);
         w.strs(&self.idents);
         w.buf
     }
@@ -218,22 +216,7 @@ impl Outline {
     pub fn decode(bytes: &[u8]) -> io::Result<Outline> {
         let mut r = Reader::new(bytes);
         r.header(MAGIC, FORMAT)?;
-        let n = r.count()?;
-        let mut items = Vec::with_capacity(n);
-        for _ in 0..n {
-            items.push(Item {
-                kind: Kind::from_u8(r.u8()?)?,
-                name: r.str()?,
-                container: r.strs()?,
-                start: r.u32()?,
-                end: r.u32()?,
-                line: r.u32()?,
-                signature: r.str()?,
-                doc: r.str()?,
-                body_hash: r.array()?,
-                attr_hash: r.array()?,
-            });
-        }
+        let items = decode_items(&mut r, false)?;
         let n = r.count()?;
         let mut mods = Vec::with_capacity(n);
         for _ in 0..n {
@@ -264,6 +247,7 @@ impl Outline {
                 hash: r.array()?,
             });
         }
+        let generated = decode_items(&mut r, true)?;
         let idents = r.strs()?;
         r.finish()?;
         Ok(Outline {
@@ -271,9 +255,47 @@ impl Outline {
             mods,
             uses,
             toplevel,
+            generated,
             idents,
         })
     }
+}
+
+fn encode_items(w: &mut Writer, items: &[Item]) {
+    w.varint(items.len() as u64);
+    for it in items {
+        w.u8(it.kind as u8);
+        w.str(&it.name);
+        w.strs(&it.container);
+        w.varint(it.start.into());
+        w.varint(it.end.into());
+        w.varint(it.line.into());
+        w.str(&it.signature);
+        w.str(&it.doc);
+        w.fixed(&it.body_hash);
+        w.fixed(&it.attr_hash);
+    }
+}
+
+fn decode_items(r: &mut Reader, generated: bool) -> io::Result<Vec<Item>> {
+    let n = r.count()?;
+    let mut items = Vec::with_capacity(n);
+    for _ in 0..n {
+        items.push(Item {
+            kind: Kind::from_u8(r.u8()?)?,
+            name: r.str()?,
+            container: r.strs()?,
+            start: r.u32()?,
+            end: r.u32()?,
+            line: r.u32()?,
+            signature: r.str()?,
+            doc: r.str()?,
+            body_hash: r.array()?,
+            attr_hash: r.array()?,
+            generated,
+        });
+    }
+    Ok(items)
 }
 
 /// Parses a file and builds its outline. Invalid UTF-8 is replaced lossily, and the parser
@@ -284,6 +306,7 @@ pub fn parse(bytes: &[u8]) -> Outline {
     let mut b = Builder {
         line_starts: line_starts(&text),
         out: Outline::default(),
+        macros: Vec::new(),
     };
     b.items(file.items(), &mut Vec::new());
     b.toplevel(file.syntax());
@@ -321,6 +344,8 @@ pub fn ident_lines(bytes: &[u8], ident: &str) -> Vec<u32> {
 struct Builder {
     line_starts: Vec<u32>,
     out: Outline,
+    /// The `macro_rules!` seen so far: name, container, and rules if they parse.
+    macros: Vec<(String, Vec<String>, Option<MacroRules>)>,
 }
 
 impl Builder {
@@ -334,7 +359,14 @@ impl Builder {
                 ast::Item::TypeAlias(it) => self.named(Kind::Type, &it, container),
                 ast::Item::Const(it) => self.named(Kind::Const, &it, container),
                 ast::Item::Static(it) => self.named(Kind::Static, &it, container),
-                ast::Item::MacroRules(it) => self.named(Kind::MacroRules, &it, container),
+                ast::Item::MacroRules(it) => {
+                    self.named(Kind::MacroRules, &it, container);
+                    if let Some(name) = it.name() {
+                        let rules = it.token_tree().and_then(|t| MacroRules::parse(t.syntax()));
+                        self.macros
+                            .push((name.text().to_string(), container.clone(), rules));
+                    }
+                }
                 ast::Item::MacroDef(it) => self.named(Kind::Macro, &it, container),
                 ast::Item::Module(it) => {
                     let Some(name) = it.name().map(|n| n.text().to_string()) else {
@@ -419,7 +451,8 @@ impl Builder {
                         });
                     }
                 }
-                ast::Item::MacroCall(_) | ast::Item::ExternCrate(_) | ast::Item::AsmExpr(_) => {}
+                ast::Item::MacroCall(it) => self.expand_call(&it, container),
+                ast::Item::ExternCrate(_) | ast::Item::AsmExpr(_) => {}
             }
         }
     }
@@ -430,8 +463,51 @@ impl Builder {
                 ast::AssocItem::Fn(it) => self.named(Kind::Fn, &it, container),
                 ast::AssocItem::Const(it) => self.named(Kind::Const, &it, container),
                 ast::AssocItem::TypeAlias(it) => self.named(Kind::Type, &it, container),
-                ast::AssocItem::MacroCall(_) => {}
+                ast::AssocItem::MacroCall(it) => self.expand_call(&it, container),
             }
+        }
+    }
+
+    /// Lists the items that a call of a `macro_rules!` defined earlier in the file, in the
+    /// same module or an enclosing one, defines. A call that does not expand defines none.
+    fn expand_call(&mut self, call: &ast::MacroCall, container: &[String]) {
+        let Some(path) = call.path() else { return };
+        if path.qualifier().is_some() {
+            return;
+        }
+        let Some(name) = path.segment().and_then(|s| s.name_ref()) else {
+            return;
+        };
+        let name = name.text().to_string();
+        let Some(text) = self
+            .macros
+            .iter()
+            .rev()
+            .find(|(n, c, _)| *n == name && container.starts_with(c))
+            .and_then(|(_, _, rules)| rules.as_ref())
+            .zip(call.token_tree())
+            .and_then(|(rules, args)| rules.expand(args.syntax()))
+        else {
+            return;
+        };
+        let parse = SourceFile::parse(&text, EDITION);
+        if !parse.errors().is_empty() {
+            return;
+        }
+        let mut sub = Builder {
+            line_starts: line_starts(&text),
+            out: Outline::default(),
+            macros: Vec::new(),
+        };
+        sub.items(parse.tree().items(), &mut container.to_vec());
+        let range = call.syntax().text_range();
+        let line = line_of(&self.line_starts, head_start(call.syntax()).into());
+        for mut it in sub.out.items.into_iter().filter(|it| it.kind != Kind::Use) {
+            it.start = range.start().into();
+            it.end = range.end().into();
+            it.line = line;
+            it.generated = true;
+            self.out.generated.push(it);
         }
     }
 
@@ -497,11 +573,7 @@ impl Builder {
     /// Records one item and returns its line.
     fn push(&mut self, kind: Kind, name: String, node: &SyntaxNode, container: &[String]) -> u32 {
         let range = node.text_range();
-        let head = node
-            .children_with_tokens()
-            .find(|el| !is_attr(el.kind()) && !el.kind().is_trivia())
-            .map_or(range.start(), |el| el.text_range().start());
-        let line = line_of(&self.line_starts, head.into());
+        let line = line_of(&self.line_starts, head_start(node).into());
         let body = body_start(node, kind);
         let (body_hash, attr_hash) = content_hashes(
             node,
@@ -519,9 +591,17 @@ impl Builder {
             doc: first_doc_line(node),
             body_hash,
             attr_hash,
+            generated: false,
         });
         line
     }
+}
+
+/// Offset of the first token after the doc comments and attributes.
+fn head_start(node: &SyntaxNode) -> TextSize {
+    node.children_with_tokens()
+        .find(|el| !is_attr(el.kind()) && !el.kind().is_trivia())
+        .map_or(node.text_range().start(), |el| el.text_range().start())
 }
 
 /// Hashes a token sequence. A comma before a closing bracket or `>` is left out, as in
