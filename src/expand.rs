@@ -10,7 +10,7 @@
 //! expansion: the call then defines no known items. The expansion never falls back to a later
 //! rule when it cannot tell where a fragment ends, since rustc may have taken the first one.
 
-use std::{cell::Cell, collections::BTreeMap};
+use std::{cell::Cell, collections::BTreeMap, rc::Rc};
 
 use ra_ap_syntax::{NodeOrToken, SyntaxElement, SyntaxKind, SyntaxNode};
 
@@ -302,6 +302,11 @@ type Binds = BTreeMap<String, Bind>;
 /// How many match steps one call may take before the expansion gives up.
 const STEP_BUDGET: u32 = 20_000;
 
+/// Stack of the thread that matches a call. The matcher recurses at each step, and a debug
+/// build takes a few kilobytes per step, so this holds [`STEP_BUDGET`] steps with room to
+/// spare. Only the pages it touches are used.
+const MATCH_STACK: usize = 256 << 20;
+
 struct Matcher {
     steps: Cell<u32>,
     /// A fragment was met whose end this module cannot find as rustc would, such as a closure
@@ -357,17 +362,9 @@ impl Matcher {
                 b.insert(name.clone(), Bind::One(text));
                 self.seq(rest, toks, pos + len, b, k)
             }
-            Pat::Rep { inner, sep, op } => self.rep(
-                inner,
-                sep.as_deref(),
-                *op,
-                rest,
-                toks,
-                pos,
-                b,
-                Vec::new(),
-                k,
-            ),
+            Pat::Rep { inner, sep, op } => {
+                self.rep(inner, sep.as_deref(), *op, rest, toks, pos, b, None, k)
+            }
         }
     }
 
@@ -382,13 +379,13 @@ impl Matcher {
         toks: &[Tt],
         pos: usize,
         b: Binds,
-        iters: Vec<Binds>,
+        iters: Option<Rc<Iteration>>,
         k: &mut dyn FnMut(usize, Binds) -> Option<Binds>,
     ) -> Option<Binds> {
         self.tick()?;
-        if op != '?' || iters.is_empty() {
+        if op != '?' || iters.is_none() {
             let start = match sep {
-                Some(s) if !iters.is_empty() => toks.get(pos).filter(|t| t.is(s)).map(|_| pos + 1),
+                Some(s) if iters.is_some() => toks.get(pos).filter(|t| t.is(s)).map(|_| pos + 1),
                 _ => Some(pos),
             };
             if let Some(start) = start {
@@ -396,8 +393,10 @@ impl Matcher {
                     if q == pos {
                         return None;
                     }
-                    let mut iters = iters.clone();
-                    iters.push(ib);
+                    let iters = Some(Rc::new(Iteration {
+                        binds: ib,
+                        prev: iters.clone(),
+                    }));
                     self.rep(inner, sep, op, rest, toks, q, b.clone(), iters, k)
                 });
                 if found.is_some() {
@@ -405,14 +404,21 @@ impl Matcher {
                 }
             }
         }
-        if op == '+' && iters.is_empty() {
+        if op == '+' && iters.is_none() {
             return None;
         }
+        let mut done = Vec::new();
+        let mut it = iters.as_deref();
+        while let Some(i) = it {
+            done.push(&i.binds);
+            it = i.prev.as_deref();
+        }
+        done.reverse();
         let mut b = b;
         let mut names = Vec::new();
         pattern_names(inner, &mut names);
         for name in names {
-            let seq = iters
+            let seq = done
                 .iter()
                 .map(|ib| ib.get(&name).cloned().unwrap_or(Bind::Many(Vec::new())))
                 .collect();
@@ -420,6 +426,13 @@ impl Matcher {
         }
         self.seq(rest, toks, pos, b, k)
     }
+}
+
+/// The bindings of one iteration of a repetition, and of the ones before it. Each step adds
+/// one in constant time; a list in a `Vec` was copied at every step.
+struct Iteration {
+    binds: Binds,
+    prev: Option<Rc<Iteration>>,
 }
 
 fn pattern_names(pats: &[Pat], out: &mut Vec<String>) {
@@ -606,6 +619,12 @@ fn transcribe(tts: &[Tt], b: &Binds, out: &mut String) -> Option<()> {
                 if seqs.iter().any(|(_, v)| v.len() != n) {
                     return None;
                 }
+                // The bindings without the repeated ones, which each iteration sets. Copying
+                // all of them at each iteration took time quadratic in the repetition.
+                let mut rest = b.clone();
+                for (name, _) in &seqs {
+                    rest.remove(*name);
+                }
                 for j in 0..n {
                     if j > 0
                         && let Some(s) = &sep
@@ -613,7 +632,7 @@ fn transcribe(tts: &[Tt], b: &Binds, out: &mut String) -> Option<()> {
                         emit(out, s);
                         out.push(' ');
                     }
-                    let mut bj = b.clone();
+                    let mut bj = rest.clone();
                     for (name, v) in &seqs {
                         bj.insert((*name).clone(), v[j].clone());
                     }
@@ -681,6 +700,18 @@ impl MacroRules {
     /// comes first cannot be checked, or if a fragment's end is uncertain.
     pub fn expand(&self, args: &SyntaxNode) -> Option<String> {
         let toks = token_trees(args);
+        // The matcher recurses at each step, so a long call can need more stack than the
+        // caller's thread has. It runs on a thread whose stack fits the whole step budget.
+        std::thread::scope(|s| {
+            std::thread::Builder::new()
+                .stack_size(MATCH_STACK)
+                .spawn_scoped(s, || self.expand_tokens(&toks))
+                .map(|t| t.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
+        })
+        .unwrap_or_else(|_| self.expand_tokens(&toks))
+    }
+
+    fn expand_tokens(&self, toks: &[Tt]) -> Option<String> {
         let n = toks.len();
         let m = Matcher {
             steps: Cell::new(0),
@@ -688,7 +719,7 @@ impl MacroRules {
         };
         for (pats, transcriber) in &self.rules {
             let pats = pats.as_ref()?;
-            let found = m.seq(pats, &toks, 0, Binds::new(), &mut |p, b| {
+            let found = m.seq(pats, toks, 0, Binds::new(), &mut |p, b| {
                 (p == n).then_some(b)
             });
             if m.unsure.get() {
