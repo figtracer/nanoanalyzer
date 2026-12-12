@@ -631,3 +631,15 @@ fn summaries_stay_complete_across_incremental_derivation() {
         );
     }
 }
+
+#[test]
+fn refs_of_a_self_path_keep_self_paths() {
+    let repo = Repo::new(&[(
+        "src/lib.rs",
+        "pub struct A;\nimpl A {\n    pub fn new() -> Self { A }\n    fn b() -> Self { Self::new() }\n}\nfn new() {}\n",
+    )]);
+    assert_eq!(
+        ref_lines(&repo, "Self::new"),
+        ["src/lib.rs:3", "src/lib.rs:4"]
+    );
+}
