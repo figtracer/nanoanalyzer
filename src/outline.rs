@@ -874,7 +874,8 @@ fn final_jump_semicolon(t: &SyntaxToken) -> bool {
 /// Whether a comma changes the meaning: the comma of a one-element tuple, `(x,)`, in an
 /// expression, a type or a pattern. In a macro's token tree, where the syntax is unknown, a
 /// parenthesized group with one comma at its end is taken as a tuple unless a name, `>`, `)`,
-/// `]` or `!` comes right before it, as in a call `f(x,)`. Other trailing commas, as in
+/// `]` or `!` comes right before it, as in a call `f(x,)`. The `>` of `->` and `=>` does not
+/// count, so `-> (u8,)` keeps its comma. Other trailing commas, as in
 /// `f(x,)`, `[x,]`, `S { x, }` and `(x, y,)`, do not change the meaning.
 fn comma_is_semantic(t: &SyntaxToken) -> bool {
     use SyntaxKind::*;
@@ -904,11 +905,13 @@ fn comma_is_semantic(t: &SyntaxToken) -> bool {
                 el.prev_sibling_or_token()
             })
             .find(|el| !el.kind().is_trivia())
-            .is_some_and(|el| {
-                matches!(
-                    el.kind(),
-                    IDENT | SELF_TYPE_KW | R_ANGLE | R_PAREN | R_BRACK | BANG
-                )
+            .is_some_and(|el| match el.kind() {
+                // In a token tree `->` and `=>` are `-` or `=` and `>`: not a turbofish.
+                R_ANGLE => !el
+                    .prev_sibling_or_token()
+                    .is_some_and(|p| matches!(p.kind(), MINUS | EQ)),
+                IDENT | SELF_TYPE_KW | R_PAREN | R_BRACK | BANG => true,
+                _ => false,
             });
             opens_paren && nested && !call && commas() == 1 && next_is_close()
         }
