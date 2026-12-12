@@ -6,6 +6,9 @@
 # the cross-check misreads multi-line attributes and docs above plain comments. Seed from item-diff.
 # Toplevel entries: every file whose diff adds or removes a line that starts with #![, //!,
 # extern crate or a macro call at column 0 has a reported toplevel entry (grep check).
+# Hand edit (na-itemdiff): dropped `~ docs/vocs/.../exex/remote/src/exex.rs fn main body`. Its only
+# change in main is `async move |ctx| { Ok(..) }` -> `async move |ctx| Ok(..)`, a closure body
+# block that holds only a tail expression, which is the same closure (checked in the diff).
 #
 # op	file	kind	name	changes
 ~	bin/reth-bb/src/evm_config.rs	fn	tests::precompile_cache_is_opt_in_per_evm	attrs
@@ -2664,7 +2667,6 @@
 ~	crates/trie/db/tests/walker.rs	fn	walk_nodes_with_common_prefix	attrs
 ~	docs/vocs/docs/snippets/sources/exex/remote/src/consumer.rs	fn	main	attrs
 ~	docs/vocs/docs/snippets/sources/exex/remote/src/exex.rs	fn	<ExExService as RemoteExEx>::subscribe	body
-~	docs/vocs/docs/snippets/sources/exex/remote/src/exex.rs	fn	main	body
 ~	docs/vocs/docs/snippets/sources/exex/remote/src/exex_3.rs	fn	<ExExService as RemoteExEx>::subscribe	body
 ~	docs/vocs/docs/snippets/sources/exex/remote/src/exex_4.rs	fn	<ExExService as RemoteExEx>::subscribe	body
 ~	examples/beacon-api-sse/src/main.rs	fn	BeaconEventsConfig::run	body

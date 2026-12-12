@@ -273,7 +273,7 @@
    "types_ok": 7
   },
   "reth-94cda3c9c3": {
-   "changed_tp": 2548,
+   "changed_tp": 2547,
    "counters": {
     "blobs_parsed": 416,
     "blobs_reused": 554,
@@ -282,11 +282,11 @@
     "nodes_reused": 145,
     "outlines_read": 826
    },
-   "op_ok": 2707,
-   "reported": 2707,
-   "tp": 2707,
-   "truth": 2707,
-   "types_ok": 2548
+   "op_ok": 2706,
+   "reported": 2706,
+   "tp": 2706,
+   "truth": 2706,
+   "types_ok": 2547
   },
   "reth-9e065204b5": {
    "changed_tp": 4,
@@ -567,7 +567,7 @@
   "op_accuracy": 1.0,
   "precision": 1.0,
   "recall": 1.0,
-  "reported": 3517,
-  "truth": 3517
+  "reported": 3516,
+  "truth": 3516
  }
 }
