@@ -497,3 +497,52 @@ fn comma_before_a_comparison_in_a_token_tree_is_a_change() {
         ["~m s=false b=true a=false"]
     );
 }
+
+/// The names of the items that the calls of a file's own macros generate.
+fn generated(src: &str) -> Vec<String> {
+    outline::parse(src.as_bytes())
+        .generated
+        .iter()
+        .map(|it| it.qualified_name())
+        .collect()
+}
+
+#[test]
+fn a_fragment_cut_short_does_not_select_a_later_rule() {
+    // `$t:ty` stopped at the `[` of `&'static [u8]`, so the first rule did not match and the
+    // second one generated `Other`, which rustc never defines.
+    let src = "macro_rules! m {\n    ($n:ident: $t:ty) => { pub struct $n($t); };\n    \
+               ($n:ident: $($r:tt)*) => { pub struct Other; };\n}\n\
+               m!(A: &'static [u8]);\nm!(B: &mut [u8; 4]);\n";
+    assert_eq!(generated(src), ["A", "B"]);
+    let src = "macro_rules! enc { ($($t:ty),*) => { $(impl Enc for $t {})* }; }\n\
+               enc!(u8, &[u8], Vec<u8>);\n";
+    assert_eq!(
+        generated(src),
+        [
+            "impl Enc for u8",
+            "impl Enc for &[u8]",
+            "impl Enc for Vec<u8>"
+        ]
+    );
+
+    // `$e:expr` stopped at a comma inside closure parameters or a turbofish, so the call
+    // matched the two-expression rule.
+    let rules = "macro_rules! m {\n    ($e:expr) => { pub struct One; };\n    \
+                 ($a:expr, $b:expr) => { pub struct Two; };\n}\n";
+    for call in [
+        "m!(|a, b| a);",
+        "m!(move |a, b| a);",
+        "m!(HashMap::<K, V>::new());",
+        "m!(<HashMap<K, V> as Default>::default());",
+    ] {
+        assert_eq!(generated(&format!("{rules}{call}\n")), ["One"], "{call}");
+    }
+    assert_eq!(generated(&format!("{rules}m!(a, b);\n")), ["Two"]);
+    // A closure that does not start the fragment cannot be told from `|` as an operator, so
+    // the call is not expanded rather than expanded by the wrong rule.
+    assert_eq!(
+        generated(&format!("{rules}m!(f = |a, b| a);\n")),
+        Vec::<String>::new()
+    );
+}
