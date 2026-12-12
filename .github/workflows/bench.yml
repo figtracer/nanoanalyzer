@@ -28,3 +28,5 @@ jobs:
         run: python3 bench/itemdiff/score.py --stateless "$RUNNER_TEMP/stateless" --check
       - name: queries
         run: python3 bench/queries/score.py --stateless "$RUNNER_TEMP/stateless" --check
+      - name: holdout
+        run: python3 bench/queries/holdout/score.py --stateless "$RUNNER_TEMP/stateless" --check
