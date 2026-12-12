@@ -1174,3 +1174,52 @@ fn deep_trees_are_freed_without_overflowing_the_stack() {
     );
     assert_eq!(String::from_utf8_lossy(&out.stdout), "    1  pub fn f()\n");
 }
+
+/// The tree that a call of a local macro expands to is parsed in `outline`, and its `Parse` is
+/// dropped while it holds the last reference, so `ra_ap_syntax` always frees that tree on its
+/// own thread, whatever the timing. A large file after it keeps the run going until that thread
+/// wakes. This fails if that thread has the default stack, for example after an update of
+/// `ra_ap_syntax` that starts it in another way.
+#[test]
+fn a_deep_macro_expansion_is_freed_without_overflowing_the_stack() {
+    let repo = Repo::new();
+    repo.commit();
+    let n = 5_000;
+    repo.write(
+        "src/m.rs",
+        &format!(
+            "macro_rules! m {{ ($($t:tt)*) => {{ pub fn g() $($t)* }}; }}\nm!({}{});\n",
+            "{ ".repeat(n),
+            "} ".repeat(n)
+        ),
+    );
+    let many: String = (0..20_000)
+        .map(|i| format!("pub fn z{i}() {{}}\n"))
+        .collect();
+    repo.write("src/z.rs", &many);
+    repo.commit();
+    let store = TempDir::new().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_nanoanalyzer"))
+        .arg("-C")
+        .arg(repo.path())
+        .args(["item-diff", "HEAD~1", "HEAD"])
+        .env("NANOANALYZER_STORE", store.path())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{:?}: {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let out = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.starts_with(
+            "src/m.rs (added)\n  \
+             + macro_rules m  macro_rules! m\n  \
+             + fn g  pub fn g()  (from a macro call)\n"
+        ),
+        "{}",
+        &out[..out.len().min(300)]
+    );
+}
