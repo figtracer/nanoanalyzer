@@ -118,10 +118,14 @@ the exact name sets of its subdirectories, so each node has a name record beside
 - The parser recurses with the nesting of the code, so the CLI runs each command on a thread
   with a 1 GB stack. Freeing a tree recurses too, and `ra_ap_syntax` frees trees on a thread
   of its own, so the CLI starts that thread with a 1 GB stack as well. Both are address space;
-  only the pages that a deep file touches are used. Code nested 100000 deep, such as that many parentheses, then parses, but
-  rowan's node cache takes time that grows with the square of the depth: 0.3 s for 10000
-  levels and about 20 s for 100000 in a release build. Deeper code can still overflow the
-  stack.
+  only the pages that a deep file touches are used. Code nested 100000 deep, such as that
+  many parentheses, then parses, but rowan's node cache takes time that grows with the square
+  of the depth: 0.3 s for 10000 levels and about 20 s for 100000 in a release build. A path
+  nests one level per segment, so a path of 50000 segments takes about 7 s. Deeper code can
+  still overflow the stack.
+- Each item holds its whole container path, so memory and the outline record grow with the
+  square of the nesting of modules, impls and bodies: 4500 nested `mod` blocks, a 45 KB file,
+  take 0.9 GB of memory and a 39 MB record to index.
 - Symlinks and submodules are not followed, so a `.rs` file reached through a symlink is not
   indexed.
 - In a treeless clone (`--filter=tree:0`), git fetches each missing tree on its own while the
