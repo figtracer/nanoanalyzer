@@ -48,8 +48,10 @@ SCIP output on main heads can stand in, stored per document so unchanged files d
 The object source is a small trait, `ObjectSource { tree(id), blob(id) }`. The only
 implementation reads git objects through one `git cat-file --batch` process. Git tree and blob
 ids are content hashes, so the keying model is the one nanoversion will use. A nanoversion
-client can implement the same trait later. Replace objects (`git replace`) are ignored, because
-the store is shared by every repository and a record must hold the content of its id.
+client can implement the same trait later. Replace objects (`git replace`) are ignored when an
+object is read, because the store is shared by every repository and a record must hold the
+content of its id. Revisions still resolve through them, as in `git log`, so a revision across
+`git replace --graft` names the commit that git shows.
 
 In a partial clone, such as `git clone --filter=blob:none`, blobs are fetched when they are
 first read. Before a derivation, nanoanalyzer lists the `.rs` blobs it will parse, asks

@@ -94,12 +94,16 @@ impl GitSource {
         })
     }
 
-    /// Resolves any revision to the id of its root tree.
+    /// Resolves any revision to the id of its root tree. Unlike object reads, this follows
+    /// replace objects, as `git log` does, so a revision across `git replace --graft` resolves.
+    /// It only picks an id; the content of that id is still read without replacements.
     pub fn resolve_tree(&self, rev: impl AsRef<OsStr>) -> io::Result<ObjectId> {
         let rev = rev.as_ref();
         let mut spec = rev.to_os_string();
         spec.push("^{tree}");
-        let out = git(&self.repo)
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&self.repo)
             .args(["rev-parse", "--verify", "--quiet", "--end-of-options"])
             .arg(spec)
             .output()?;

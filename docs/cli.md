@@ -7,7 +7,8 @@ nanoanalyzer [-C <repo>] [--stats] [--format text|json] <command> [args]
 `<rev>` is any git revision of the repository in `-C` (default: the current directory). Each
 command first derives the symbol tree of its revisions. Only trees and blobs that are not yet in
 the store are read and parsed. In a partial clone, the missing `.rs` blobs that a command parses
-are fetched from the promisor remote in one fetch. Replace objects are ignored.
+are fetched from the promisor remote in one fetch. Revisions resolve through replace objects, as
+in `git log`, but object contents are read without them.
 
 | Command | Result |
 | --- | --- |
