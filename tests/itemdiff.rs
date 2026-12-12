@@ -453,3 +453,37 @@ fn optional_comma_after_a_block_arm_is_not_a_change() {
         );
     }
 }
+
+#[test]
+fn one_element_tuple_comma_after_an_arrow_in_a_token_tree_is_a_change() {
+    // In a token tree `->` and `=>` are two tokens, `-` or `=` and `>`. A `>` before `(` was
+    // taken as the end of a turbofish call, so `-> (u8,)` and `=> (x,)` lost their comma.
+    for (before, after) in [
+        (
+            "macro_rules! m { () => { fn f() -> (u8) { g() } }; }\n",
+            "macro_rules! m { () => { fn f() -> (u8,) { g() } }; }\n",
+        ),
+        (
+            "fn m() { run!(|| -> (u8) { g() }); }\n",
+            "fn m() { run!(|| -> (u8,) { g() }); }\n",
+        ),
+        (
+            "fn m() { run!(match a { _ => (x) }); }\n",
+            "fn m() { run!(match a { _ => (x,) }); }\n",
+        ),
+    ] {
+        assert_eq!(
+            changes(before, after),
+            ["~m s=false b=true a=false"],
+            "{after}"
+        );
+    }
+    // A turbofish call is still a call: its trailing comma does not count.
+    assert_eq!(
+        changes(
+            "fn m() { run!(f::<u8>(x)); }\n",
+            "fn m() { run!(f::<u8>(x,)); }\n"
+        ),
+        Vec::<String>::new()
+    );
+}
