@@ -443,3 +443,68 @@ fn defs_follows_a_renaming_import() {
     );
     assert_eq!(hits[0].reason, "use in from file");
 }
+
+fn ref_lines(repo: &Repo, ident: &str) -> Vec<String> {
+    let mut ix = repo.index();
+    query::refs(&mut ix, &repo.tree(), ident)
+        .unwrap()
+        .iter()
+        .flat_map(|h| h.lines.iter().map(move |(l, _)| format!("{}:{l}", h.path)))
+        .collect()
+}
+
+#[test]
+fn refs_of_a_qualified_name_keep_only_matching_paths() {
+    let repo = Repo::new(&[
+        (
+            "src/a.rs",
+            "pub struct Stage;\nimpl Stage {\n    pub fn new() -> Self { Stage }\n    \
+             fn again() -> Self { Self::new() }\n}\n",
+        ),
+        (
+            "src/b.rs",
+            "pub struct Other;\nimpl Other {\n    pub fn new() -> Self { Self::new() }\n}\n\
+             fn f() {\n    let a = crate::a::Stage::new();\n    let b = Other::new();\n    \
+             let v = Vec::<u8>::new();\n    let s = <Stage as Default>::default();\n    \
+             a.new();\n    new();\n}\nfn new() {}\n",
+        ),
+    ]);
+    // Unqualified: every `new` token.
+    assert_eq!(ref_lines(&repo, "new").len(), 9);
+    // `Stage::new`: its definition, `Self::new` inside `impl Stage`, `Stage::new` paths and
+    // method calls, which cannot be resolved. Not `Other::new`, `Vec::<u8>::new`, `Self::new`
+    // inside `impl Other`, the free function or a bare call.
+    assert_eq!(
+        ref_lines(&repo, "Stage::new"),
+        ["src/a.rs:3", "src/a.rs:4", "src/b.rs:6", "src/b.rs:10"]
+    );
+}
+
+#[test]
+fn refs_of_a_qualified_field_or_variant_keep_bare_uses() {
+    let repo = Repo::new(&[(
+        "src/lib.rs",
+        "pub struct Ping { pub from: u8 }\n\
+         fn f(p: Ping) -> u8 {\n    let q = Ping { from: 1 };\n    p.from + q.from\n}\n\
+         fn from() {}\nfn g() { Other::from(); }\n",
+    )]);
+    assert_eq!(
+        ref_lines(&repo, "Ping::from"),
+        ["src/lib.rs:1", "src/lib.rs:3", "src/lib.rs:4"]
+    );
+}
+
+#[test]
+fn refs_of_a_qualified_trait_item_keep_generic_paths() {
+    let repo = Repo::new(&[(
+        "src/lib.rs",
+        "pub trait Make {\n    fn make() -> Self;\n}\n\
+         fn build<T: Make>() -> T {\n    T::make()\n}\n\
+         fn other() { Factory::make(); }\n",
+    )]);
+    // `T::make` may be `Make::make`; a path cannot tell a type parameter from a type.
+    assert_eq!(
+        ref_lines(&repo, "Make::make"),
+        ["src/lib.rs:2", "src/lib.rs:5", "src/lib.rs:7"]
+    );
+}
