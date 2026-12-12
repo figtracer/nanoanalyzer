@@ -10,13 +10,22 @@
 
 use std::{cell::Cell, collections::BTreeMap};
 
-use ra_ap_syntax::{NodeOrToken, SyntaxKind, SyntaxNode, TextSize};
+use ra_ap_syntax::{NodeOrToken, SyntaxElement, SyntaxKind, SyntaxNode};
 
-/// A token, or a delimited group of them.
+/// A token, or a delimited group of them. `space` says whether whitespace or a comment
+/// follows it in the source, so that an expansion keeps the layout of the code it comes from.
 #[derive(Clone, Debug)]
 enum Tt {
-    Leaf { text: String, kind: SyntaxKind },
-    Group { open: char, inner: Vec<Tt> },
+    Leaf {
+        text: String,
+        kind: SyntaxKind,
+        space: bool,
+    },
+    Group {
+        open: char,
+        inner: Vec<Tt>,
+        space: bool,
+    },
 }
 
 impl Tt {
@@ -33,29 +42,55 @@ impl Tt {
 
     fn group(&self, delim: char) -> Option<&[Tt]> {
         match self {
-            Tt::Group { open, inner } if *open == delim => Some(inner),
+            Tt::Group { open, inner, .. } if *open == delim => Some(inner),
             _ => None,
+        }
+    }
+
+    fn space(&self) -> bool {
+        match self {
+            Tt::Leaf { space, .. } | Tt::Group { space, .. } => *space,
+        }
+    }
+
+    fn set_space(&mut self) {
+        match self {
+            Tt::Leaf { space, .. } | Tt::Group { space, .. } => *space = true,
         }
     }
 
     fn write(&self, out: &mut String) {
         match self {
-            Tt::Leaf { text, .. } => {
-                out.push_str(text);
-                // A line doc comment ends at the end of its line.
-                out.push(if text.starts_with("//") { '\n' } else { ' ' });
+            Tt::Leaf { text, space, .. } => {
+                emit(out, text);
+                if text.starts_with("//") {
+                    // A line doc comment ends at the end of its line.
+                    out.push('\n');
+                } else if *space {
+                    out.push(' ');
+                }
             }
-            Tt::Group { open, inner } => {
+            Tt::Group { open, inner, space } => {
                 out.push(*open);
-                out.push(' ');
                 for t in inner {
                     t.write(out);
                 }
                 out.push(close_of(*open));
-                out.push(' ');
+                if *space {
+                    out.push(' ');
+                }
             }
         }
     }
+}
+
+/// Appends a token, with a space if it would otherwise join the previous one into one word.
+fn emit(out: &mut String, text: &str) {
+    let word = |c: char| c.is_alphanumeric() || c == '_' || c == '\'';
+    if out.ends_with(word) && text.starts_with(word) {
+        out.push(' ');
+    }
+    out.push_str(text);
 }
 
 fn close_of(open: char) -> char {
@@ -77,31 +112,40 @@ const JOINED: &[&str] = &[
 /// comments and whitespace are not.
 fn token_trees(node: &SyntaxNode) -> Vec<Tt> {
     let mut out: Vec<Tt> = Vec::new();
-    let mut last_end: Option<TextSize> = None;
+    // Whitespace or a comment came after the last token.
+    let mut gap = false;
     let children: Vec<_> = node.children_with_tokens().collect();
+    let open = |el: &SyntaxElement| {
+        matches!(
+            el.kind(),
+            SyntaxKind::L_PAREN | SyntaxKind::L_BRACK | SyntaxKind::L_CURLY
+        )
+    };
     let inner = match children.as_slice() {
         [first, rest @ .., last]
-            if matches!(
-                first.kind(),
-                SyntaxKind::L_PAREN | SyntaxKind::L_BRACK | SyntaxKind::L_CURLY
-            ) && matches!(
-                last.kind(),
-                SyntaxKind::R_PAREN | SyntaxKind::R_BRACK | SyntaxKind::R_CURLY
-            ) =>
+            if open(first)
+                && matches!(
+                    last.kind(),
+                    SyntaxKind::R_PAREN | SyntaxKind::R_BRACK | SyntaxKind::R_CURLY
+                ) =>
         {
             rest
         }
-        [first, rest @ ..]
-            if matches!(
-                first.kind(),
-                SyntaxKind::L_PAREN | SyntaxKind::L_BRACK | SyntaxKind::L_CURLY
-            ) =>
-        {
-            rest
-        }
+        [first, rest @ ..] if open(first) => rest,
         all => all,
     };
     for el in inner {
+        let kind = el.kind();
+        let doc = matches!(kind, SyntaxKind::COMMENT | SyntaxKind::DOC_COMMENT)
+            && el.as_token().is_some_and(|t| is_doc_comment(t.text()));
+        if kind.is_trivia() && !doc {
+            gap = true;
+            continue;
+        }
+        if gap && let Some(last) = out.last_mut() {
+            last.set_space();
+        }
+        let joint = !std::mem::take(&mut gap);
         match el {
             NodeOrToken::Node(n) if n.kind() == SyntaxKind::TOKEN_TREE => {
                 let open = n
@@ -111,8 +155,8 @@ fn token_trees(node: &SyntaxNode) -> Vec<Tt> {
                 out.push(Tt::Group {
                     open,
                     inner: token_trees(n),
+                    space: false,
                 });
-                last_end = None;
             }
             NodeOrToken::Node(n) => {
                 // Not expected inside a token tree; keep its tokens flat.
@@ -124,44 +168,27 @@ fn token_trees(node: &SyntaxNode) -> Vec<Tt> {
                     out.push(Tt::Leaf {
                         text: t.text().to_string(),
                         kind: t.kind(),
+                        space: true,
                     });
                 }
-                last_end = None;
             }
             NodeOrToken::Token(t) => {
-                let kind = t.kind();
-                if matches!(kind, SyntaxKind::COMMENT | SyntaxKind::DOC_COMMENT) {
-                    if is_doc_comment(t.text()) {
-                        out.push(Tt::Leaf {
-                            text: t.text().to_string(),
-                            kind,
-                        });
-                    }
-                    last_end = None;
-                    continue;
-                }
-                if kind.is_trivia() {
-                    last_end = None;
-                    continue;
-                }
-                let range = t.text_range();
-                if kind.is_punct()
-                    && last_end == Some(range.start())
-                    && let Some(Tt::Leaf { text, kind: k }) = out.last_mut()
+                if joint
+                    && kind.is_punct()
+                    && let Some(Tt::Leaf { text, kind: k, .. }) = out.last_mut()
                     && k.is_punct()
                 {
                     let joined = format!("{text}{}", t.text());
                     if JOINED.contains(&joined.as_str()) {
                         *text = joined;
-                        last_end = Some(range.end());
                         continue;
                     }
                 }
                 out.push(Tt::Leaf {
                     text: t.text().to_string(),
                     kind,
+                    space: false,
                 });
-                last_end = Some(range.end());
             }
         }
     }
@@ -225,7 +252,9 @@ fn parse_matcher(tts: &[Tt]) -> Option<Vec<Pat>> {
                     out.push(Pat::Frag(name.clone(), frag));
                     i += 4;
                 }
-                Some(Tt::Group { open: '(', inner }) => {
+                Some(Tt::Group {
+                    open: '(', inner, ..
+                }) => {
                     let (sep, op, used) = repetition_tail(&tts[i + 2..])?;
                     out.push(Pat::Rep {
                         inner: parse_matcher(inner)?,
@@ -240,7 +269,7 @@ fn parse_matcher(tts: &[Tt]) -> Option<Vec<Pat>> {
                 out.push(Pat::Lit(text.clone()));
                 i += 1;
             }
-            Tt::Group { open, inner } => {
+            Tt::Group { open, inner, .. } => {
                 out.push(Pat::Group(*open, parse_matcher(inner)?));
                 i += 1;
             }
@@ -324,8 +353,10 @@ impl Matcher {
                 for t in &toks[pos..pos + len] {
                     t.write(&mut text);
                 }
+                // The text keeps the space after its last token, as between the tokens of a
+                // `$($t:tt)*` repetition.
                 let mut b = b;
-                b.insert(name.clone(), Bind::One(text.trim_end().to_string()));
+                b.insert(name.clone(), Bind::One(text));
                 self.seq(rest, toks, pos + len, b, k)
             }
             Pat::Rep { inner, sep, op } => self.rep(
@@ -486,17 +517,21 @@ fn is_ident(s: &str) -> bool {
 
 /// Writes the transcriber with the bindings substituted.
 fn transcribe(tts: &[Tt], b: &Binds, out: &mut String) -> Option<()> {
+    let space = |out: &mut String, t: &Tt| {
+        if t.space() {
+            out.push(' ');
+        }
+    };
     let mut i = 0;
     while i < tts.len() {
         let t = &tts[i];
         if !t.is("$") {
             match t {
-                Tt::Group { open, inner } => {
+                Tt::Group { open, inner, .. } => {
                     out.push(*open);
-                    out.push(' ');
                     transcribe(inner, b, out)?;
                     out.push(close_of(*open));
-                    out.push(' ');
+                    space(out, t);
                 }
                 leaf => leaf.write(out),
             }
@@ -504,23 +539,22 @@ fn transcribe(tts: &[Tt], b: &Binds, out: &mut String) -> Option<()> {
             continue;
         }
         match tts.get(i + 1) {
-            Some(Tt::Leaf { text: name, .. }) => {
+            Some(var @ Tt::Leaf { text: name, .. }) => {
                 match (name.as_str(), b.get(name)) {
-                    ("crate", _) => out.push_str("crate "),
-                    (_, Some(Bind::One(text))) => {
-                        out.push_str(text);
-                        out.push(' ');
-                    }
+                    ("crate", _) => emit(out, "crate"),
+                    (_, Some(Bind::One(text))) => emit(out, text),
                     (_, Some(Bind::Many(_))) => return None,
                     (_, None) => {
                         out.push('$');
                         out.push_str(name);
-                        out.push(' ');
                     }
                 }
+                space(out, var);
                 i += 2;
             }
-            Some(Tt::Group { open: '(', inner }) => {
+            Some(Tt::Group {
+                open: '(', inner, ..
+            }) => {
                 let (sep, _, used) = repetition_tail(&tts[i + 2..])?;
                 let mut names = Vec::new();
                 transcriber_names(inner, &mut names);
@@ -539,7 +573,7 @@ fn transcribe(tts: &[Tt], b: &Binds, out: &mut String) -> Option<()> {
                     if j > 0
                         && let Some(s) = &sep
                     {
-                        out.push_str(s);
+                        emit(out, s);
                         out.push(' ');
                     }
                     let mut bj = b.clone();
@@ -548,10 +582,11 @@ fn transcribe(tts: &[Tt], b: &Binds, out: &mut String) -> Option<()> {
                     }
                     transcribe(inner, &bj, out)?;
                 }
+                space(out, &tts[i + 1 + used]);
                 i += 2 + used;
             }
             _ => {
-                out.push_str("$ ");
+                out.push('$');
                 i += 1;
             }
         }
