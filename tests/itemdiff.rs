@@ -11,8 +11,8 @@ use tempfile::TempDir;
 /// The changes between two versions of one file, in the compact form `+name`, `-name`,
 /// `~name s=.. b=.. a=..`, `+use path`, `~toplevel label`.
 fn changes(before: &str, after: &str) -> Vec<String> {
-    let old = outline::parse(before.as_bytes());
-    let new = outline::parse(after.as_bytes());
+    let old = outline::parse(before.as_bytes()).unwrap();
+    let new = outline::parse(after.as_bytes()).unwrap();
     query::diff_outlines(&old, &new)
         .iter()
         .map(compact)
@@ -282,7 +282,7 @@ fn generated_items_are_named_like_written_items() {
                      impl<$($generics)*> IntoParallelIterator for $source {\n            \
                      type Item = <$source as Tr>::Item;\n        }\n    };\n}\n\
                      into_parallel!([T] Vec<T>);\ninto_parallel!(['a, T] &'a Option<T>);\n";
-    let new = outline::parse(generated.as_bytes());
+    let new = outline::parse(generated.as_bytes()).unwrap();
     let names: Vec<String> = new.generated.iter().map(|it| it.qualified_name()).collect();
     assert_eq!(
         names,
@@ -507,6 +507,7 @@ fn comma_before_a_comparison_in_a_token_tree_is_a_change() {
 /// The names of the items that the calls of a file's own macros generate.
 fn generated(src: &str) -> Vec<String> {
     outline::parse(src.as_bytes())
+        .unwrap()
         .generated
         .iter()
         .map(|it| it.qualified_name())
@@ -639,7 +640,7 @@ fn function_bodies_do_not_expand_macros_or_define_them_for_the_module() {
     assert_eq!(generated(src), Vec::<String>::new());
     // A `const _` inside a body is not an item, and `defs` has no use for a definition named
     // `_`; the items in its body are still recorded.
-    let o = outline::parse(b"fn f() { const _: () = { struct In; }; }\n");
+    let o = outline::parse(b"fn f() { const _: () = { struct In; }; }\n").unwrap();
     let defs: Vec<String> = o
         .defs
         .iter()
@@ -682,7 +683,7 @@ fn a_rule_that_fails_after_a_long_repetition_takes_linear_time() {
         text += &format!("m! {{ {toks}}}\n");
     }
     let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || tx.send(outline::parse(text.as_bytes())).unwrap());
+    std::thread::spawn(move || tx.send(outline::parse(text.as_bytes()).unwrap()).unwrap());
     let o = rx
         .recv_timeout(std::time::Duration::from_secs(20))
         .expect("the outline took over 20 s");

@@ -18,3 +18,16 @@ tempfile = "3.27.0"
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# The parser and the syntax trees, optimized in test builds too. Freeing a tree recurses with
+# its depth on a thread that `ra_ap_syntax` starts with the default 2 MB stack. Optimized, it
+# takes 80 bytes per level, so the deepest tree that `nesting::MAX_NESTING` admits takes under
+# 1 MB; unoptimized, it takes 480 bytes per level, and that tree did not fit.
+[profile.dev.package.ra_ap_parser]
+opt-level = 3
+
+[profile.dev.package.ra_ap_syntax]
+opt-level = 3
+
+[profile.dev.package.rowan]
+opt-level = 3

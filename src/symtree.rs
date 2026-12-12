@@ -358,11 +358,15 @@ impl<S: ObjectSource> Index<S> {
         let mut all = Names::default();
         for e in self.source.tree(tree)? {
             let (digest, names) = match e.kind {
-                EntryKind::Tree => match self.derive_tree(&e.id, true)? {
-                    (d, true, Some(names)) => (d, names),
-                    _ => continue,
-                },
-                EntryKind::Blob if e.name.ends_with(".rs") => self.derive_blob(&e.id)?,
+                EntryKind::Tree => {
+                    match self.derive_tree(&e.id, true).map_err(|r| at(r, &e.name))? {
+                        (d, true, Some(names)) => (d, names),
+                        _ => continue,
+                    }
+                }
+                EntryKind::Blob if e.name.ends_with(".rs") => {
+                    self.derive_blob(&e.id).map_err(|r| at(r, &e.name))?
+                }
                 EntryKind::Blob => continue,
             };
             node.entries.push(Entry {
@@ -408,7 +412,7 @@ impl<S: ObjectSource> Index<S> {
             let names = Names::of_outline(&Outline::decode(&bytes)?);
             return Ok((digest(&bytes), names));
         }
-        let outline = outline::parse(&self.source.blob(blob)?);
+        let outline = outline::parse(&self.source.blob(blob)?)?;
         let bytes = outline.encode();
         self.store.put(Space::Outline, blob, &bytes)?;
         self.stats.blobs_parsed += 1;
@@ -516,6 +520,21 @@ pub fn join(prefix: &str, name: &str) -> String {
     } else {
         format!("{prefix}/{name}")
     }
+}
+
+/// Puts `name` in front of the path of a file that `outline::parse` refused, so that the error
+/// names the file as a path from the derived root.
+fn at(mut err: io::Error, name: &str) -> io::Error {
+    if let Some(r) = err
+        .get_mut()
+        .and_then(|e| e.downcast_mut::<outline::Refused>())
+    {
+        r.path = match r.path.as_str() {
+            "" => name.to_string(),
+            path => format!("{name}/{path}"),
+        };
+    }
+    err
 }
 
 pub fn digest(bytes: &[u8]) -> Digest {

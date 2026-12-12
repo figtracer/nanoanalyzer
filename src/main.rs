@@ -1,5 +1,6 @@
+#[cfg(unix)]
+use std::alloc::{GlobalAlloc, Layout, System};
 use std::{
-    alloc::Layout,
     ffi::OsString,
     io::{self, Write},
     path::PathBuf,
@@ -7,7 +8,6 @@ use std::{
 };
 
 use nanoanalyzer::{
-    expand::{self, MATCH_STACK},
     outline::{Item, Kind, UseEdge},
     query::{self, Change, FileStatus, ItemDiff},
     source::{GitSource, name_text},
@@ -29,124 +29,100 @@ commands:
 --format json prints one JSON object for index, defs, refs and item-diff.
 The store is $NANOANALYZER_STORE, else ~/.nanoanalyzer/store.";
 
-/// Stack sizes for the thread that runs a command, largest first. The parser recurses with the
-/// nesting of the code, and the 8 MB main thread overflowed on a file with 10000 nested
-/// parentheses. Only the pages that a thread touches are used, but under an address-space limit
-/// (`ulimit -v`) a large stack may not fit, so `main` takes the first size for which two such
-/// stacks, of this thread and of the one on which `ra_ap_syntax` frees trees, fit with
-/// [`SPARE`] left over. If none fits, the command runs on the main thread, with
-/// [`MAIN_SPARE`] left over.
-const STACKS: [usize; 4] = [1 << 30, 256 << 20, 64 << 20, 16 << 20];
+/// The system allocator, except that when an allocation fails the process prints one error line
+/// and exits with status 1, where Rust would abort. Under an address-space limit
+/// (`ulimit -v`), a command that needs more memory than the limit then fails cleanly. It exits
+/// at once, without unwinding or flushing: another thread may hold the lock of stdout.
+#[cfg(unix)]
+struct ExitOnOom;
 
-/// Address space that must stay free beside the stacks, for the heap. glibc reserves 64 MB of
-/// it for each thread that allocates. Without it, a command aborted on an allocation just
-/// above each limit where the stacks fit.
-const SPARE: usize = 256 << 20;
+#[cfg(unix)]
+unsafe extern "C" {
+    fn _exit(status: std::ffi::c_int) -> !;
+}
 
-/// The stack of the main thread on Linux and macOS, unless `ulimit -s` changes it.
-const MAIN_STACK: usize = 8 << 20;
+#[cfg(unix)]
+fn out_of_memory(size: usize) -> ! {
+    // A fixed buffer: formatting must not allocate.
+    let mut buf = [0u8; 80];
+    let mut w = &mut buf[..];
+    let _ = writeln!(w, "nanoanalyzer: out of memory (allocating {size} bytes)");
+    let n = 80 - w.len();
+    let _ = io::stderr().write_all(&buf[..n]);
+    // SAFETY: `_exit` ends the process at once; nothing runs after it.
+    unsafe { _exit(1) }
+}
 
-/// Address space that must stay free when the command runs on the main thread, whose heap
-/// needs no reserve of its own.
-const MAIN_SPARE: usize = 128 << 20;
+// SAFETY: each method passes its arguments to `System` unchanged, and returns what it returns
+// unless that is null, in which case it does not return.
+#[cfg(unix)]
+unsafe impl GlobalAlloc for ExitOnOom {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: the caller upholds `alloc`'s contract.
+        let p = unsafe { System.alloc(layout) };
+        if p.is_null() {
+            out_of_memory(layout.size());
+        }
+        p
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: the caller upholds `alloc_zeroed`'s contract.
+        let p = unsafe { System.alloc_zeroed(layout) };
+        if p.is_null() {
+            out_of_memory(layout.size());
+        }
+        p
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        // SAFETY: the caller upholds `realloc`'s contract.
+        let p = unsafe { System.realloc(ptr, layout, new_size) };
+        if p.is_null() {
+            out_of_memory(new_size);
+        }
+        p
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: the caller upholds `dealloc`'s contract.
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
+#[cfg(unix)]
+#[global_allocator]
+static ALLOC: ExitOnOom = ExitOnOom;
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+unsafe extern "C" {
+    fn mallopt(param: std::ffi::c_int, value: std::ffi::c_int) -> std::ffi::c_int;
+}
 
 fn main() -> ExitCode {
-    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let stack = STACKS
-        .into_iter()
-        .find(|&size| fits(&[size, size, SPARE]) && thread_starts(size));
-    // On the main thread, the tree thread gets the main thread's stack.
-    let (tree, spare) = match stack {
-        Some(size) => (size, SPARE),
-        None => (MAIN_STACK, MAIN_SPARE),
-    };
-    let started = stack.is_some() || fits(&[tree, spare]) && thread_starts(tree);
-    // The macro matcher gets a thread only if the heap keeps its room beside it.
-    expand::set_match_thread(
-        started && {
-            let mut sizes = vec![tree, MATCH_STACK, spare];
-            sizes.extend(stack);
-            fits(&sizes)
-        },
-    );
-    if started {
-        start_tree_dropper(tree);
+    // glibc gives each thread that allocates an arena of its own, and reserves 64 MB of address
+    // space for each. The threads here never allocate at the same time, and under an
+    // address-space limit (`ulimit -v`) those reservations took the room of the heap. One arena
+    // for all threads.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        const M_ARENA_MAX: std::ffi::c_int = -8;
+        // SAFETY: `mallopt` only sets a malloc parameter; no other thread runs yet.
+        unsafe { mallopt(M_ARENA_MAX, 1) };
     }
-    let thread_args = args.clone();
-    let spawned = stack.map(|size| {
-        std::thread::Builder::new()
-            .stack_size(size)
-            .spawn(move || run(thread_args))
-    });
-    let result = match spawned {
-        Some(Ok(t)) => t.join().unwrap_or_else(|p| std::panic::resume_unwind(p)),
-        _ if !started => Err(io::Error::other(
-            "too little address space to run (ulimit -v)",
-        )),
-        _ => run(args),
-    };
-    match result {
+    // `ra_ap_syntax` frees parse trees on a thread of its own, which it starts when it frees
+    // the first one, and it panics if the thread cannot start. Start it now, while the address
+    // space is still free, rather than after a large file has taken it.
+    drop(ra_ap_syntax::SourceFile::parse(
+        "",
+        ra_ap_syntax::Edition::Edition2024,
+    ));
+    match run(std::env::args_os().skip(1).collect()) {
         Ok(code) => code,
         Err(e) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("nanoanalyzer: {e}");
             ExitCode::FAILURE
-        }
-    }
-}
-
-/// Whether blocks of these sizes fit in the address space at the same time. Each is reserved
-/// and released without being touched, as a thread's stack is reserved. Threads would measure
-/// more: glibc reserves 64 MB for each new thread that allocates.
-fn fits(sizes: &[usize]) -> bool {
-    let mut held = Vec::with_capacity(sizes.len());
-    for &size in sizes {
-        let layout = Layout::from_size_align(size, 4096).expect("valid layout");
-        // SAFETY: the layout's size is not zero.
-        let p = unsafe { std::alloc::alloc(layout) };
-        if p.is_null() {
-            break;
-        }
-        held.push((p, layout));
-    }
-    let all = held.len() == sizes.len();
-    for (p, layout) in held {
-        // SAFETY: `p` was allocated above with `layout` and not freed.
-        unsafe { std::alloc::dealloc(p, layout) };
-    }
-    all
-}
-
-/// Whether a thread with a stack of `size` starts. It has ended when this returns.
-fn thread_starts(size: usize) -> bool {
-    std::thread::Builder::new()
-        .stack_size(size)
-        .spawn(|| ())
-        .is_ok_and(|t| t.join().is_ok())
-}
-
-/// Starts the thread on which `ra_ap_syntax` frees parse trees, with a stack of `size`, the
-/// stack of the command thread. Freeing a tree recurses with its depth, and that thread holds
-/// the last reference to a tree that was parsed and used while it slept between batches. On the
-/// default 2 MB stack, a file of 5000 nested blocks aborted the command. The library starts the
-/// thread when it frees its first tree, with the stack size of `RUST_MIN_STACK`, so that
-/// variable is set while a first tree is freed here, and then put back. The library panics if
-/// it cannot start the thread, so `main` calls this only after a thread of `size` started.
-fn start_tree_dropper(size: usize) {
-    let old = std::env::var_os("RUST_MIN_STACK");
-    // SAFETY: the thread that `thread_starts` started has ended, so no other thread runs
-    // and none reads or writes the environment meanwhile.
-    unsafe { std::env::set_var("RUST_MIN_STACK", size.to_string()) };
-    drop(ra_ap_syntax::SourceFile::parse(
-        "",
-        ra_ap_syntax::Edition::Edition2024,
-    ));
-    // SAFETY: the tree thread now runs, but it only waits for trees and frees them, and does not
-    // read the environment.
-    unsafe {
-        match old {
-            Some(v) => std::env::set_var("RUST_MIN_STACK", v),
-            None => std::env::remove_var("RUST_MIN_STACK"),
         }
     }
 }

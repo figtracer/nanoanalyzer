@@ -11,6 +11,7 @@ use ra_ap_syntax::{
 use crate::{
     codec::{Reader, Writer},
     expand::MacroRules,
+    nesting::{MAX_NESTING, nesting},
 };
 
 const MAGIC: &[u8; 4] = b"NAOL";
@@ -363,13 +364,72 @@ fn decode_items(r: &mut Reader, generated: bool) -> io::Result<Vec<Item>> {
     Ok(items)
 }
 
+/// Stack of the thread that parses a file and builds its outline. Parsing and freeing the tree
+/// recurse with the nesting of the code, which [`MAX_NESTING`] bounds, and the macro matcher
+/// recurses at each step, which its step budget bounds. A call that takes 18000 of the 20000
+/// steps took 25 MB of stack in a test build and 11 MB in a release build; parsing at the
+/// limit takes up to 1.2 KB a level, 5 MB. Only the pages that a file touches are used, but
+/// under `ulimit -v` the whole stack counts against the limit.
+pub const PARSE_STACK: usize = 32 << 20;
+
+/// A file that [`parse`] refuses, with its path once derivation adds it.
+#[derive(Debug)]
+pub struct Refused {
+    pub path: String,
+    /// The 1-based line where the code nests deepest, if that is the reason.
+    pub line: Option<u32>,
+    pub reason: String,
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match (self.path.as_str(), self.line) {
+            ("", Some(line)) => write!(f, "line {line}: {}", self.reason),
+            ("", None) => write!(f, "{}", self.reason),
+            (path, Some(line)) => write!(f, "{path}:{line}: {}", self.reason),
+            (path, None) => write!(f, "{path}: {}", self.reason),
+        }
+    }
+}
+
+impl std::error::Error for Refused {}
+
 /// Parses a file and builds its outline. Invalid UTF-8 is replaced lossily, and the parser
-/// recovers from syntax errors, so this never fails.
-pub fn parse(bytes: &[u8]) -> Outline {
+/// recovers from syntax errors. It fails, before parsing, for code whose
+/// [nesting bound](crate::nesting) is over [`MAX_NESTING`] and for text over 4 GiB, and when the
+/// thread that parses cannot start.
+pub fn parse(bytes: &[u8]) -> io::Result<Outline> {
     let text = String::from_utf8_lossy(bytes);
-    let file = SourceFile::parse(&text, EDITION).tree();
+    let refused = |line, reason| {
+        let path = String::new();
+        io::Error::new(io::ErrorKind::InvalidData, Refused { path, line, reason })
+    };
+    if u32::try_from(text.len()).is_err() {
+        return Err(refused(None, "file over 4 GiB".into()));
+    }
+    let (depth, at) = nesting(&text);
+    if depth > MAX_NESTING {
+        let line = line_of(&line_starts(&text), at as u32);
+        let reason =
+            format!("code nests too deeply to parse (nesting {depth}, limit {MAX_NESTING})");
+        return Err(refused(Some(line), reason));
+    }
+    // A stack of its own, so that parsing needs nothing of the caller's thread.
+    std::thread::scope(|s| {
+        let t = std::thread::Builder::new()
+            .stack_size(PARSE_STACK)
+            .spawn_scoped(s, || build(&text))
+            .map_err(|e| {
+                io::Error::new(e.kind(), format!("cannot start a thread to parse: {e}"))
+            })?;
+        Ok(t.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
+    })
+}
+
+fn build(text: &str) -> Outline {
+    let file = SourceFile::parse(text, EDITION).tree();
     let mut b = Builder {
-        line_starts: line_starts(&text),
+        line_starts: line_starts(text),
         out: Outline::default(),
         local: false,
         macros: Vec::new(),
@@ -665,6 +725,10 @@ impl Builder {
         else {
             return;
         };
+        // An expansion that nests too deeply does not expand, as one over the step budget.
+        if nesting(&text).0 > MAX_NESTING {
+            return;
+        }
         let parse = SourceFile::parse(&text, EDITION);
         if !parse.errors().is_empty() {
             return;

@@ -187,7 +187,7 @@ fn changed(it: &Item, s: bool, b: bool, a: bool) -> Vec<String> {
 fn cases(src: &str, rng: &mut Rng, k: usize) -> Vec<Case> {
     let file = SourceFile::parse(src, Edition::Edition2024).tree();
     let root = file.syntax().clone();
-    let o = outline::parse(src.as_bytes());
+    let o = outline::parse(src.as_bytes()).unwrap();
     let macros = local_macros(&root);
     let tokens: Vec<SyntaxToken> = root
         .descendants_with_tokens()
@@ -1219,7 +1219,7 @@ fn synthetic_edits_give_the_right_changes() {
     let mut failures = Vec::new();
     let mut counts: BTreeMap<String, (usize, usize)> = BTreeMap::new();
     for (name, src) in SEEDS {
-        let base = outline::parse(src.as_bytes());
+        let base = outline::parse(src.as_bytes()).unwrap();
         let base_errors = SourceFile::parse(src, Edition::Edition2024).errors().len();
         for case in cases(src, &mut rng, k) {
             let edited = apply(src, &case.splices);
@@ -1234,7 +1234,7 @@ fn synthetic_edits_give_the_right_changes() {
                 continue;
             }
             entry.0 += 1;
-            let new = outline::parse(edited.as_bytes());
+            let new = outline::parse(edited.as_bytes()).unwrap();
             let mut got: Vec<String> = query::diff_outlines(&base, &new)
                 .iter()
                 .map(compact)

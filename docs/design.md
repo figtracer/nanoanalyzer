@@ -115,22 +115,28 @@ the exact name sets of its subdirectories, so each node has a name record beside
   UTF-8, so `outline` takes it in that form. A backslash in a name that is followed by `x` and
   two hex digits is shown as `\x5c`, so the spelling stays one-to-one: `n\xff.rs` is the byte
   0xff, and a file named with the text `n\xff.rs` is shown and taken as `n\x5cxff.rs`.
-- The parser recurses with the nesting of the code, so the CLI runs each command on a thread
-  with a 1 GB stack. Freeing a tree recurses too, and `ra_ap_syntax` frees trees on a thread
-  of its own, so the CLI starts that thread with a 1 GB stack as well. Both are address space;
-  only the pages that a deep file touches are used. Code nested 100000 deep, such as that
-  many parentheses, then parses, but rowan's node cache takes time that grows with the square
-  of the depth: 0.3 s for 10000 levels and about 20 s for 100000 in a release build. A path
-  nests one level per segment, so a path of 50000 segments takes about 7 s. Deeper code can
-  still overflow the stack.
-- Under an address-space limit (`ulimit -v`), both threads get the largest of 1 GB, 256, 64
-  and 16 MB that fits twice with 256 MB more left free for the heap. If none does, the
-  command runs on the main thread, and the tree thread gets 8 MB, the main thread's default
-  stack, if that fits with 128 MB more left free; otherwise the command stops with `too
-  little address space to run (ulimit -v)`. The macro matcher gets its 256 MB thread only if
-  that fits too; otherwise it runs on the command thread, where a long call can overflow the
-  stack. Smaller stacks hold less deeply nested code. A command whose heap outgrows the room
-  left still aborts with `memory allocation of N bytes failed`.
+- The parser recurses with the nesting of the code, freeing a tree recurses with its depth,
+  and building a tree takes time that grows with the square of its depth. So before it parses
+  a file, `outline::parse` reads a bound on its nesting from the tokens (`src/nesting.rs`),
+  and refuses the file if the bound is over `MAX_NESTING`, 4096. The bound counts delimited
+  groups and the chains that nest without them: paths, binary operators, method calls,
+  prefix operators, `else if`, closures and generic arguments. The command then stops with
+  one line, such as `nanoanalyzer: src/deep.rs:2: code nests too deeply to parse (nesting
+  10009, limit 4096)`. A macro expansion over the limit does not expand, as one over the
+  matcher's step budget. The largest bound of the 123798 files of the cargo registry, reth and
+  stateless is 770 (`funty-2.0.0/src/lib.rs`); reth's is 126 and stateless's 74.
+- Each file is parsed on a thread with a 32 MB stack (`PARSE_STACK`). It holds parsing at the
+  limit (up to 1.2 KB a level, 5 MB) and the macro matcher's step budget (about 28 MB in a
+  test build, 12 MB in a release build). On Linux with glibc, all threads share one malloc
+  arena, since glibc reserves 64 MB of address space for each arena and under `ulimit -v`
+  that left no room for the heap. `ra_ap_syntax` frees trees on a thread of its own with the
+  default 2 MB stack. Freeing takes 80 bytes a level of the tree, and a tree is at most about
+  3 levels for each unit of the bound, so that stack holds the deepest tree that the limit
+  admits. Test builds optimize the parser and rowan (`Cargo.toml`), since unoptimized they
+  take 480 bytes a level. Setting `RUST_MIN_STACK` below 2 MB is outside this contract.
+- A failed allocation prints `nanoanalyzer: out of memory (allocating N bytes)` and exits
+  with status 1, where Rust would abort. A parse thread that cannot start prints `cannot start
+  a thread to parse` and exits with status 1.
 - Each item holds its whole container path, so memory and the outline record grow with the
   square of the nesting of modules, impls and bodies: 4500 nested `mod` blocks, a 45 KB file,
   take 0.9 GB of memory and a 39 MB record to index.
@@ -192,6 +198,23 @@ the exact name sets of its subdirectories, so each node has a name record beside
 - The filters and the name records make a from-scratch store 43% larger (reth: 17.1 MB to
   24.4 MB). A rebuilt directory node reads the outlines of its unchanged files and the
   name records of its unchanged subdirectories, to rebuild its filters.
+
+The contract for every command, on any input:
+
+| Input | No limit | `ulimit -v` 128 MB to 2 GB | `ulimit -s` 256 KB |
+| --- | --- | --- | --- |
+| Normal code (0.7 MB) | correct output | correct output | correct output |
+| Nesting 1000 deep (parentheses, blocks, `mod`s, paths, `else if`, `!`, `+`, method calls, generic arguments, macro calls) | correct output | correct output | correct output |
+| Nesting 10k, 100k or 1M deep, in the same shapes, or 1000 closures | one-line error | one-line error | one-line error |
+| A local macro call that uses the step budget, or whose expansion nests 1000 deep | correct output | correct output | correct output |
+| A macro call of 1M tokens or arguments (2 to 3 MB) | correct output | correct output, or one-line error | correct output |
+| A 32 MB file, or an or-pattern of 100k alternatives | correct output | correct output, or one-line error | correct output |
+
+A one-line error is one line on stderr that starts with `nanoanalyzer: `, and exit status 1.
+Under `ulimit -v`, an input that needs more memory than the limit gives `out of memory`. No
+cell may abort, crash, panic or hang; each takes less than 60 s in a release build.
+`tests/matrix.rs` checks every cell (`cargo test --release --locked --test matrix --
+--ignored`). macOS does not enforce `ulimit -v`, so that column runs on Linux only.
 
 ## Milestones
 
