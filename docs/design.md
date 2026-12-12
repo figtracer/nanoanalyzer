@@ -66,8 +66,9 @@ comma before a closing bracket or the `>` of a generic list is not hashed, so ru
 reflows are not changes. The comma of a one-element tuple, `(x,)`, is hashed, because it
 changes the meaning. rustfmt also wraps a match arm or closure body in braces when it no longer
 fits, and adds or removes the `;` after a `return`, `break` or `continue` that ends a block
-(`trailing_semicolon`), so a match arm `=> { x }` hashes like `=> x,`, a closure `|v| { x }`
-like `|v| x`, and that `;` is not hashed. A block with a statement, an attribute, a label or a
+(`trailing_semicolon`) and the comma after a match arm whose body ends in a block
+(`match_block_trailing_comma`), so a match arm `=> { x }` hashes like `=> x,`, a closure
+`|v| { x }` like `|v| x`, and that `;` and the commas that end match arms are not hashed. A block with a statement, an attribute, a label or a
 modifier such as `unsafe` or `async` keeps its braces. The outline
 also lists the `mod` declarations, the `use` edges (one per leaf of a use tree), the file-level
 code outside every item (each inner attribute, `extern crate`, macro call and extern block, with

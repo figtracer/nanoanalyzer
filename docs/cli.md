@@ -74,8 +74,9 @@ The lines under a header are:
 
 Comments, whitespace, trailing commas before a closing bracket or the `>` of a generic list,
 and the order of items do not count as changes. Neither do the braces rustfmt adds around a
-match arm or closure body that holds only an expression (`=> { x }` is `=> x,`), or the `;`
-after a `return`, `break` or `continue` that ends a block, outside macro arguments. The comma
+match arm or closure body that holds only an expression (`=> { x }` is `=> x,`), the comma
+that ends a match arm, or the `;` after a `return`, `break` or `continue` that ends a block,
+outside macro arguments. The comma
 of a one-element tuple, `(x,)`, does count. The last line counts files and changes; file-level changes count as items, and moved
 items are counted when there are any. A modified file whose only changes moved to other files
 is not listed.

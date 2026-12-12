@@ -616,17 +616,14 @@ fn head_start(node: &SyntaxNode) -> TextSize {
 
 /// Hashes a token sequence. A comma before a closing bracket or `>` is left out, as in
 /// [`Norm`], so rustfmt's trailing commas do not change the hash. The comma of a
-/// one-element tuple is kept: see [`comma_is_semantic`]. A match arm `=> { x }` whose block
-/// holds only a tail expression hashes as `=> x,` and a closure `|v| { x }` as `|v| x`,
-/// since rustfmt adds and removes those braces with the line width: see [`bare_brace`]. The
-/// `;` after a `return`, `break` or `continue` that ends a block is left out: see
-/// [`final_jump_semicolon`].
+/// one-element tuple is kept: see [`comma_is_semantic`]. rustfmt also adds and removes the
+/// braces of a match arm or closure body that holds only a tail expression ([`bare_brace`]),
+/// the comma after a match arm ([`arm_comma`]), and the `;` after a `return`, `break` or
+/// `continue` that ends a block ([`final_jump_semicolon`]), so those are left out too.
 #[derive(Default)]
 struct TokenHasher {
     h: blake3::Hasher,
     comma: bool,
-    /// The held comma stands for a match arm's dropped closing brace.
-    arm: bool,
 }
 
 impl TokenHasher {
@@ -634,20 +631,7 @@ impl TokenHasher {
     /// trailing comma, unless it is semantic.
     fn token(&mut self, t: &SyntaxToken) {
         let text = t.text();
-        match bare_brace(t) {
-            Some(Brace::Open | Brace::Close) => return,
-            Some(Brace::ArmClose) => {
-                // The arm's separator, which an arm `=> x` needs and `=> { x }` may leave out.
-                self.comma = true;
-                self.arm = true;
-                return;
-            }
-            None => {}
-        }
-        if std::mem::take(&mut self.arm) && text == "," {
-            return; // `=> { x },`: the arm's comma after the dropped braces.
-        }
-        if final_jump_semicolon(t) {
+        if bare_brace(t) || arm_comma(t) || final_jump_semicolon(t) {
             return;
         }
         if self.comma && !matches!(text, ")" | "]" | "}" | ">") {
@@ -813,34 +797,30 @@ impl Norm {
     }
 }
 
-/// A brace that the body hash leaves out.
-enum Brace {
-    Open,
-    /// The closing brace of a match arm's block, which stands for the arm's comma.
-    ArmClose,
-    Close,
-}
-
-/// For a brace of a block that holds only a tail expression and is a match arm's expression,
-/// as in `_ => { x }`, or a closure's body without a return type, as in `|v| { x }`: which
-/// brace it is. rustfmt adds and removes these braces with the line width. Blocks with a
+/// Whether `t` is a brace of a block that holds only a tail expression and is a match arm's
+/// expression, as in `_ => { x }`, or a closure's body without a return type, as in
+/// `|v| { x }`. rustfmt adds and removes these braces with the line width. Blocks with a
 /// statement, an inner attribute, an attribute, a label or a modifier (`unsafe`, `async`,
 /// `const`, `try`) are not the same as their tail and keep their braces.
-fn bare_brace(t: &SyntaxToken) -> Option<Brace> {
+fn bare_brace(t: &SyntaxToken) -> bool {
     use SyntaxKind::*;
-    let open = match t.kind() {
-        L_CURLY => true,
-        R_CURLY => false,
-        _ => return None,
+    if !matches!(t.kind(), L_CURLY | R_CURLY) {
+        return false;
+    }
+    let Some(list) = t.parent().filter(|p| p.kind() == STMT_LIST) else {
+        return false;
     };
-    let list = t.parent().filter(|p| p.kind() == STMT_LIST)?;
-    let block = list.parent().filter(|b| b.kind() == BLOCK_EXPR)?;
-    let owner = block.parent()?;
-    let arm = match owner.kind() {
-        MATCH_ARM => true,
-        CLOSURE_EXPR if !owner.children().any(|c| c.kind() == RET_TYPE) => false,
-        _ => return None,
+    let Some(block) = list.parent().filter(|b| b.kind() == BLOCK_EXPR) else {
+        return false;
     };
+    let Some(owner) = block.parent() else {
+        return false;
+    };
+    match owner.kind() {
+        MATCH_ARM => {}
+        CLOSURE_EXPR if !owner.children().any(|c| c.kind() == RET_TYPE) => {}
+        _ => return false,
+    }
     let bare = block
         .children_with_tokens()
         .all(|el| el.kind() == STMT_LIST || el.kind().is_trivia());
@@ -855,11 +835,16 @@ fn bare_brace(t: &SyntaxToken) -> Option<Brace> {
         })
         .collect::<Option<Vec<_>>>()
         .is_some_and(|v| v.len() == 1);
-    (bare && tail_only).then_some(match (open, arm) {
-        (true, _) => Brace::Open,
-        (false, true) => Brace::ArmClose,
-        (false, false) => Brace::Close,
-    })
+    bare && tail_only
+}
+
+/// Whether `t` is the comma that ends a match arm. Only an arm whose body does not end in a
+/// block needs it, and rustfmt adds or removes the others (`match_block_trailing_comma`), so
+/// the body hash leaves every arm comma out. Valid code reads the same without them.
+fn arm_comma(t: &SyntaxToken) -> bool {
+    t.kind() == SyntaxKind::COMMA
+        && t.parent()
+            .is_some_and(|p| p.kind() == SyntaxKind::MATCH_ARM)
 }
 
 /// Whether `t` is the `;` after a `return`, `break` or `continue` that ends a block, as in
