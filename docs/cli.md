@@ -83,9 +83,17 @@ is not listed.
 
 ## JSON output
 
-Every object has `version` (the schema version, now 1), `command`, the arguments, and `stats`.
+Every object has `version` (the schema version, now 2), `command`, the arguments, and `stats`.
 A change that removes or renames a field, or changes what a value means, increments `version`.
 New fields can appear without a new version.
+
+Version 2 changed `item-diff`. An item moved to another file with the same body, which version
+1 listed as a `-` under the old file and a `+` under the new one, is now one change with `op`
+`>` under the new file, and it no longer counts in `added` or `removed`. A modified file whose
+only changes moved is not listed. Items that a local `macro_rules!` call generates are
+compared like written items, so they are no longer listed as removed, and a new macro
+definition sets `may_be_macro_generated` only if the file can call it. Other commands did not
+change.
 
 `stats` holds the derivation counters of the run: `blobs_parsed`, `blobs_reused`,
 `nodes_built` and `nodes_reused`. For `item-diff` it also holds `nodes_read` and
@@ -99,14 +107,14 @@ An item has `kind` (`fn`, `struct`, `enum`, `union`, `trait`, `impl`, `type`, `c
 `index`:
 
 ```json
-{"version":1,"command":"index","rev":"HEAD","root":"<hex digest>","stats":{...}}
+{"version":2,"command":"index","rev":"HEAD","root":"<hex digest>","stats":{...}}
 ```
 
 `defs`: `from` is the `--from` path or `null`. `rank` is lower for better hits, and `reason`
 is the text that the text output shows in brackets.
 
 ```json
-{"version":1,"command":"defs","rev":"HEAD","name":"Config","from":null,
+{"version":2,"command":"defs","rev":"HEAD","name":"Config","from":null,
  "hits":[{"path":"src/a.rs","line":3,"kind":"struct","name":"Config","qualified_name":"Config",
           "container":[],"signature":"pub struct Config","rank":4,"reason":"name"}],
  "stats":{...}}
@@ -115,7 +123,7 @@ is the text that the text output shows in brackets.
 `refs`: one entry per file, with each line where the identifier is a token.
 
 ```json
-{"version":1,"command":"refs","rev":"HEAD","ident":"Config",
+{"version":2,"command":"refs","rev":"HEAD","ident":"Config",
  "files":[{"path":"src/a.rs","lines":[{"line":3,"text":"pub struct Config {"}]}],"stats":{...}}
 ```
 
@@ -126,7 +134,7 @@ is the text that the text output shows in brackets.
 counts like the last line of the text output, with `moved` always present.
 
 ```json
-{"version":1,"command":"item-diff","from":"HEAD~1","to":"HEAD",
+{"version":2,"command":"item-diff","from":"HEAD~1","to":"HEAD",
  "files":[{"path":"src/lib.rs","status":"modified","renamed_from":null,"kept":null,
            "changes":[...],"use_edges":0}],
  "totals":{"files":1,"added":1,"removed":0,"changed":1,"moved":0},"stats":{...}}

@@ -257,7 +257,7 @@ fn run(mut args: Vec<String>) -> io::Result<ExitCode> {
 
 /// Version of the JSON output schema. A change that removes or renames a field, or changes a
 /// value's meaning, increments it.
-const JSON_VERSION: u32 = 1;
+const JSON_VERSION: u32 = 2;
 
 fn write_item_diff_text(out: &mut impl Write, diff: &ItemDiff) -> io::Result<()> {
     for f in &diff.files {

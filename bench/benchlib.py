@@ -8,6 +8,8 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_BIN = os.path.join(ROOT, "target", "release", "nanoanalyzer")
+# The JSON schema version that the scorers read (docs/cli.md). Version 2 added item moves.
+JSON_VERSION = 2
 
 
 def run_json(binary, repo, args, store):
@@ -18,7 +20,11 @@ def run_json(binary, repo, args, store):
                        capture_output=True, env=env)
     if p.returncode != 0:
         sys.exit(f"nanoanalyzer {' '.join(args)} failed in {repo}:\n{p.stderr.decode(errors='replace')}")
-    return json.loads(p.stdout)
+    out = json.loads(p.stdout)
+    if out.get("version") != JSON_VERSION:
+        sys.exit(f"nanoanalyzer {' '.join(args)}: JSON version {out.get('version')}, "
+                 f"the scorers read version {JSON_VERSION}")
+    return out
 
 
 def private_store():
