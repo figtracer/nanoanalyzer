@@ -428,7 +428,7 @@ impl QualifiedFilter {
             (line.saturating_sub(2)..=line).any(|l| self.sites.contains(&(path.to_string(), l)));
         match how {
             IdentUse::Path(seg) if seg == "Self" => {
-                enclosing_owners(o, offset).iter().any(|t| *t == self.owner)
+                self.owner == "Self" || enclosing_owners(o, offset).iter().any(|t| *t == self.owner)
             }
             IdentUse::Path(seg) => self.any_path || *seg == self.owner,
             IdentUse::Member => true,
