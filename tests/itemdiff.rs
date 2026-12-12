@@ -335,3 +335,29 @@ fn match_arm_braces_from_rustfmt_are_not_a_change() {
         );
     }
 }
+
+#[test]
+fn closure_braces_from_rustfmt_are_not_a_change() {
+    // reth crates/cli/util/src/parsers.rs, reformatted by rustfmt at max_width 60 with reth's
+    // config: a closure body that no longer fits is wrapped in a block.
+    let one = "pub fn format_duration(duration: Duration) -> String {\n    \
+               let span = SignedDuration::try_from(duration)\n        \
+               .and_then(|span| span.round(SpanRound::new().largest(Unit::Day)));\n    \
+               span\n}\n";
+    let narrow = "pub fn format_duration(duration: Duration) -> String {\n    \
+                  let span = SignedDuration::try_from(duration).and_then(|span| {\n        \
+                  span.round(\n            SpanRound::new().largest(Unit::Day),\n        )\n    });\n    \
+                  span\n}\n";
+    assert_eq!(changes(one, narrow), Vec::<String>::new());
+
+    // A block with a statement or a modifier is not the same as its tail.
+    for body in ["{ g(); x }", "async { x }", "unsafe { x }"] {
+        let before = "fn f() {\n    let c = |v| x;\n}\n";
+        let after = before.replace("|v| x", &format!("|v| {body}"));
+        assert_eq!(
+            changes(before, &after),
+            ["~f s=false b=true a=false"],
+            "{body}"
+        );
+    }
+}
