@@ -361,3 +361,39 @@ fn closure_braces_from_rustfmt_are_not_a_change() {
         );
     }
 }
+
+#[test]
+fn semicolon_after_a_final_return_is_not_a_change() {
+    // stateless crates/zeth-mpt/src/mpt/rlp.rs and crates/tries/src/default.rs, reformatted by
+    // rustfmt at max_width 60: rustfmt's `trailing_semicolon` adds `;` after a `return`,
+    // `break` or `continue` that ends a block, and wraps the arm in a block.
+    let one = "fn decode_path(v: u8) -> Result<u8, Error> {\n    \
+               let Some(x) = get(v) else { continue };\n    \
+               match v {\n        \
+               0 => Ok(x),\n        \
+               _ => return Err(Error::Custom(\"node is not an extension or leaf\")),\n    }\n}\n";
+    let narrow = "fn decode_path(v: u8) -> Result<u8, Error> {\n    \
+                  let Some(x) = get(v) else {\n        continue;\n    };\n    \
+                  match v {\n        \
+                  0 => Ok(x),\n        \
+                  _ => {\n            return Err(Error::Custom(\n                \
+                  \"node is not an extension or leaf\",\n            ));\n        }\n    }\n}\n";
+    assert_eq!(changes(one, narrow), Vec::<String>::new());
+
+    // Other semicolons are kept: `x;` discards the value of `x`, and a `return;` that is not
+    // last is followed by more code.
+    for (before, after) in [
+        ("fn f() -> u8 { x }", "fn f() -> u8 { x; }"),
+        ("fn f() { return; g() }", "fn f() { return g() }"),
+        (
+            "fn f() { if a { return } g() }",
+            "fn f() { if a { return; g() } }",
+        ),
+    ] {
+        assert_eq!(
+            changes(before, after),
+            ["~f s=false b=true a=false"],
+            "{after}"
+        );
+    }
+}
