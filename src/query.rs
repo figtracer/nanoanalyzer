@@ -190,7 +190,10 @@ pub fn defs<S: ObjectSource>(
             if !wanted.contains(&item_name) || matches!(item.kind, Kind::Use | Kind::Impl) {
                 continue;
             }
-            if self_path && owner_types(&item).next().is_none() {
+            let member = owner_types(&item).next().is_some()
+                && !in_module_or_body(&outline, &item.container);
+            // `Self::x` names an associated item, not an item of a module or a body.
+            if self_path && !member {
                 continue;
             }
             // Within a rank: an item of a trait impl after the trait's own item and inherent
@@ -262,8 +265,6 @@ pub fn defs<S: ObjectSource>(
             } else {
                 (7, "name")
             };
-            let member = owner_types(&item).next().is_some()
-                && !in_module_or_body(&outline, &item.container);
             hits.push((
                 demote,
                 DefHit {
