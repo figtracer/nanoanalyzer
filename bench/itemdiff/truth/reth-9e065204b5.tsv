@@ -1,0 +1,9 @@
+# reth 9e065204b59586273e479a256112a664177317fb
+# docs: use tokio in remote exex snippet (#29117)
+# Seed: ast-grep cross-check, plus the hand edits noted below.
+#
+# op	file	kind	name	changes
+~	docs/vocs/docs/snippets/sources/exex/remote/src/consumer.rs	fn	main	attrs
+~	docs/vocs/docs/snippets/sources/exex/remote/src/exex.rs	fn	<ExExService as RemoteExEx>::subscribe	body
+~	docs/vocs/docs/snippets/sources/exex/remote/src/exex_3.rs	fn	<ExExService as RemoteExEx>::subscribe	body
+~	docs/vocs/docs/snippets/sources/exex/remote/src/exex_4.rs	fn	<ExExService as RemoteExEx>::subscribe	body

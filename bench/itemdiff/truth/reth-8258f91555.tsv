@@ -1,0 +1,12 @@
+# reth 8258f91555bf2fb1455bf05913a2a99096303547
+# fix(eth-wire): check snap/2 frame size before decompressing (#29153)
+# Seed: ast-grep cross-check, plus the hand edits noted below.
+#
+# op	file	kind	name	changes
+~	crates/net/eth-wire/src/eth_snap.rs	fn	<EthSnapStream<St,N> as Stream>::poll_next	body
+~	crates/net/eth-wire/src/eth_snap.rs	fn	EthSnapStream<St,N>::handshake	body
+~	crates/net/eth-wire/src/eth_snap.rs	fn	eth_snap_layout	attrs,body,signature
+~	crates/net/eth-wire/src/eth_snap.rs	fn	tests::eth_snap_layout_accepts_eth_then_snap	body
+~	crates/net/eth-wire/src/eth_snap.rs	fn	tests::eth_snap_pair	body
+~	crates/net/eth-wire/src/eth_snap.rs	fn	tests::eth_snap_pair_with_max_message_size	body,signature
+~	crates/net/eth-wire/src/eth_snap.rs	fn	tests::snap_message_over_max_message_size_is_rejected	body

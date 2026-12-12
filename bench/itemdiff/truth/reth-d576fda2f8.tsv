@@ -1,0 +1,7 @@
+# reth d576fda2f878133ec789e119f449e65632c84d3c
+# fix(discv5): drop ENRs not matching session id (#29038)
+# Seed: ast-grep cross-check, plus the hand edits noted below.
+#
+# op	file	kind	name	changes
+~	crates/net/discv5/src/lib.rs	fn	Discv5::on_discv5_update	body
++	crates/net/discv5/src/lib.rs	fn	test::unverifiable_enr_of_another_node_is_dropped	-

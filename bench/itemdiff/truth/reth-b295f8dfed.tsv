@@ -1,0 +1,7 @@
+# reth b295f8dfed67d2e1d8e089e3607bebd7c5276a44
+# fix(discv5): enable per-subnet routing table limit (#29154)
+# Seed: ast-grep cross-check, plus the hand edits noted below.
+#
+# op	file	kind	name	changes
+~	crates/node/core/src/args/network.rs	fn	DiscoveryArgs::discovery_v5_builder	body
++	crates/node/core/src/args/network.rs	fn	tests::discv5_enables_ip_limit	-

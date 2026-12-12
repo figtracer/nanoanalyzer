@@ -1,0 +1,321 @@
+# stateless ed189a51931e8589102f3139d48fdbb3bbe4c1f7
+# Support multiple stateless trie implementations (#10)
+# Seed: ast-grep cross-check, plus the hand edits noted below.
+#
+# op	file	kind	name	changes
+-	crates/stateless/src/error.rs	fn	<WitnessDbError as From<alloy_rlp::Error>>::from	-
+-	crates/stateless/src/error.rs	fn	<WitnessDbError as fmt::Display>::fmt	-
+-	crates/stateless/src/error.rs	impl	impl From<alloy_rlp::Error> for WitnessDbError	-
+-	crates/stateless/src/error.rs	impl	impl core::error::Error for WitnessDbError	-
+-	crates/stateless/src/error.rs	impl	impl fmt::Display for WitnessDbError	-
+-	crates/stateless/src/error.rs	impl	impl revm_database_interface::DBErrorMarker for WitnessDbError	-
+-	crates/stateless/src/error.rs	enum	WitnessDbError	-
+-	crates/stateless/src/lib.rs	mod	error	-
+-	crates/stateless/src/lib.rs	mod	trie	-
++	crates/stateless/src/validation.rs	fn	<StatelessValidationError as From<StatelessTrieError>>::from	-
++	crates/stateless/src/validation.rs	impl	impl From<StatelessTrieError> for StatelessValidationError	-
+~	crates/tries/src/default.rs	fn	<StatelessSparseTrie as StatelessTrie>::calculate_state_root	signature
+~	crates/tries/src/default.rs	fn	<StatelessSparseTrie as StatelessTrie>::new	signature
+~	crates/tries/src/default.rs	fn	StatelessSparseTrie::calculate_state_root	body,signature
+~	crates/tries/src/default.rs	fn	StatelessSparseTrie::new	signature
+-	crates/tries/src/default.rs	fn	StatelessTrie::account	-
+-	crates/tries/src/default.rs	fn	StatelessTrie::calculate_state_root	-
+-	crates/tries/src/default.rs	fn	StatelessTrie::new	-
+-	crates/tries/src/default.rs	fn	StatelessTrie::storage	-
+~	crates/tries/src/default.rs	fn	verify_execution_witness	attrs,body,signature
+-	crates/tries/src/default.rs	trait	StatelessTrie	-
++	crates/tries/src/error.rs	impl	impl revm_database_interface::DBErrorMarker for WitnessDbError	-
++	crates/tries/src/error.rs	enum	StatelessTrieError	-
++	crates/tries/src/error.rs	enum	WitnessDbError	-
++	crates/tries/src/lib.rs	fn	StatelessTrie::account	-
++	crates/tries/src/lib.rs	fn	StatelessTrie::calculate_state_root	-
++	crates/tries/src/lib.rs	fn	StatelessTrie::new	-
++	crates/tries/src/lib.rs	fn	StatelessTrie::storage	-
++	crates/tries/src/lib.rs	mod	default	-
++	crates/tries/src/lib.rs	mod	error	-
++	crates/tries/src/lib.rs	mod	zeth	-
++	crates/tries/src/lib.rs	trait	StatelessTrie	-
++	crates/tries/src/zeth.rs	fn	<SparseState as StatelessTrie>::account	-
++	crates/tries/src/zeth.rs	fn	<SparseState as StatelessTrie>::calculate_state_root	-
++	crates/tries/src/zeth.rs	fn	<SparseState as StatelessTrie>::new	-
++	crates/tries/src/zeth.rs	fn	<SparseState as StatelessTrie>::storage	-
++	crates/tries/src/zeth.rs	fn	RlpTrie<T>::from_prehashed	-
++	crates/tries/src/zeth.rs	fn	RlpTrie<T>::get	-
++	crates/tries/src/zeth.rs	fn	RlpTrie<T>::hash	-
++	crates/tries/src/zeth.rs	fn	RlpTrie<T>::insert	-
++	crates/tries/src/zeth.rs	fn	RlpTrie<T>::new	-
++	crates/tries/src/zeth.rs	fn	RlpTrie<T>::remove	-
++	crates/tries/src/zeth.rs	fn	SparseState::clear_storage	-
++	crates/tries/src/zeth.rs	fn	SparseState::remove_account	-
++	crates/tries/src/zeth.rs	fn	SparseState::storage_trie_mut	-
++	crates/tries/src/zeth.rs	impl	impl RlpTrie<T>	-
++	crates/tries/src/zeth.rs	impl	impl SparseState	-
++	crates/tries/src/zeth.rs	impl	impl StatelessTrie for SparseState	-
++	crates/tries/src/zeth.rs	struct	RlpTrie	-
++	crates/tries/src/zeth.rs	struct	SparseState	-
++	crates/zeth-mpt/src/lib.rs	mod	mpt	-
++	crates/zeth-mpt/src/mpt/children.rs	fn	<Children<M> as Default>::default	-
++	crates/zeth-mpt/src/mpt/children.rs	fn	<Children<M> as From<[(u8,C);N]>>::from	-
++	crates/zeth-mpt/src/mpt/children.rs	fn	<Children<M> as PartialEq>::eq	-
++	crates/zeth-mpt/src/mpt/children.rs	fn	<OccupiedEntry<'_,M> as Drop>::drop	-
++	crates/zeth-mpt/src/mpt/children.rs	fn	Children<M>::entries	-
++	crates/zeth-mpt/src/mpt/children.rs	fn	Children<M>::entry	-
++	crates/zeth-mpt/src/mpt/children.rs	fn	Children<M>::get	-
++	crates/zeth-mpt/src/mpt/children.rs	fn	Children<M>::get_unchecked	-
++	crates/zeth-mpt/src/mpt/children.rs	fn	Children<M>::insert	-
++	crates/zeth-mpt/src/mpt/children.rs	fn	Children<M>::into_iter	-
++	crates/zeth-mpt/src/mpt/children.rs	fn	Children<M>::iter	-
++	crates/zeth-mpt/src/mpt/children.rs	fn	Children<M>::len	-
++	crates/zeth-mpt/src/mpt/children.rs	fn	Children<M>::memoize	-
++	crates/zeth-mpt/src/mpt/children.rs	fn	Children<M>::take_single_child	-
++	crates/zeth-mpt/src/mpt/children.rs	fn	Entry<'a,M>::new	-
++	crates/zeth-mpt/src/mpt/children.rs	fn	OccupiedEntry<'_,M>::get	-
++	crates/zeth-mpt/src/mpt/children.rs	fn	OccupiedEntry<'_,M>::get_mut	-
++	crates/zeth-mpt/src/mpt/children.rs	fn	VacantEntry<'_,M>::insert	-
++	crates/zeth-mpt/src/mpt/children.rs	impl	impl Children<M>	-
++	crates/zeth-mpt/src/mpt/children.rs	impl	impl Default for Children<M>	-
++	crates/zeth-mpt/src/mpt/children.rs	impl	impl Drop for OccupiedEntry<'_,M>	-
++	crates/zeth-mpt/src/mpt/children.rs	impl	impl Entry<'a,M>	-
++	crates/zeth-mpt/src/mpt/children.rs	impl	impl Eq for Children<M>	-
++	crates/zeth-mpt/src/mpt/children.rs	impl	impl From<[(u8,C);N]> for Children<M>	-
++	crates/zeth-mpt/src/mpt/children.rs	impl	impl OccupiedEntry<'_,M>	-
++	crates/zeth-mpt/src/mpt/children.rs	impl	impl PartialEq for Children<M>	-
++	crates/zeth-mpt/src/mpt/children.rs	impl	impl VacantEntry<'_,M>	-
++	crates/zeth-mpt/src/mpt/children.rs	struct	Children	-
++	crates/zeth-mpt/src/mpt/children.rs	enum	Entry	-
++	crates/zeth-mpt/src/mpt/children.rs	struct	OccupiedEntry	-
++	crates/zeth-mpt/src/mpt/children.rs	struct	VacantEntry	-
++	crates/zeth-mpt/src/mpt/memoize.rs	fn	<Cache as Memoization>::clear	-
++	crates/zeth-mpt/src/mpt/memoize.rs	fn	<Cache as Memoization>::get	-
++	crates/zeth-mpt/src/mpt/memoize.rs	fn	<Cache as Memoization>::set	-
++	crates/zeth-mpt/src/mpt/memoize.rs	fn	<NoCache as Memoization>::clear	-
++	crates/zeth-mpt/src/mpt/memoize.rs	fn	<NoCache as Memoization>::get	-
++	crates/zeth-mpt/src/mpt/memoize.rs	fn	<NoCache as Memoization>::set	-
++	crates/zeth-mpt/src/mpt/memoize.rs	fn	Memoization::clear	-
++	crates/zeth-mpt/src/mpt/memoize.rs	fn	Memoization::get	-
++	crates/zeth-mpt/src/mpt/memoize.rs	fn	Memoization::set	-
++	crates/zeth-mpt/src/mpt/memoize.rs	impl	impl Memoization for Cache	-
++	crates/zeth-mpt/src/mpt/memoize.rs	impl	impl Memoization for NoCache	-
++	crates/zeth-mpt/src/mpt/memoize.rs	struct	Cache	-
++	crates/zeth-mpt/src/mpt/memoize.rs	trait	Memoization	-
++	crates/zeth-mpt/src/mpt/memoize.rs	struct	NoCache	-
++	crates/zeth-mpt/src/mpt/mod.rs	const	tests::N	-
++	crates/zeth-mpt/src/mpt/mod.rs	fn	<CachedTrie as Default>::default	-
++	crates/zeth-mpt/src/mpt/mod.rs	fn	<CachedTrie as FromIterator<(K,Bytes)>>::from_iter	-
++	crates/zeth-mpt/src/mpt/mod.rs	fn	<CachedTrie as PartialEq>::eq	-
++	crates/zeth-mpt/src/mpt/mod.rs	fn	<Trie as FromIterator<(K,Bytes)>>::from_iter	-
++	crates/zeth-mpt/src/mpt/mod.rs	fn	CachedTrie::clear	-
++	crates/zeth-mpt/src/mpt/mod.rs	fn	CachedTrie::from_digest	-
++	crates/zeth-mpt/src/mpt/mod.rs	fn	CachedTrie::from_prehashed_nodes	-
++	crates/zeth-mpt/src/mpt/mod.rs	fn	CachedTrie::from_rlp	-
++	crates/zeth-mpt/src/mpt/mod.rs	fn	CachedTrie::get	-
++	crates/zeth-mpt/src/mpt/mod.rs	fn	CachedTrie::hash	-
++	crates/zeth-mpt/src/mpt/mod.rs	fn	CachedTrie::hash_slow	-
++	crates/zeth-mpt/src/mpt/mod.rs	fn	CachedTrie::hydrate_from_rlp	-
++	crates/zeth-mpt/src/mpt/mod.rs	fn	CachedTrie::insert	-
++	crates/zeth-mpt/src/mpt/mod.rs	fn	CachedTrie::is_cached	-
++	crates/zeth-mpt/src/mpt/mod.rs	fn	CachedTrie::remove	-
++	crates/zeth-mpt/src/mpt/mod.rs	fn	CachedTrie::rlp_nodes	-
++	crates/zeth-mpt/src/mpt/mod.rs	fn	CachedTrie::size	-
++	crates/zeth-mpt/src/mpt/mod.rs	fn	Trie::clear	-
++	crates/zeth-mpt/src/mpt/mod.rs	fn	Trie::from_digest	-
++	crates/zeth-mpt/src/mpt/mod.rs	fn	Trie::from_prehashed_nodes	-
++	crates/zeth-mpt/src/mpt/mod.rs	fn	Trie::from_rlp	-
++	crates/zeth-mpt/src/mpt/mod.rs	fn	Trie::get	-
++	crates/zeth-mpt/src/mpt/mod.rs	fn	Trie::hash_slow	-
++	crates/zeth-mpt/src/mpt/mod.rs	fn	Trie::hydrate_from_rlp	-
++	crates/zeth-mpt/src/mpt/mod.rs	fn	Trie::insert	-
++	crates/zeth-mpt/src/mpt/mod.rs	fn	Trie::into_cached	-
++	crates/zeth-mpt/src/mpt/mod.rs	fn	Trie::remove	-
++	crates/zeth-mpt/src/mpt/mod.rs	fn	Trie::rlp_nodes	-
++	crates/zeth-mpt/src/mpt/mod.rs	fn	Trie::size	-
++	crates/zeth-mpt/src/mpt/mod.rs	fn	tests::b256_encoding	-
++	crates/zeth-mpt/src/mpt/mod.rs	fn	tests::cached::index_trie	-
++	crates/zeth-mpt/src/mpt/mod.rs	fn	tests::cached::keccak_trie	-
++	crates/zeth-mpt/src/mpt/mod.rs	fn	tests::empty_root_hash	-
++	crates/zeth-mpt/src/mpt/mod.rs	fn	tests::get_digest	-
++	crates/zeth-mpt/src/mpt/mod.rs	fn	tests::hash_sparse_mpt	-
++	crates/zeth-mpt/src/mpt/mod.rs	fn	tests::index_trie	-
++	crates/zeth-mpt/src/mpt/mod.rs	fn	tests::insert	-
++	crates/zeth-mpt/src/mpt/mod.rs	fn	tests::insert_empty_key	-
++	crates/zeth-mpt/src/mpt/mod.rs	fn	tests::keccak_trie	-
++	crates/zeth-mpt/src/mpt/mod.rs	fn	tests::mpt_branch	-
++	crates/zeth-mpt/src/mpt/mod.rs	fn	tests::mpt_digest	-
++	crates/zeth-mpt/src/mpt/mod.rs	fn	tests::mpt_extension	-
++	crates/zeth-mpt/src/mpt/mod.rs	fn	tests::mpt_leaf	-
++	crates/zeth-mpt/src/mpt/mod.rs	fn	tests::mpt_null	-
++	crates/zeth-mpt/src/mpt/mod.rs	fn	tests::parse_empty_proof	-
++	crates/zeth-mpt/src/mpt/mod.rs	fn	tests::parse_eth_get_proof_existing	-
++	crates/zeth-mpt/src/mpt/mod.rs	fn	tests::parse_eth_get_proof_nonexisting	-
++	crates/zeth-mpt/src/mpt/mod.rs	fn	tests::short_encoding	-
++	crates/zeth-mpt/src/mpt/mod.rs	fn	tests::trie_root	-
++	crates/zeth-mpt/src/mpt/mod.rs	impl	impl CachedTrie	-
++	crates/zeth-mpt/src/mpt/mod.rs	impl	impl Default for CachedTrie	-
++	crates/zeth-mpt/src/mpt/mod.rs	impl	impl Eq for CachedTrie	-
++	crates/zeth-mpt/src/mpt/mod.rs	impl	impl FromIterator<(K,Bytes)> for CachedTrie	-
++	crates/zeth-mpt/src/mpt/mod.rs	impl	impl FromIterator<(K,Bytes)> for Trie	-
++	crates/zeth-mpt/src/mpt/mod.rs	impl	impl PartialEq for CachedTrie	-
++	crates/zeth-mpt/src/mpt/mod.rs	impl	impl Trie	-
++	crates/zeth-mpt/src/mpt/mod.rs	mod	children	-
++	crates/zeth-mpt/src/mpt/mod.rs	mod	memoize	-
++	crates/zeth-mpt/src/mpt/mod.rs	mod	nibbles	-
++	crates/zeth-mpt/src/mpt/mod.rs	mod	node	-
++	crates/zeth-mpt/src/mpt/mod.rs	mod	orphan	-
++	crates/zeth-mpt/src/mpt/mod.rs	mod	rkyv	-
++	crates/zeth-mpt/src/mpt/mod.rs	mod	rlp	-
++	crates/zeth-mpt/src/mpt/mod.rs	mod	serde	-
++	crates/zeth-mpt/src/mpt/mod.rs	mod	tests	-
++	crates/zeth-mpt/src/mpt/mod.rs	mod	tests::cached	-
++	crates/zeth-mpt/src/mpt/mod.rs	struct	CachedTrie	-
++	crates/zeth-mpt/src/mpt/mod.rs	struct	Trie	-
++	crates/zeth-mpt/src/mpt/nibbles.rs	fn	<NibbleSlice<'_> as Deref>::deref	-
++	crates/zeth-mpt/src/mpt/nibbles.rs	fn	<NibbleSlice<'_> as fmt::Debug>::fmt	-
++	crates/zeth-mpt/src/mpt/nibbles.rs	fn	<NibbleSlice<'a> as From<&'aNibbles>>::from	-
++	crates/zeth-mpt/src/mpt/nibbles.rs	fn	<Nibbles as From<NibbleSlice<'_>>>::from	-
++	crates/zeth-mpt/src/mpt/nibbles.rs	fn	NibbleSlice<'a>::as_slice	-
++	crates/zeth-mpt/src/mpt/nibbles.rs	fn	NibbleSlice<'a>::is_empty	-
++	crates/zeth-mpt/src/mpt/nibbles.rs	fn	NibbleSlice<'a>::join	-
++	crates/zeth-mpt/src/mpt/nibbles.rs	fn	NibbleSlice<'a>::len	-
++	crates/zeth-mpt/src/mpt/nibbles.rs	fn	NibbleSlice<'a>::split_common_prefix	-
++	crates/zeth-mpt/src/mpt/nibbles.rs	fn	NibbleSlice<'a>::split_first	-
++	crates/zeth-mpt/src/mpt/nibbles.rs	fn	NibbleSlice<'a>::strip_prefix	-
++	crates/zeth-mpt/src/mpt/nibbles.rs	fn	NibbleSlice<'a>::strip_suffix	-
++	crates/zeth-mpt/src/mpt/nibbles.rs	impl	impl Deref for NibbleSlice<'_>	-
++	crates/zeth-mpt/src/mpt/nibbles.rs	impl	impl From<&'aNibbles> for NibbleSlice<'a>	-
++	crates/zeth-mpt/src/mpt/nibbles.rs	impl	impl From<NibbleSlice<'_>> for Nibbles	-
++	crates/zeth-mpt/src/mpt/nibbles.rs	impl	impl NibbleSlice<'a>	-
++	crates/zeth-mpt/src/mpt/nibbles.rs	impl	impl fmt::Debug for NibbleSlice<'_>	-
++	crates/zeth-mpt/src/mpt/nibbles.rs	type	<NibbleSlice<'_> as Deref>::Target	-
++	crates/zeth-mpt/src/mpt/nibbles.rs	struct	NibbleSlice	-
++	crates/zeth-mpt/src/mpt/node.rs	fn	<Node<M> as PartialEq>::eq	-
++	crates/zeth-mpt/src/mpt/node.rs	fn	Node<M>::get	-
++	crates/zeth-mpt/src/mpt/node.rs	fn	Node<M>::insert	-
++	crates/zeth-mpt/src/mpt/node.rs	fn	Node<M>::remove	-
++	crates/zeth-mpt/src/mpt/node.rs	fn	Node<M>::size	-
++	crates/zeth-mpt/src/mpt/node.rs	impl	impl Eq for Node<M>	-
++	crates/zeth-mpt/src/mpt/node.rs	impl	impl Node<M>	-
++	crates/zeth-mpt/src/mpt/node.rs	impl	impl PartialEq for Node<M>	-
++	crates/zeth-mpt/src/mpt/node.rs	type	Child	-
++	crates/zeth-mpt/src/mpt/node.rs	enum	Node	-
++	crates/zeth-mpt/src/mpt/orphan.rs	fn	CachedTrie::resolve_orphan	-
++	crates/zeth-mpt/src/mpt/orphan.rs	fn	Node<M>::contains_prefix	-
++	crates/zeth-mpt/src/mpt/orphan.rs	fn	Node<M>::diverging	-
++	crates/zeth-mpt/src/mpt/orphan.rs	fn	Node<M>::is_branch_with_digest	-
++	crates/zeth-mpt/src/mpt/orphan.rs	fn	Node<M>::resolve_orphan	-
++	crates/zeth-mpt/src/mpt/orphan.rs	fn	Trie::resolve_orphan	-
++	crates/zeth-mpt/src/mpt/orphan.rs	fn	tests::create_eip1186_proof	-
++	crates/zeth-mpt/src/mpt/orphan.rs	fn	tests::extension_orphan	-
++	crates/zeth-mpt/src/mpt/orphan.rs	fn	tests::leaf_orphan	-
++	crates/zeth-mpt/src/mpt/orphan.rs	fn	tests::unresolvable_orphan	-
++	crates/zeth-mpt/src/mpt/orphan.rs	impl	impl CachedTrie	-
++	crates/zeth-mpt/src/mpt/orphan.rs	impl	impl Node<M>	-
++	crates/zeth-mpt/src/mpt/orphan.rs	impl	impl Trie	-
++	crates/zeth-mpt/src/mpt/orphan.rs	mod	tests	-
++	crates/zeth-mpt/src/mpt/orphan.rs	enum	Error	-
++	crates/zeth-mpt/src/mpt/rkyv.rs	const	tests::N	-
++	crates/zeth-mpt/src/mpt/rkyv.rs	fn	<B256 as From<B256Def>>::from	-
++	crates/zeth-mpt/src/mpt/rkyv.rs	fn	<BytesDef as ArchiveWith<Bytes>>::resolve_with	-
++	crates/zeth-mpt/src/mpt/rkyv.rs	fn	<BytesDef as DeserializeWith<Archived<Vec<u8>>,Bytes,D>>::deserialize_with	-
++	crates/zeth-mpt/src/mpt/rkyv.rs	fn	<BytesDef as SerializeWith<Bytes,S>>::serialize_with	-
++	crates/zeth-mpt/src/mpt/rkyv.rs	fn	<NibblesDef as ArchiveWith<Nibbles>>::resolve_with	-
++	crates/zeth-mpt/src/mpt/rkyv.rs	fn	<NibblesDef as DeserializeWith<Archived<Vec<u8>>,Nibbles,D>>::deserialize_with	-
++	crates/zeth-mpt/src/mpt/rkyv.rs	fn	<NibblesDef as SerializeWith<Nibbles,S>>::serialize_with	-
++	crates/zeth-mpt/src/mpt/rkyv.rs	fn	<Node<M> as From<RlpNodes>>::from	-
++	crates/zeth-mpt/src/mpt/rkyv.rs	fn	rlp_nodes	-
++	crates/zeth-mpt/src/mpt/rkyv.rs	fn	tests::cached::round_trip	-
++	crates/zeth-mpt/src/mpt/rkyv.rs	fn	tests::cached::round_trip_dup	-
++	crates/zeth-mpt/src/mpt/rkyv.rs	fn	tests::round_trip	-
++	crates/zeth-mpt/src/mpt/rkyv.rs	impl	impl ArchiveWith<Bytes> for BytesDef	-
++	crates/zeth-mpt/src/mpt/rkyv.rs	impl	impl ArchiveWith<Nibbles> for NibblesDef	-
++	crates/zeth-mpt/src/mpt/rkyv.rs	impl	impl DeserializeWith<Archived<Vec<u8>>,Bytes,D> for BytesDef	-
++	crates/zeth-mpt/src/mpt/rkyv.rs	impl	impl DeserializeWith<Archived<Vec<u8>>,Nibbles,D> for NibblesDef	-
++	crates/zeth-mpt/src/mpt/rkyv.rs	impl	impl From<B256Def> for B256	-
++	crates/zeth-mpt/src/mpt/rkyv.rs	impl	impl From<RlpNodes> for Node<M>	-
++	crates/zeth-mpt/src/mpt/rkyv.rs	impl	impl SerializeWith<Bytes,S> for BytesDef	-
++	crates/zeth-mpt/src/mpt/rkyv.rs	impl	impl SerializeWith<Nibbles,S> for NibblesDef	-
++	crates/zeth-mpt/src/mpt/rkyv.rs	mod	tests	-
++	crates/zeth-mpt/src/mpt/rkyv.rs	mod	tests::cached	-
++	crates/zeth-mpt/src/mpt/rkyv.rs	type	<BytesDef as ArchiveWith<Bytes>>::Archived	-
++	crates/zeth-mpt/src/mpt/rkyv.rs	type	<BytesDef as ArchiveWith<Bytes>>::Resolver	-
++	crates/zeth-mpt/src/mpt/rkyv.rs	type	<NibblesDef as ArchiveWith<Nibbles>>::Archived	-
++	crates/zeth-mpt/src/mpt/rkyv.rs	type	<NibblesDef as ArchiveWith<Nibbles>>::Resolver	-
++	crates/zeth-mpt/src/mpt/rkyv.rs	struct	B256Def	-
++	crates/zeth-mpt/src/mpt/rkyv.rs	struct	BytesDef	-
++	crates/zeth-mpt/src/mpt/rkyv.rs	struct	NibblesDef	-
++	crates/zeth-mpt/src/mpt/rkyv.rs	struct	RlpNodes	-
++	crates/zeth-mpt/src/mpt/rlp.rs	const	DIGEST_RLP_LENGTH	-
++	crates/zeth-mpt/src/mpt/rlp.rs	fn	<Node<M> as Decodable>::decode	-
++	crates/zeth-mpt/src/mpt/rlp.rs	fn	<NodeRef<'_> as Encodable>::encode	-
++	crates/zeth-mpt/src/mpt/rlp.rs	fn	<NodeRef<'_> as Encodable>::length	-
++	crates/zeth-mpt/src/mpt/rlp.rs	fn	<RlpNode as Encodable>::encode	-
++	crates/zeth-mpt/src/mpt/rlp.rs	fn	<RlpNode as Encodable>::length	-
++	crates/zeth-mpt/src/mpt/rlp.rs	fn	<RlpNode as fmt::Debug>::fmt	-
++	crates/zeth-mpt/src/mpt/rlp.rs	fn	Node<M>::cache_set	-
++	crates/zeth-mpt/src/mpt/rlp.rs	fn	Node<M>::from_rlp	-
++	crates/zeth-mpt/src/mpt/rlp.rs	fn	Node<M>::hash	-
++	crates/zeth-mpt/src/mpt/rlp.rs	fn	Node<M>::memoize	-
++	crates/zeth-mpt/src/mpt/rlp.rs	fn	Node<M>::resolve_digests	-
++	crates/zeth-mpt/src/mpt/rlp.rs	fn	Node<M>::rlp_encoded	-
++	crates/zeth-mpt/src/mpt/rlp.rs	fn	Node<M>::rlp_nodes	-
++	crates/zeth-mpt/src/mpt/rlp.rs	fn	NodeRef<'_>::from_node	-
++	crates/zeth-mpt/src/mpt/rlp.rs	fn	NodeRef<'_>::hash	-
++	crates/zeth-mpt/src/mpt/rlp.rs	fn	RlpNode::from_digest	-
++	crates/zeth-mpt/src/mpt/rlp.rs	fn	RlpNode::from_rlp	-
++	crates/zeth-mpt/src/mpt/rlp.rs	fn	RlpNode::hash	-
++	crates/zeth-mpt/src/mpt/rlp.rs	fn	decode_path	-
++	crates/zeth-mpt/src/mpt/rlp.rs	fn	encode_list	-
++	crates/zeth-mpt/src/mpt/rlp.rs	fn	encode_list_header	-
++	crates/zeth-mpt/src/mpt/rlp.rs	impl	impl Decodable for Node<M>	-
++	crates/zeth-mpt/src/mpt/rlp.rs	impl	impl Encodable for NodeRef<'_>	-
++	crates/zeth-mpt/src/mpt/rlp.rs	impl	impl Encodable for RlpNode	-
++	crates/zeth-mpt/src/mpt/rlp.rs	impl	impl Node<M>	-
++	crates/zeth-mpt/src/mpt/rlp.rs	impl	impl NodeRef<'_>	-
++	crates/zeth-mpt/src/mpt/rlp.rs	impl	impl RlpNode	-
++	crates/zeth-mpt/src/mpt/rlp.rs	impl	impl fmt::Debug for RlpNode	-
++	crates/zeth-mpt/src/mpt/rlp.rs	enum	NodeRef	-
++	crates/zeth-mpt/src/mpt/rlp.rs	struct	RlpNode	-
++	crates/zeth-mpt/src/mpt/serde.rs	const	tests::N	-
++	crates/zeth-mpt/src/mpt/serde.rs	fn	rlp_nodes::deserialize	-
++	crates/zeth-mpt/src/mpt/serde.rs	fn	rlp_nodes::serialize	-
++	crates/zeth-mpt/src/mpt/serde.rs	fn	tests::cached::round_trip	-
++	crates/zeth-mpt/src/mpt/serde.rs	fn	tests::cached::round_trip_dup	-
++	crates/zeth-mpt/src/mpt/serde.rs	fn	tests::round_trip	-
++	crates/zeth-mpt/src/mpt/serde.rs	mod	rlp_nodes	-
++	crates/zeth-mpt/src/mpt/serde.rs	mod	tests	-
++	crates/zeth-mpt/src/mpt/serde.rs	mod	tests::cached	-
++	testing/ef-tests/src/cases/blockchain_test.rs	const	EF_TEST_TRIE_ENV_VAR	-
++	testing/ef-tests/src/cases/blockchain_test.rs	fn	EfTestTrie::from_env	-
+~	testing/ef-tests/src/cases/blockchain_test.rs	fn	run_case	body
++	testing/ef-tests/src/cases/blockchain_test.rs	fn	run_case_with_trie	-
++	testing/ef-tests/src/cases/blockchain_test.rs	impl	impl EfTestTrie	-
++	testing/ef-tests/src/cases/blockchain_test.rs	enum	EfTestTrie	-
+
+# The text of the file's inner doc comments (//!) changed.
+~	crates/stateless/src/lib.rs	toplevel	inner doc comments	-
+
+# Moved with edits. git diff -M pairs the two files too, so the items above are the diff
+# between them. The file pair itself is an entry.
+R	crates/tries/src/default.rs	file	crates/stateless/src/trie.rs	-
+
+# File-level code (inner attributes and docs, extern crate, macro calls) of an added file
+# is added.
++	crates/tries/src/lib.rs	toplevel	#![cfg_attr(docsrs, feature(doc_cfg))]	-
++	crates/tries/src/lib.rs	toplevel	#![cfg_attr(not(test), warn(unused_crate_dependencies))]	-
++	crates/tries/src/lib.rs	toplevel	#![doc(html_logo_url = "https://raw.githubusercontent.com/paradigmxyz/reth/main/assets/reth-docs.png", html_favicon_url = "https://avatars0.githubusercontent.com/u/97369466?s=256", issue_tracker_base_url = "https://github.com/paradigmxyz/stateless/issues/")]	-
++	crates/tries/src/lib.rs	toplevel	#![no_std]	-
++	crates/tries/src/lib.rs	toplevel	extern crate alloc	-
++	crates/tries/src/lib.rs	toplevel	inner doc comments	-
++	crates/tries/src/zeth.rs	toplevel	#![allow(warnings)]	-
++	crates/tries/src/zeth.rs	toplevel	inner doc comments	-
++	crates/zeth-mpt/src/lib.rs	toplevel	#![cfg_attr(docsrs, feature(doc_cfg, doc_auto_cfg))]	-
++	crates/zeth-mpt/src/lib.rs	toplevel	#![no_std]	-
++	crates/zeth-mpt/src/lib.rs	toplevel	extern crate alloc	-
++	crates/zeth-mpt/src/lib.rs	toplevel	extern crate std	-
++	crates/zeth-mpt/src/lib.rs	toplevel	inner doc comments	-
++	crates/zeth-mpt/src/mpt/mod.rs	toplevel	inner doc comments	-
++	crates/zeth-mpt/src/mpt/nibbles.rs	toplevel	inner doc comments	-
++	crates/zeth-mpt/src/mpt/orphan.rs	toplevel	inner doc comments	-
+
+# Two items share this key (#[cfg] variants, or impl blocks that differ only in bounds).
+# The seed kept one entry per key; each item is an entry.
++	crates/zeth-mpt/src/mpt/children.rs	impl	impl Children<M>	-

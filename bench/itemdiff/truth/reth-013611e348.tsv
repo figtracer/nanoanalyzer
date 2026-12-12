@@ -1,0 +1,7 @@
+# reth 013611e3480889040b1d487561a6813d8e8f9a27
+# docs(net): document why the peer table is unbounded (#29125)
+# Seed: ast-grep cross-check, plus the hand edits noted below.
+#
+# op	file	kind	name	changes
+# Doc comment on a field changed: a doc change of the struct, not a field change.
+~	crates/net/network/src/peers.rs	struct	PeersManager	attrs

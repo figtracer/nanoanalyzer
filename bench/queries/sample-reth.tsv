@@ -1,0 +1,37 @@
+# name	category	suffix of the rust-analyzer SCIP symbol
+stream_with_incoming_pings	fn	rust-analyzer cargo reth-eth-wire 2.12.0 p2pstream/tests/stream_with_incoming_pings().
+validate_4844_header_standalone	fn	rust-analyzer cargo reth-consensus-common 2.12.0 validation/validate_4844_header_standalone().
+dispatch_snap_request	fn	rust-analyzer cargo reth-network 2.12.0 session/active/tests/dispatch_snap_request().
+accounts	fn	rust-analyzer cargo reth-snap-sync 2.12.0 bytecode/download/tests/accounts().
+call_execution_failed	fn	rust-analyzer cargo jsonrpsee-test-utils 0.26.1 helpers/call_execution_failed().
+looks_like_address	fn	rust-analyzer cargo reth-cli-commands 2.12.0 db/get/looks_like_address().
+open_ended_2718_root	fn	rust-analyzer cargo reth-trie-common 2.12.0 ordered_root/tests/arbitrary_consensus_roots/open_ended_2718_root().
+run_prune_test	fn	rust-analyzer cargo reth-prune 2.12.0 segments/user/bodies/tests/run_prune_test().
+path	method	rust-analyzer cargo reth-db-api 2.12.0 database/Database#path().
+sender	method	rust-analyzer cargo reth-network 2.12.0 transactions/blob/unverified/impl#[`UnverifiedBlobTx<T>`]sender().
+of	method	rust-analyzer cargo reth-snap-sync 2.12.0 attempt/impl#[SnapWrite]of().
+new	method	rust-analyzer cargo reth-cli-commands 2.12.0 db/repair_trie/impl#[RepairTrieMetrics]new().
+extend_accounts	method	rust-analyzer cargo reth-provider 2.12.0 test_utils/mock/impl#[`MockEthProvider<T, ChainSpec>`]extend_accounts().
+decompress	method	rust-analyzer cargo reth-era 2.12.0 ere/types/execution/impl#[CompressedBody]decompress().
+get_safe_header	method	rust-analyzer cargo reth-chain-state 2.12.0 in_memory/canonical/impl#[`CanonicalInMemoryState<N>`]get_safe_header().
+log_backtrace_on_long_read_transaction	method	rust-analyzer cargo reth-db 2.12.0 implementation/mdbx/tx/impl#[`MetricsHandler<K>`]log_backtrace_on_long_read_transaction().
+witness_enabled	method	rust-analyzer cargo reth-node-ethereum 2.12.0 engine_ssz_proxy/impl#[`EngineSszProxyHandle<Api>`]witness_enabled().
+map_engine_api	method	rust-analyzer cargo reth-node-builder 2.12.0 rpc/impl#[`RpcAddOns<Node, EthB, PVB, EB, EVB, RpcMiddleware, AuthHttpMiddleware>`]map_engine_api().
+FileHashTee	type	rust-analyzer cargo reth-cli-commands 2.12.0 download/extract/FileHashTee#
+NoSharedCapabilities	type	rust-analyzer cargo reth-eth-wire 2.12.0 errors/p2p/P2PHandshakeError#NoSharedCapabilities#
+ConsensusError	type	rust-analyzer cargo reth-consensus 2.12.0 ConsensusError#
+State	type	rust-analyzer cargo reth-rpc-eth-api 2.12.0 helpers/pending_block/PendingStateSource#State#
+NippyJarError	type	rust-analyzer cargo reth-nippy-jar 2.12.0 error/NippyJarError#
+Subcommands	type	rust-analyzer cargo reth-cli-commands 2.12.0 db/Subcommands#
+InternalJsTracerError	type	rust-analyzer cargo reth-rpc-eth-types 2.12.0 error/EthApiError#InternalJsTracerError#
+FindNode	type	rust-analyzer cargo reth-discv4 2.12.0 Discv4Event#FindNode#
+decode_snap_message_variant	macro	rust-analyzer cargo reth-eth-wire-types 2.12.0 snap/decode_snap_message_variant!
+with_adapter	macro	rust-analyzer cargo reth-trie-db 2.12.0 with_adapter!
+downloader_request_limit	other	rust-analyzer cargo reth-config 2.12.0 config/HeadersConfig#downloader_request_limit.
+DEFAULT_WS_RPC_PORT	other	rust-analyzer cargo reth-rpc-server-types 2.12.0 constants/DEFAULT_WS_RPC_PORT.
+progress	other	rust-analyzer cargo reth-cli-commands 2.12.0 download/progress/ArchiveDownloadProgress#progress.
+tx_gossip_disabled	other	rust-analyzer cargo reth-network 2.12.0 config/NetworkConfig#tx_gossip_disabled.
+new	common	rust-analyzer cargo reth-stages-types 2.12.0 checkpoints/impl#[StageCheckpoint]new().
+from	common	rust-analyzer cargo reth-discv4 2.12.0 proto/Ping#from.
+Error	common	rust-analyzer cargo reth-rpc-eth-api 2.12.0 types/EthApiTypes#Error#
+default	common	rust-analyzer cargo reth-provider 2.12.0 test_utils/mock/impl#[MockEthProvider][Default]default().

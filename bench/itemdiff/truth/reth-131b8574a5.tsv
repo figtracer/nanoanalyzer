@@ -1,0 +1,7 @@
+# reth 131b8574a58afaa756d4ab2315795bd2f345fc5e
+# fix(rpc): run eth_pendingTransactions blocking (#29129)
+# Seed: ast-grep cross-check, plus the hand edits noted below.
+#
+# op	file	kind	name	changes
+~	crates/rpc/rpc-eth-api/src/core.rs	fn	EthApi::pending_transactions	attrs
++	crates/rpc/rpc/src/eth/core.rs	fn	tests::pending_transactions_runs_on_blocking_pool	-

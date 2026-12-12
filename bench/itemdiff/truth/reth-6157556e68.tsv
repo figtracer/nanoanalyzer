@@ -1,0 +1,112 @@
+# reth 6157556e68aaa9eab16e5ea18dff916a19d41acb
+# feat(concurrency): add concurrent map aliases (#29144)
+# Seed: ast-grep cross-check, plus the hand edits noted below.
+#
+# op	file	kind	name	changes
+# ag counted multi-line attribute lines of a test fn as mod body.
+# not a change: ~ crates/storage/provider/src/providers/static_file/manager.rs mod tests
++	crates/concurrency/src/sync/dashmap.rs	mod	simulated	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	fn	<&'aDashMap<K,V,S> as IntoIterator>::into_iter	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	fn	<DashMap<K,V,S> as Default>::default	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	fn	<DashMap<K,V,S> as FromIterator<(K,V)>>::from_iter	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	fn	<DashMap<K,V,S> as IntoIterator>::into_iter	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	fn	<DashMap<K,V,S> as fmt::Debug>::fmt	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	fn	<DashSet<K,S> as Default>::default	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	fn	<Iter<'a,K,V> as Iterator>::next	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	fn	<Ref<'_,K,V> as Deref>::deref	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	fn	<RefMut<'_,K,V,S> as Deref>::deref	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	fn	<RefMut<'_,K,V,S> as DerefMut>::deref_mut	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	fn	DashMap<K,V,S>::clear	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	fn	DashMap<K,V,S>::contains_key	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	fn	DashMap<K,V,S>::entry	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	fn	DashMap<K,V,S>::get	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	fn	DashMap<K,V,S>::insert	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	fn	DashMap<K,V,S>::is_empty	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	fn	DashMap<K,V,S>::iter	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	fn	DashMap<K,V,S>::len	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	fn	DashMap<K,V,S>::remove	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	fn	DashMap<K,V,S>::remove_if	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	fn	DashMap<K,V,S>::retain	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	fn	DashMap<K,V,S>::try_get	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	fn	DashMap<K,V,S>::with_hasher	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	fn	DashMap<K,V>::new	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	fn	DashSet<K,S>::contains	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	fn	DashSet<K,S>::insert	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	fn	DashSet<K,S>::is_empty	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	fn	DashSet<K,S>::len	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	fn	DashSet<K,S>::remove	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	fn	DashSet<K>::new	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	fn	Entry<'a,K,V,S>::or_default	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	fn	Entry<'a,K,V,S>::or_insert	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	fn	Entry<'a,K,V,S>::or_insert_with	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	fn	Entry<'a,K,V,S>::or_try_insert_with	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	fn	OccupiedEntry<'a,K,V,S>::get	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	fn	OccupiedEntry<'a,K,V,S>::insert	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	fn	OccupiedEntry<'a,K,V,S>::into_ref	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	fn	Ref<'_,K,V>::key	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	fn	Ref<'_,K,V>::pair	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	fn	Ref<'_,K,V>::value	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	fn	RefMut<'a,K,V,S>::downgrade	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	fn	RefMut<'a,K,V,S>::value	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	fn	RefMut<'a,K,V,S>::value_mut	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	fn	TryResult<T>::is_locked	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	fn	VacantEntry<'a,K,V,S>::insert	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	impl	impl DashMap<K,V,S>	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	impl	impl DashMap<K,V>	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	impl	impl DashSet<K,S>	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	impl	impl DashSet<K>	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	impl	impl Default for DashMap<K,V,S>	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	impl	impl Default for DashSet<K,S>	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	impl	impl DerefMut for RefMut<'_,K,V,S>	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	impl	impl Deref for Ref<'_,K,V>	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	impl	impl Deref for RefMut<'_,K,V,S>	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	impl	impl Entry<'a,K,V,S>	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	impl	impl FromIterator<(K,V)> for DashMap<K,V,S>	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	impl	impl IntoIterator for &'aDashMap<K,V,S>	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	impl	impl IntoIterator for DashMap<K,V,S>	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	impl	impl Iterator for Iter<'a,K,V>	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	impl	impl OccupiedEntry<'a,K,V,S>	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	impl	impl Ref<'_,K,V>	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	impl	impl RefMut<'a,K,V,S>	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	impl	impl TryResult<T>	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	impl	impl VacantEntry<'a,K,V,S>	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	impl	impl fmt::Debug for DashMap<K,V,S>	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	mod	mapref	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	mod	mapref::entry	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	mod	mapref::one	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	type	<&'aDashMap<K,V,S> as IntoIterator>::IntoIter	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	type	<&'aDashMap<K,V,S> as IntoIterator>::Item	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	type	<DashMap<K,V,S> as IntoIterator>::IntoIter	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	type	<DashMap<K,V,S> as IntoIterator>::Item	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	type	<Iter<'a,K,V> as Iterator>::Item	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	type	<Ref<'_,K,V> as Deref>::Target	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	type	<RefMut<'_,K,V,S> as Deref>::Target	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	struct	DashMap	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	struct	DashSet	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	enum	Entry	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	struct	Iter	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	struct	OccupiedEntry	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	struct	Ref	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	struct	RefMut	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	enum	TryResult	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	struct	VacantEntry	-
++	crates/concurrency/src/sync/mod.rs	mod	dashmap	-
+~	crates/evm/evm/src/precompile_cache.rs	fn	tests::caches_successful_precompile_output	attrs
+~	crates/evm/evm/src/precompile_cache.rs	fn	tests::caller_dependent_precompiles_are_not_cached	attrs
+~	crates/evm/evm/src/precompile_cache.rs	fn	tests::identity_cache_obeys_input_size_boundary	attrs
+~	crates/evm/evm/src/precompile_cache.rs	fn	tests::moves_isolate_cached_outputs_without_disabling_caching	attrs
+~	crates/storage/libmdbx-rs/src/txn_manager.rs	mod	read_transactions	attrs
+~	crates/storage/provider/src/providers/static_file/manager.rs	fn	tests::cache_fill_validation_is_serialized_with_index_reinitialization	attrs
+~	crates/storage/provider/src/providers/static_file/manager.rs	fn	tests::stale_cache_fill_does_not_survive_index_reinitialization	attrs
+~	crates/storage/provider/src/providers/static_file/manager.rs	struct	BeforeCacheInsertHook	signature
+~	crates/storage/provider/src/providers/static_file/manager.rs	struct	StaticFileProviderInner	body
+~	crates/storage/provider/src/providers/static_file/mod.rs	type	LoadedJarRef	signature
+# Field doc only.
+~	crates/storage/provider/src/providers/static_file/writer.rs	struct	StaticFileProviderRW	attrs
+~	crates/storage/storage-overlay/src/manager.rs	struct	OverlayCache	body
+~	crates/storage/storage-overlay/src/provider.rs	type	StateTrieOverlayCache	signature
+
+# File-level code (inner attributes and docs, extern crate, macro calls) of an added file
+# is added.
++	crates/concurrency/src/sync/dashmap.rs	toplevel	inner doc comments	-
++	crates/concurrency/src/sync/dashmap/simulated.rs	toplevel	inner doc comments	-

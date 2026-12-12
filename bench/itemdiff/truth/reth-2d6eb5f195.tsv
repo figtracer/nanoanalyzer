@@ -1,0 +1,14 @@
+# reth 2d6eb5f195da4573ca4a0da47bd1f42f78459367
+# chore(deps): drop direct page_size dependency (#29161)
+# Seed: ast-grep cross-check, plus the hand edits noted below.
+#
+# op	file	kind	name	changes
+~	crates/stages/stages/src/stages/execution/slot_preimages.rs	fn	SlotPreimages::open_with_genesis	body
++	crates/storage/db/src/implementation/mdbx/value_prefetch.rs	fn	os_page_size	-
+~	crates/storage/db/src/implementation/mdbx/value_prefetch.rs	fn	prefetch_range	body
+~	crates/storage/db/src/implementation/mdbx/value_prefetch.rs	fn	tests::prefetch_covers_cursor_reads_and_walks	body
+~	crates/storage/db/src/implementation/mdbx/value_prefetch.rs	fn	tests::prefetched_reads_preserve_decode_errors	body
+~	crates/storage/db/src/implementation/mdbx/value_prefetch.rs	fn	tests::prefetches_clean_bytecode_in_read_only_and_writable_transactions	body
+~	crates/storage/db/src/implementation/mdbx/value_prefetch.rs	fn	tests::transaction_and_cursor_prefetch_persist_until_changed	body
+~	crates/storage/db/src/utils.rs	fn	default_page_size	body
++	crates/storage/libmdbx-rs/src/environment.rs	fn	default_page_size	-

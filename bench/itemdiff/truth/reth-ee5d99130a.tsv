@@ -1,0 +1,239 @@
+# reth ee5d99130a8b98ec941f5dddb3f3d983ee0a1c4c
+# refactor(trie): retire legacy proof calculation (#29115)
+# Seed: ast-grep cross-check, plus the hand edits noted below.
+#
+# op	file	kind	name	changes
+~	crates/stages/stages/tests/pipeline.rs	fn	run_pipeline_forward_and_unwind	body
+~	crates/stages/stages/tests/preimage.rs	fn	execute_and_commit_block	body
+~	crates/storage/provider/src/providers/blockchain_provider.rs	fn	<HistoricalStateRangeView<N> as StateRangeProvider>::account_range_proof	body
+~	crates/storage/provider/src/providers/blockchain_provider.rs	fn	<HistoricalStateRangeView<N> as StateRangeProvider>::storage_range_proof	body
+~	crates/storage/provider/src/providers/blockchain_provider.rs	fn	tests::state_range_provider_proofs_start_at_the_real_root	body
+~	crates/storage/provider/src/providers/state/latest.rs	fn	<LatestStateProviderRef<'_,Provider> as StateProofProvider>::proof	body
+~	crates/storage/provider/src/providers/state/latest.rs	fn	<LatestStateProviderRef<'_,Provider> as StateRootProvider>::state_root	body
+~	crates/storage/provider/src/providers/state/latest.rs	fn	<LatestStateProviderRef<'_,Provider> as StateRootProvider>::state_root_from_nodes_with_updates	body
+~	crates/storage/provider/src/providers/state/latest.rs	fn	<LatestStateProviderRef<'_,Provider> as StateRootProvider>::state_root_with_updates	body
+~	crates/storage/provider/src/providers/state/latest.rs	fn	<LatestStateProviderRef<'_,Provider> as StorageRootProvider>::storage_multiproof	body
+~	crates/storage/provider/src/providers/state/latest.rs	fn	<LatestStateProviderRef<'_,Provider> as StorageRootProvider>::storage_proof	body
+~	crates/storage/provider/src/providers/state/latest.rs	fn	<LatestStateProviderRef<'_,Provider> as StorageRootProvider>::storage_root	body
+-	crates/storage/provider/src/providers/state/latest.rs	type	DbProof	-
+-	crates/storage/provider/src/providers/state/latest.rs	type	DbStateRoot	-
+-	crates/storage/provider/src/providers/state/latest.rs	type	DbStorageProof	-
+-	crates/storage/provider/src/providers/state/latest.rs	type	DbStorageRoot	-
+~	crates/storage/storage-overlay/src/changeset_cache.rs	fn	ChangesetCache::get_or_compute_range	body
+~	crates/storage/storage-overlay/src/changeset_cache.rs	fn	tests::aggregate_range_matches_legacy_per_block_merge_with_storage_wipe	body
+~	crates/storage/storage-overlay/src/changeset_cache.rs	fn	tests::aggregate_range_reverts_to_pre_range_state	body
+~	crates/storage/storage-overlay/src/changeset_cache.rs	fn	tests::calculated_historical_range_excludes_tail_reverts	body
+~	crates/storage/storage-overlay/src/changeset_cache.rs	fn	tests::legacy_compute_block_trie_changesets_inner	body
+~	crates/storage/storage-overlay/src/changeset_cache.rs	fn	tests::persisted_range_retains_transient_nodes_without_executed_blocks	body
+~	crates/storage/storage-overlay/src/changesets.rs	fn	compute_range_trie_changesets	signature
+~	crates/storage/storage-overlay/src/changesets.rs	fn	compute_range_trie_changesets_with_suffix	signature
++	crates/storage/storage-overlay/src/lib.rs	mod	changesets	-
+~	crates/storage/storage-overlay/src/provider.rs	fn	<OverlayStateProvider<Provider,N> as StateProofProvider>::proof	body
+~	crates/storage/storage-overlay/src/provider.rs	fn	<OverlayStateProvider<Provider,N> as StateRootProvider>::state_root	body
+~	crates/storage/storage-overlay/src/provider.rs	fn	<OverlayStateProvider<Provider,N> as StateRootProvider>::state_root_with_updates	body
+~	crates/storage/storage-overlay/src/provider.rs	fn	<OverlayStateProvider<Provider,N> as StorageRootProvider>::storage_multiproof	body
+~	crates/storage/storage-overlay/src/provider.rs	fn	<OverlayStateProvider<Provider,N> as StorageRootProvider>::storage_root	body
+-	crates/storage/storage-overlay/src/provider.rs	type	DbStateRoot	-
+-	crates/storage/storage-overlay/src/provider.rs	type	DbStorageProof	-
+-	crates/storage/storage-overlay/src/provider.rs	type	DbStorageRoot	-
+-	crates/trie/common/src/hashed_state.rs	fn	HashedPostState::multi_proof_targets	-
+-	crates/trie/common/src/hashed_state.rs	fn	HashedPostState::multi_proof_targets_difference	-
+-	crates/trie/common/src/hashed_state.rs	fn	tests::create_state_for_multi_proof_targets	-
+-	crates/trie/common/src/hashed_state.rs	fn	tests::test_multi_proof_targets_difference_empty_state	-
+-	crates/trie/common/src/hashed_state.rs	fn	tests::test_multi_proof_targets_difference_filter_excluded_accounts	-
+-	crates/trie/common/src/hashed_state.rs	fn	tests::test_multi_proof_targets_difference_filter_excluded_storage	-
+-	crates/trie/common/src/hashed_state.rs	fn	tests::test_multi_proof_targets_difference_mixed_excluded_state	-
+-	crates/trie/common/src/hashed_state.rs	fn	tests::test_multi_proof_targets_difference_new_account_targets	-
+-	crates/trie/common/src/hashed_state.rs	fn	tests::test_multi_proof_targets_difference_new_storage_targets	-
+-	crates/trie/common/src/hashed_state.rs	fn	tests::test_multi_proof_targets_difference_unmodified_account_with_storage	-
+-	crates/trie/common/src/proofs.rs	fn	<ChunkedMultiProofTargets as Iterator>::next	-
+-	crates/trie/common/src/proofs.rs	fn	<DecodedAccountProof as Default>::default	-
+-	crates/trie/common/src/proofs.rs	fn	<DecodedMultiProofV2 as From<DecodedMultiProof>>::from	-
+-	crates/trie/common/src/proofs.rs	fn	<DecodedMultiProof as TryFrom<MultiProof>>::try_from	-
+-	crates/trie/common/src/proofs.rs	fn	<DecodedStorageMultiProof as TryFrom<StorageMultiProof>>::try_from	-
+-	crates/trie/common/src/proofs.rs	fn	<MultiProofTargets as FromIterator<(B256,B256Set)>>::from_iter	-
+-	crates/trie/common/src/proofs.rs	fn	ChunkedMultiProofTargets::new	-
+-	crates/trie/common/src/proofs.rs	fn	DecodedAccountProof::new	-
+-	crates/trie/common/src/proofs.rs	fn	DecodedMultiProof::account_proof	-
+-	crates/trie/common/src/proofs.rs	fn	DecodedMultiProof::account_proof_nodes	-
+-	crates/trie/common/src/proofs.rs	fn	DecodedMultiProof::extend	-
+-	crates/trie/common/src/proofs.rs	fn	DecodedMultiProof::from_storage_proof	-
+-	crates/trie/common/src/proofs.rs	fn	DecodedMultiProof::is_empty	-
+-	crates/trie/common/src/proofs.rs	fn	DecodedMultiProof::storage_proof_nodes	-
+-	crates/trie/common/src/proofs.rs	fn	DecodedStorageMultiProof::empty	-
+-	crates/trie/common/src/proofs.rs	fn	DecodedStorageMultiProof::storage_proof	-
+-	crates/trie/common/src/proofs.rs	fn	DecodedStorageProof::new	-
+-	crates/trie/common/src/proofs.rs	fn	DecodedStorageProof::new_with_hashed	-
+-	crates/trie/common/src/proofs.rs	fn	DecodedStorageProof::new_with_nibbles	-
+-	crates/trie/common/src/proofs.rs	fn	DecodedStorageProof::with_proof	-
+-	crates/trie/common/src/proofs.rs	fn	MultiProof::account_proof	-
+-	crates/trie/common/src/proofs.rs	fn	MultiProof::account_proof_nodes	-
+-	crates/trie/common/src/proofs.rs	fn	MultiProof::extend	-
+-	crates/trie/common/src/proofs.rs	fn	MultiProof::from_storage_proof	-
+-	crates/trie/common/src/proofs.rs	fn	MultiProof::is_empty	-
+-	crates/trie/common/src/proofs.rs	fn	MultiProof::storage_proof_nodes	-
+-	crates/trie/common/src/proofs.rs	fn	MultiProofTargets::account	-
+-	crates/trie/common/src/proofs.rs	fn	MultiProofTargets::account_with_slots	-
+-	crates/trie/common/src/proofs.rs	fn	MultiProofTargets::accounts	-
+-	crates/trie/common/src/proofs.rs	fn	MultiProofTargets::chunking_length	-
+-	crates/trie/common/src/proofs.rs	fn	MultiProofTargets::chunks	-
+-	crates/trie/common/src/proofs.rs	fn	MultiProofTargets::extend	-
+-	crates/trie/common/src/proofs.rs	fn	MultiProofTargets::extend_inner	-
+-	crates/trie/common/src/proofs.rs	fn	MultiProofTargets::extend_ref	-
+-	crates/trie/common/src/proofs.rs	fn	MultiProofTargets::retain_difference	-
+-	crates/trie/common/src/proofs.rs	fn	MultiProofTargets::with_capacity	-
+-	crates/trie/common/src/proofs.rs	fn	decoded_proof_nodes_to_v2	-
+~	crates/trie/common/src/proofs.rs	fn	tests::batched_account_proofs_match_individual_paths	body
+~	crates/trie/common/src/proofs.rs	fn	tests::batched_storage_proofs_match_individual_paths	body
++	crates/trie/common/src/proofs.rs	fn	tests::decode_proof_nodes	-
+-	crates/trie/common/src/proofs.rs	fn	tests::decoded_multiproof_preserves_extensions_and_branch_masks	-
+-	crates/trie/common/src/proofs.rs	fn	tests::test_get_prefetch_proof_targets_remove_subset	-
+-	crates/trie/common/src/proofs.rs	fn	tests::test_multi_proof_retain_difference	-
+-	crates/trie/common/src/proofs.rs	fn	tests::test_multi_proof_retain_difference_no_overlap	-
+-	crates/trie/common/src/proofs.rs	fn	tests::test_multiproof_extend_account_proofs	-
+-	crates/trie/common/src/proofs.rs	fn	tests::test_multiproof_extend_storage_proofs	-
+-	crates/trie/common/src/proofs.rs	fn	tests::test_multiproof_targets_chunking_length	-
+-	crates/trie/common/src/proofs.rs	impl	impl ChunkedMultiProofTargets	-
+-	crates/trie/common/src/proofs.rs	impl	impl DecodedAccountProof	-
+-	crates/trie/common/src/proofs.rs	impl	impl DecodedMultiProof	-
+-	crates/trie/common/src/proofs.rs	impl	impl DecodedStorageMultiProof	-
+-	crates/trie/common/src/proofs.rs	impl	impl DecodedStorageProof	-
+-	crates/trie/common/src/proofs.rs	impl	impl Default for DecodedAccountProof	-
+-	crates/trie/common/src/proofs.rs	impl	impl From<DecodedMultiProof> for DecodedMultiProofV2	-
+-	crates/trie/common/src/proofs.rs	impl	impl FromIterator<(B256,B256Set)> for MultiProofTargets	-
+-	crates/trie/common/src/proofs.rs	impl	impl Iterator for ChunkedMultiProofTargets	-
+-	crates/trie/common/src/proofs.rs	impl	impl MultiProof	-
+-	crates/trie/common/src/proofs.rs	impl	impl MultiProofTargets	-
+-	crates/trie/common/src/proofs.rs	impl	impl TryFrom<MultiProof> for DecodedMultiProof	-
+-	crates/trie/common/src/proofs.rs	impl	impl TryFrom<StorageMultiProof> for DecodedStorageMultiProof	-
+-	crates/trie/common/src/proofs.rs	type	<ChunkedMultiProofTargets as Iterator>::Item	-
+-	crates/trie/common/src/proofs.rs	type	<DecodedMultiProof as TryFrom<MultiProof>>::Error	-
+-	crates/trie/common/src/proofs.rs	type	<DecodedStorageMultiProof as TryFrom<StorageMultiProof>>::Error	-
+-	crates/trie/common/src/proofs.rs	struct	ChunkedMultiProofTargets	-
+-	crates/trie/common/src/proofs.rs	struct	DecodedAccountProof	-
+-	crates/trie/common/src/proofs.rs	struct	DecodedMultiProof	-
+-	crates/trie/common/src/proofs.rs	struct	DecodedStorageMultiProof	-
+-	crates/trie/common/src/proofs.rs	struct	DecodedStorageProof	-
+-	crates/trie/common/src/proofs.rs	struct	MultiProof	-
+-	crates/trie/common/src/proofs.rs	struct	MultiProofTargets	-
+-	crates/trie/db/src/lib.rs	mod	changesets	-
+-	crates/trie/db/src/lib.rs	mod	proof	-
+-	crates/trie/db/src/lib.rs	mod	storage	-
+~	crates/trie/db/src/prefix_set.rs	fn	load_prefix_sets_with_provider	signature
+-	crates/trie/db/src/proof.rs	fn	<Proof<DatabaseTrieCursorFactory<&'aTX,A>,DatabaseHashedCursorFactory<&'aTX>> as DatabaseProof<'a>>::from_tx	-
+-	crates/trie/db/src/proof.rs	fn	<StorageProof<DatabaseTrieCursorFactory<&'aTX,A>,DatabaseHashedCursorFactory<&'aTX>> as DatabaseStorageProof<'a,TX>>::overlay_storage_multiproof	-
+-	crates/trie/db/src/proof.rs	fn	<StorageProof<DatabaseTrieCursorFactory<&'aTX,A>,DatabaseHashedCursorFactory<&'aTX>> as DatabaseStorageProof<'a,TX>>::overlay_storage_proof	-
+-	crates/trie/db/src/proof.rs	fn	DatabaseProof::from_tx	-
+-	crates/trie/db/src/proof.rs	fn	DatabaseStorageProof::overlay_storage_multiproof	-
+-	crates/trie/db/src/proof.rs	fn	DatabaseStorageProof::overlay_storage_proof	-
+-	crates/trie/db/src/proof.rs	impl	impl DatabaseProof<'a> for Proof<DatabaseTrieCursorFactory<&'aTX,A>,DatabaseHashedCursorFactory<&'aTX>>	-
+-	crates/trie/db/src/proof.rs	impl	impl DatabaseStorageProof<'a,TX> for StorageProof<DatabaseTrieCursorFactory<&'aTX,A>,DatabaseHashedCursorFactory<&'aTX>>	-
+-	crates/trie/db/src/proof.rs	type	<Proof<DatabaseTrieCursorFactory<&'aTX,A>,DatabaseHashedCursorFactory<&'aTX>> as DatabaseProof<'a>>::Tx	-
+-	crates/trie/db/src/proof.rs	trait	DatabaseProof	-
+-	crates/trie/db/src/proof.rs	type	DatabaseProof::Tx	-
+-	crates/trie/db/src/proof.rs	trait	DatabaseStorageProof	-
+-	crates/trie/db/src/state.rs	fn	<StateRoot<DatabaseTrieCursorFactory<&'aTX,A>,DatabaseHashedCursorFactory<&'aTX>> as DatabaseStateRoot<'a,TX>>::overlay_root	-
+-	crates/trie/db/src/state.rs	fn	<StateRoot<DatabaseTrieCursorFactory<&'aTX,A>,DatabaseHashedCursorFactory<&'aTX>> as DatabaseStateRoot<'a,TX>>::overlay_root_from_nodes	-
+-	crates/trie/db/src/state.rs	fn	<StateRoot<DatabaseTrieCursorFactory<&'aTX,A>,DatabaseHashedCursorFactory<&'aTX>> as DatabaseStateRoot<'a,TX>>::overlay_root_from_nodes_with_updates	-
+-	crates/trie/db/src/state.rs	fn	<StateRoot<DatabaseTrieCursorFactory<&'aTX,A>,DatabaseHashedCursorFactory<&'aTX>> as DatabaseStateRoot<'a,TX>>::overlay_root_with_updates	-
+-	crates/trie/db/src/state.rs	fn	DatabaseStateRoot::overlay_root	-
+-	crates/trie/db/src/state.rs	fn	DatabaseStateRoot::overlay_root_from_nodes	-
+-	crates/trie/db/src/state.rs	fn	DatabaseStateRoot::overlay_root_from_nodes_with_updates	-
+-	crates/trie/db/src/state.rs	fn	DatabaseStateRoot::overlay_root_with_updates	-
+~	crates/trie/db/src/state.rs	fn	tests::overlay_root_for_provider	body
+-	crates/trie/db/src/storage.rs	fn	<StorageRoot<DatabaseTrieCursorFactory<&'aTX,A>,DatabaseHashedCursorFactory<&'aTX>> as DatabaseStorageRoot<'a,TX>>::from_tx	-
+-	crates/trie/db/src/storage.rs	fn	<StorageRoot<DatabaseTrieCursorFactory<&'aTX,A>,DatabaseHashedCursorFactory<&'aTX>> as DatabaseStorageRoot<'a,TX>>::from_tx_hashed	-
+-	crates/trie/db/src/storage.rs	fn	<StorageRoot<DatabaseTrieCursorFactory<&'aTX,A>,DatabaseHashedCursorFactory<&'aTX>> as DatabaseStorageRoot<'a,TX>>::overlay_root	-
+-	crates/trie/db/src/storage.rs	fn	DatabaseStorageRoot::from_tx	-
+-	crates/trie/db/src/storage.rs	fn	DatabaseStorageRoot::from_tx_hashed	-
+-	crates/trie/db/src/storage.rs	fn	DatabaseStorageRoot::overlay_root	-
+-	crates/trie/db/src/storage.rs	fn	hashed_storage_from_reverts_with_provider	-
+-	crates/trie/db/src/storage.rs	fn	tests::append_headers_to_static_files	-
+-	crates/trie/db/src/storage.rs	fn	tests::append_storage_changesets_to_static_files	-
+-	crates/trie/db/src/storage.rs	fn	tests::test_hashed_storage_from_reverts_hashed_state	-
+-	crates/trie/db/src/storage.rs	fn	tests::test_hashed_storage_from_reverts_legacy	-
+-	crates/trie/db/src/storage.rs	impl	impl DatabaseStorageRoot<'a,TX> for StorageRoot<DatabaseTrieCursorFactory<&'aTX,A>,DatabaseHashedCursorFactory<&'aTX>>	-
+-	crates/trie/db/src/storage.rs	mod	tests	-
+-	crates/trie/db/src/storage.rs	trait	DatabaseStorageRoot	-
++	crates/trie/db/tests/common/mod.rs	fn	storage_root	-
+~	crates/trie/db/tests/fuzz_in_memory_nodes.rs	fn	fuzz_in_memory_storage_nodes	body
++	crates/trie/db/tests/fuzz_in_memory_nodes.rs	mod	common	-
+-	crates/trie/db/tests/fuzz_in_memory_nodes.rs	type	DbStorageRoot	-
+~	crates/trie/db/tests/proof.rs	fn	empty_state_trie_account_proof	body
+~	crates/trie/db/tests/proof.rs	fn	extension_only_genesis_account_proof	body
+~	crates/trie/db/tests/proof.rs	fn	holesky_deposit_contract_proof	body
+~	crates/trie/db/tests/proof.rs	fn	mainnet_genesis_account_proof	body
+~	crates/trie/db/tests/proof.rs	fn	mainnet_genesis_account_proof_nonexistent	body
+~	crates/trie/db/tests/proof.rs	fn	testspec_empty_storage_proof	body
+~	crates/trie/db/tests/proof.rs	fn	testspec_proofs	body
+-	crates/trie/db/tests/proof.rs	type	DbProof	-
+~	crates/trie/db/tests/trie.rs	fn	account_and_storage_trie	body
+~	crates/trie/db/tests/trie.rs	fn	arbitrary_storage_root	body
+~	crates/trie/db/tests/trie.rs	fn	cleared_storage_emits_node_removals	body
+~	crates/trie/db/tests/trie.rs	fn	destroyed_account_storage_emits_node_removals	body
+~	crates/trie/db/tests/trie.rs	fn	incremental_vs_full_root	body
+~	crates/trie/db/tests/trie.rs	fn	storage_root_regression	body
+~	crates/trie/db/tests/trie.rs	fn	storage_trie_around_extension_node	body
+~	crates/trie/db/tests/trie.rs	fn	test_empty_storage_root	body
+~	crates/trie/db/tests/trie.rs	fn	test_storage_root	body
++	crates/trie/db/tests/trie.rs	mod	common	-
+-	crates/trie/db/tests/trie.rs	type	DbStorageRoot	-
+~	crates/trie/db/tests/witness.rs	fn	canonical_mode_handles_mixed_storage_inserts_and_removals	body
+~	crates/trie/db/tests/witness.rs	fn	correctly_decodes_branch_node_values	body
+~	crates/trie/db/tests/witness.rs	fn	includes_empty_node_preimage	body
+~	crates/trie/db/tests/witness.rs	fn	includes_nodes_for_destroyed_storage_nodes	body
+~	crates/trie/db/tests/witness.rs	fn	skips_storage_root_node_for_account_only_changes_in_canonical_mode	body
++	crates/trie/db/tests/witness.rs	mod	common	-
+-	crates/trie/db/tests/witness.rs	type	DbProof	-
+-	crates/trie/db/tests/witness.rs	type	DbStorageRoot	-
+-	crates/trie/sparse/src/state.rs	fn	SparseStateTrie<A,S>::reveal_decoded_multiproof	-
+-	crates/trie/sparse/src/state.rs	fn	SparseStateTrie<A,S>::reveal_multiproof	-
++	crates/trie/sparse/src/state.rs	fn	tests::decode_proof_nodes	-
+~	crates/trie/sparse/src/state.rs	fn	tests::prune_uses_epochs_for_account_and_storage_tries	body
+~	crates/trie/sparse/src/state.rs	fn	tests::reveal_account_path_twice	body
+~	crates/trie/sparse/src/state.rs	fn	tests::reveal_storage_path_twice	body
+~	crates/trie/sparse/src/state.rs	fn	tests::take_trie_updates	body
+~	crates/trie/trie/benches/proof_v2.rs	fn	bench_proof_algos	body
+~	crates/trie/trie/benches/proof_v2.rs	fn	generate_test_data	attrs,body,signature
+-	crates/trie/trie/src/lib.rs	mod	proof	-
+-	crates/trie/trie/src/proof/mod.rs	fn	Proof<T,H,K>::account_proof	-
+-	crates/trie/trie/src/proof/mod.rs	fn	Proof<T,H,K>::multiproof	-
+-	crates/trie/trie/src/proof/mod.rs	fn	Proof<T,H,K>::with_added_removed_keys	-
+-	crates/trie/trie/src/proof/mod.rs	fn	Proof<T,H,K>::with_branch_node_masks	-
+-	crates/trie/trie/src/proof/mod.rs	fn	Proof<T,H,K>::with_prefix_sets_mut	-
+-	crates/trie/trie/src/proof/mod.rs	fn	Proof<T,H>::new	-
+-	crates/trie/trie/src/proof/mod.rs	fn	StorageProof<T,H,K>::storage_multiproof	-
+-	crates/trie/trie/src/proof/mod.rs	fn	StorageProof<T,H,K>::storage_proof	-
+-	crates/trie/trie/src/proof/mod.rs	fn	StorageProof<T,H,K>::with_added_removed_keys	-
+-	crates/trie/trie/src/proof/mod.rs	fn	StorageProof<T,H,K>::with_branch_node_masks	-
+-	crates/trie/trie/src/proof/mod.rs	fn	StorageProof<T,H,K>::with_prefix_set_mut	-
+-	crates/trie/trie/src/proof/mod.rs	fn	StorageProof<T,H>::new	-
+-	crates/trie/trie/src/proof/mod.rs	fn	StorageProof<T,H>::new_hashed	-
+-	crates/trie/trie/src/proof/mod.rs	impl	impl Proof<T,H,K>	-
+-	crates/trie/trie/src/proof/mod.rs	impl	impl Proof<T,H>	-
+-	crates/trie/trie/src/proof/mod.rs	impl	impl StorageProof<T,H,K>	-
+-	crates/trie/trie/src/proof/mod.rs	impl	impl StorageProof<T,H>	-
+-	crates/trie/trie/src/proof/mod.rs	struct	Proof	-
+-	crates/trie/trie/src/proof/mod.rs	struct	StorageProof	-
+~	crates/trie/trie/src/proof_v2/calculator.rs	fn	tests::ProofTestHarness::assert_proof	attrs,body
+-	crates/trie/trie/src/proof_v2/calculator.rs	fn	tests::project_legacy_proof	-
+-	crates/trie/trie/src/proof_v2/calculator.rs	fn	tests::project_legacy_proof_node	-
++	crates/trie/trie/src/proof_v2/calculator.rs	fn	tests::project_reference_proof	-
++	crates/trie/trie/src/proof_v2/calculator.rs	fn	tests::project_reference_proof_node	-
+~	crates/trie/trie/src/proof_v2/calculator.rs	struct	tests::ProofTestHarness	attrs
++	crates/trie/trie/src/proof_v2/multiproof_calculator.rs	fn	MultiProofCalculator<'a,T,H>::account_multiproof	-
++	crates/trie/trie/src/proof_v2/multiproof_calculator.rs	fn	MultiProofCalculator<'a,T,H>::account_proof	-
+~	crates/trie/trie/src/proof_v2/multiproof_calculator.rs	fn	MultiProofCalculator<'a,T,H>::multiproof	body
++	crates/trie/trie/src/proof_v2/multiproof_calculator.rs	fn	MultiProofCalculator<'a,T,H>::multiproof_with_account_root	-
++	crates/trie/trie/src/proof_v2/multiproof_calculator.rs	fn	MultiProofCalculator<'a,T,H>::storage_multiproof	-
+~	crates/trie/trie/src/trie.rs	fn	StorageRoot<T,H>::new	attrs,body,signature
+~	testing/ef-tests/src/cases/blockchain_test.rs	fn	run_case	body
+
+# Moved with edits. git diff -M pairs the two files too, so the items above are the diff
+# between them. The file pair itself is an entry.
+R	crates/storage/storage-overlay/src/changesets.rs	file	crates/trie/db/src/changesets.rs	-
+
+# Two items share this key (#[cfg] variants, or impl blocks that differ only in bounds).
+# The seed kept one entry per key; each item is an entry.
+-	crates/trie/trie/src/proof/mod.rs	impl	impl Proof<T,H,K>	-
+-	crates/trie/trie/src/proof/mod.rs	impl	impl StorageProof<T,H,K>	-

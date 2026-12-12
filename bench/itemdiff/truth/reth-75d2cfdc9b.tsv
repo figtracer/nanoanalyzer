@@ -1,0 +1,27 @@
+# reth 75d2cfdc9b03e054869a33e870c31df3bf9ca6c8
+# fix(rpc): compare shared origins as sets (#29133)
+# Seed: ast-grep cross-check, plus the hand edits noted below.
+#
+# op	file	kind	name	changes
+~	crates/node/core/src/args/rpc_server.rs	struct	RpcServerArgs	attrs
++	crates/rpc/rpc-builder/src/cors.rs	fn	<OriginPolicy as ValidateRequest<B>>::validate	-
+-	crates/rpc/rpc-builder/src/cors.rs	fn	<WsOriginValidator as ValidateRequest<B>>::validate	-
++	crates/rpc/rpc-builder/src/cors.rs	fn	OriginPolicy::into_cors_layer	-
++	crates/rpc/rpc-builder/src/cors.rs	fn	OriginPolicy::new	-
+-	crates/rpc/rpc-builder/src/cors.rs	fn	WsOriginValidator::new	-
+-	crates/rpc/rpc-builder/src/cors.rs	fn	create_cors_layer	-
+-	crates/rpc/rpc-builder/src/cors.rs	fn	parse_origins	-
+~	crates/rpc/rpc-builder/src/cors.rs	fn	tests::test_wildcard_with_spaces_rejected	body
++	crates/rpc/rpc-builder/src/cors.rs	impl	impl OriginPolicy	-
++	crates/rpc/rpc-builder/src/cors.rs	impl	impl ValidateRequest<B> for OriginPolicy	-
+-	crates/rpc/rpc-builder/src/cors.rs	impl	impl ValidateRequest<B> for WsOriginValidator	-
+-	crates/rpc/rpc-builder/src/cors.rs	impl	impl WsOriginValidator	-
++	crates/rpc/rpc-builder/src/cors.rs	type	<OriginPolicy as ValidateRequest<B>>::ResponseBody	-
+-	crates/rpc/rpc-builder/src/cors.rs	type	<WsOriginValidator as ValidateRequest<B>>::ResponseBody	-
++	crates/rpc/rpc-builder/src/cors.rs	enum	OriginPolicy	-
+-	crates/rpc/rpc-builder/src/cors.rs	enum	WsOriginValidator	-
+-	crates/rpc/rpc-builder/src/lib.rs	fn	RpcServerConfig<RpcMiddleware>::maybe_cors_layer	-
+~	crates/rpc/rpc-builder/src/lib.rs	fn	RpcServerConfig<RpcMiddleware>::start	body
+~	crates/rpc/rpc-builder/tests/it/startup.rs	fn	test_launch_same_port_different_cors	body
+-	crates/rpc/rpc-builder/tests/it/startup.rs	fn	test_launch_same_port_same_cors	-
+~	crates/rpc/rpc-builder/tests/it/startup.rs	fn	test_ws_upgrade_origin_allowlist	body

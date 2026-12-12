@@ -1,0 +1,6 @@
+# reth 300c795ae633a694cf4f51732f50c2da8924aee0
+# test(evm): check precompile cache warm set (#29134)
+# Seed: ast-grep cross-check, plus the hand edits noted below.
+#
+# op	file	kind	name	changes
+~	crates/evm/evm/src/precompile_cache.rs	fn	tests::moves_preserve_custom_precompiles_with_borrowed_database	body

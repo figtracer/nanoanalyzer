@@ -1,0 +1,6 @@
+# stateless f3c90acd69941dbbcf3747eb8342d618434034cd
+# perf(stateless): reuse recovered block hash
+# Seed: ast-grep cross-check, plus the hand edits noted below.
+#
+# op	file	kind	name	changes
+~	crates/stateless/src/validation.rs	fn	stateless_validation_recovered_with_trie	body

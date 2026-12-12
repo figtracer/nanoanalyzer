@@ -1,0 +1,14 @@
+# reth c30ec573886b08727df11b71922bc3f89f12df8b
+# refactor(net): trim networking dependencies (#28991)
+# Seed: ast-grep cross-check, plus the hand edits noted below.
+#
+# op	file	kind	name	changes
++	crates/net/dns/src/sync.rs	fn	tests::duplicate_children_move_to_the_back	-
+~	crates/net/dns/src/sync.rs	struct	SyncTree	body
+~	crates/net/ecies/src/algorithm.rs	fn	ECIES::read_header	body
+~	crates/net/ecies/src/algorithm.rs	fn	ECIES::write_header	attrs,body
+~	crates/net/ecies/src/algorithm.rs	fn	tests::communicate	body
++	crates/net/ecies/src/algorithm.rs	fn	tests::write_header_rejects_oversized_frames	-
+~	crates/net/ecies/src/mac.rs	fn	MAC::new	body
+~	crates/net/ecies/src/mac.rs	fn	MAC::update_body	body
+~	crates/net/ecies/src/mac.rs	fn	MAC::update_header	body

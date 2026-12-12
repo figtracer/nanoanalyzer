@@ -1,0 +1,14 @@
+# reth a829e731a49342072d83a7d3549485b7e9d632d6
+# chore(net): simplify snap bad-response check (#29087)
+# Seed: ast-grep cross-check, plus the hand edits noted below.
+#
+# op	file	kind	name	changes
++	crates/net/network/src/fetch/mod.rs	fn	InflightSnapRequest::is_short_partial_response	-
+~	crates/net/network/src/fetch/mod.rs	fn	StateFetcher<N>::on_snap_response	body
+-	crates/net/network/src/fetch/mod.rs	fn	is_likely_bad_snap_response	-
+~	crates/net/network/src/fetch/mod.rs	fn	tests::account_range	body
++	crates/net/network/src/fetch/mod.rs	fn	tests::key	-
+~	crates/net/network/src/fetch/mod.rs	fn	tests::storage	body
++	crates/net/network/src/fetch/mod.rs	impl	impl InflightSnapRequest	-
++	crates/net/p2p/src/snap/client.rs	fn	SnapResponse::is_missing_data	-
++	crates/net/p2p/src/snap/client.rs	impl	impl SnapResponse	-

@@ -1,0 +1,7 @@
+# reth 206756edc1f39cefb25137423fed7522ab1b7c57
+# fix(engine): return canned SSZ decode errors (#28044)
+# Seed: ast-grep cross-check, plus the hand edits noted below.
+#
+# op	file	kind	name	changes
+~	crates/ethereum/node/src/engine_ssz_proxy.rs	fn	ssz_decode_error_response	body
++	crates/ethereum/node/src/engine_ssz_proxy.rs	fn	tests::payload_ssz_decode_errors_are_canned	-

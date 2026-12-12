@@ -1,0 +1,36 @@
+# repo	sha	note
+reth	013611e3480889040b1d487561a6813d8e8f9a27	docs(net): document why the peer table is unbounded (#29125); field doc only: attrs of the struct
+reth	0f314d189cb0d3f6ca0f68e6085b13fe912697a3	feat(net)!: return error from add_rlpx_sub_protocol (#29135); signature change; new documented field (attrs and body)
+reth	131b8574a58afaa756d4ab2315795bd2f345fc5e	fix(rpc): run eth_pendingTransactions blocking (#29129)
+reth	1522e791992b3e3d936a104fe1edbc59ac91e917	fix(net): poll pinger timers outside the coop budget (#29141)
+reth	206756edc1f39cefb25137423fed7522ab1b7c57	fix(engine): return canned SSZ decode errors (#28044)
+reth	25f4620bb478083a38aa5a3e3bb6be3e8dfdfdc4	chore(deps): replace rpds with imbl (#29156)
+reth	2a9fcf56fae0ef39e952761f5228657e6202e445	test(rpc): cover the fork warm set when eth_simulateV1 moves a precompile (#28443)
+reth	2d6eb5f195da4573ca4a0da47bd1f42f78459367	chore(deps): drop direct page_size dependency (#29161)
+reth	300c795ae633a694cf4f51732f50c2da8924aee0	test(evm): check precompile cache warm set (#29134)
+reth	36ff6c993c9495289515596e13551a4379139105	test: exchange blob transactions between reth nodes over eth/72 (#28939); file split eth72.rs -> eth72/{mod,nodes,wire}.rs (rename with edits)
+reth	5721b166b11d179d2e8401edf1136ff5873e905c	fix(cli): filter storage changesets by address (#29131)
+reth	6157556e68aaa9eab16e5ea18dff916a19d41acb	feat(concurrency): add concurrent map aliases (#29144); new module tree with inner docs
+reth	6658fd91cb6e6eedb6f8075bd48ac50626ae2b52	fix(cli): saturate import block count on unwind (#29041)
+reth	6a6585f47181d9b17d89cebe752c00069c0860cf	fix(rpc): run txpool_inspect and txpool_content blocking (#29173)
+reth	75d2cfdc9b03e054869a33e870c31df3bf9ca6c8	fix(rpc): compare shared origins as sets (#29133); type renamed: removed plus added
+reth	7723754e669221bc97f1b599e7ed0cfb00bde903	perf(provider): reuse storage-only range results (#29062)
+reth	8258f91555bf2fb1455bf05913a2a99096303547	fix(eth-wire): check snap/2 frame size before decompressing (#29153)
+reth	94cda3c9c353696cee0f924874681818088a494b	feat(concurrency): support async deterministic replay (#28937); 416 files: cfg variants, field attrs, inner attributes, task_local! removed
+reth	9e065204b59586273e479a256112a664177317fb	docs: use tokio in remote exex snippet (#29117); attribute change on fn main
+reth	a829e731a49342072d83a7d3549485b7e9d632d6	chore(net): simplify snap bad-response check (#29087)
+reth	b295f8dfed67d2e1d8e089e3607bebd7c5276a44	fix(discv5): enable per-subnet routing table limit (#29154)
+reth	b3ba1ad332c93846704fbe9d970fae3b1d3a6d2a	fix(net): bound nested items in eth responses (#29177); new documented enum variant (attrs and body)
+reth	c2f165e96d4bf56481d9ea31f3072adab7186830	fix(txpool): drop sender info once senders have no txs (#29139)
+reth	c30ec573886b08727df11b71922bc3f89f12df8b	refactor(net): trim networking dependencies (#28991)
+reth	d576fda2f878133ec789e119f449e65632c84d3c	fix(discv5): drop ENRs not matching session id (#29038)
+reth	ee5d99130a8b98ec941f5dddb3f3d983ee0a1c4c	refactor(trie): retire legacy proof calculation (#29115); large removal; file moved with edits to storage-overlay
+stateless	0949923d7f29d95d5b9553933d52973672b4e684	chore: add TODO comment for BAL population; comment only: no change
+stateless	3d2fc174df31f5b0d5d4d831dc7e1607ea541531	perf(stateless): avoid eager witness bytecode analysis
+stateless	6656347d534472fe82548ddc926ec1eb7b70f96b	refactor(tries): use `SparseStateTrie::update_account_stateless` from reth (#13)
+stateless	7df3897532fb621312b3f8609fbd1e47ecda25c8	perf(zisk): drop the software G1 subgroup pre-check before BLS12-381 MSM and pairing (#62)
+stateless	8aa4a12d0f2613f5259fc3353f8b678a3730b3b6	fmt; rustfmt reorder of use items: no item change
+stateless	e3c7051d67b8b1b7e80a8f428c08250321525e07	feat: disallow non-deterministic iteration order (#3)
+stateless	ed189a51931e8589102f3139d48fdbb3bbe4c1f7	Support multiple stateless trie implementations (#10); new crates, trie.rs moved to tries/src/default.rs with edits
+stateless	edc668564555fbaad8ffdd0925e951402d20b8d0	refactor: deduplicate payload declarations (#41); structs replaced by macro_rules calls: not removed
+stateless	f3c90acd69941dbbcf3747eb8342d618434034cd	perf(stateless): reuse recovered block hash

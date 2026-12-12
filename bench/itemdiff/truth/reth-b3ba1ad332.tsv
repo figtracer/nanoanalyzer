@@ -1,0 +1,15 @@
+# reth b3ba1ad332c93846704fbe9d970fae3b1d3a6d2a
+# fix(net): bound nested items in eth responses (#29177)
+# Seed: ast-grep cross-check, plus the hand edits noted below.
+#
+# op	file	kind	name	changes
+~	crates/net/eth-wire/src/errors/eth.rs	fn	EthStreamError::is_protocol_breach	body
+# A new or changed field or variant has its own doc comment or attribute. attrs covers the
+# docs and attributes of fields and variants (docs/cli.md), so attrs changed as well as body.
+~	crates/net/eth-wire/src/errors/eth.rs	enum	EthStreamError	attrs,body
++	crates/net/eth-wire/src/ethstream.rs	const	RESPONSE_MEMORY_BUDGET_MULTIPLIER	-
+~	crates/net/eth-wire/src/ethstream.rs	fn	EthStreamInner<N>::decode_message	attrs
+~	crates/net/eth-wire/src/ethstream.rs	fn	EthStreamInner<N>::take_pending_response	attrs,body
++	crates/net/eth-wire/src/ethstream.rs	fn	nested_items_exceed_budget	-
+~	crates/net/eth-wire/src/ethstream.rs	fn	response_exceeds_items	body,signature
++	crates/net/eth-wire/src/ethstream.rs	fn	tests::response_exceeding_memory_budget_is_rejected	-

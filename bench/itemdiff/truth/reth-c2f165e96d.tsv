@@ -1,0 +1,7 @@
+# reth c2f165e96d4bf56481d9ea31f3072adab7186830
+# fix(txpool): drop sender info once senders have no txs (#29139)
+# Seed: ast-grep cross-check, plus the hand edits noted below.
+#
+# op	file	kind	name	changes
+~	crates/transaction-pool/src/pool/txpool.rs	fn	TxPool<T>::update_accounts	body
++	crates/transaction-pool/src/pool/txpool.rs	fn	tests::canonical_update_drops_info_of_senders_without_transactions	-

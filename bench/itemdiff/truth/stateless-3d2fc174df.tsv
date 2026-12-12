@@ -1,0 +1,14 @@
+# stateless 3d2fc174df31f5b0d5d4d831dc7e1607ea541531
+# perf(stateless): avoid eager witness bytecode analysis
+# Seed: ast-grep cross-check, plus the hand edits noted below.
+#
+# op	file	kind	name	changes
+~	crates/stateless/src/validation.rs	fn	stateless_validation_recovered_with_trie	body
+~	crates/stateless/src/witness_db.rs	fn	<WitnessDatabase<'_,T> as Database>::code_by_hash	body
+~	crates/stateless/src/witness_db.rs	fn	WitnessDatabase<'a,T>::new	signature
+~	crates/stateless/src/witness_db.rs	struct	WitnessDatabase	body
+~	crates/tries/src/default.rs	fn	<StatelessSparseTrie as StatelessTrie>::new	signature
+~	crates/tries/src/default.rs	fn	StatelessSparseTrie::new	signature
+~	crates/tries/src/default.rs	fn	verify_execution_witness	body,signature
+~	crates/tries/src/lib.rs	fn	StatelessTrie::new	signature
+~	crates/tries/src/zeth.rs	fn	<SparseState as StatelessTrie>::new	body,signature

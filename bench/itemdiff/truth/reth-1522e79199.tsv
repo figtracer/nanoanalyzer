@@ -1,0 +1,7 @@
+# reth 1522e791992b3e3d936a104fe1edbc59ac91e917
+# fix(net): poll pinger timers outside the coop budget (#29141)
+# Seed: ast-grep cross-check, plus the hand edits noted below.
+#
+# op	file	kind	name	changes
+~	crates/net/eth-wire/src/pinger.rs	fn	Pinger::poll_ping	body
+~	crates/net/eth-wire/src/pinger.rs	fn	tests::test_poll_ping_with_cached_waker	body

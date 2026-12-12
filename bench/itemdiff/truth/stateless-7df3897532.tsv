@@ -1,0 +1,8 @@
+# stateless 7df3897532fb621312b3f8609fbd1e47ecda25c8
+# perf(zisk): drop the software G1 subgroup pre-check before BLS12-381 MSM and pairing (#62)
+# Seed: ast-grep cross-check, plus the hand edits noted below.
+#
+# op	file	kind	name	changes
+~	crates/stateless/src/zkvm_interface.rs	fn	<ZkVMInterfaceCrypto as Crypto>::bls12_381_g1_msm	body
+~	crates/stateless/src/zkvm_interface.rs	fn	<ZkVMInterfaceCrypto as Crypto>::bls12_381_pairing_check	body
+-	crates/stateless/src/zkvm_interface.rs	fn	validate_zisk_bls12_g1_subgroups	-

@@ -1,0 +1,18 @@
+# reth 25f4620bb478083a38aa5a3e3bb6be3e8dfdfdc4
+# chore(deps): replace rpds with imbl (#29156)
+# Seed: ast-grep cross-check, plus the hand edits noted below.
+#
+# op	file	kind	name	changes
+~	crates/chain-state/src/in_memory/blocks.rs	fn	InMemoryBlocks<N>::assert_invariants	body
+~	crates/chain-state/src/in_memory/blocks.rs	fn	InMemoryBlocks<N>::clear	body
+~	crates/chain-state/src/in_memory/blocks.rs	fn	InMemoryBlocks<N>::counts	body
+~	crates/chain-state/src/in_memory/blocks.rs	fn	InMemoryBlocks<N>::relink	body
+~	crates/chain-state/src/in_memory/blocks.rs	fn	InMemoryCanonicalBlocks<N>::insert	body
+~	crates/chain-state/src/in_memory/blocks.rs	fn	InMemoryCanonicalBlocks<N>::len	body
+~	crates/chain-state/src/in_memory/blocks.rs	fn	InMemoryCanonicalBlocks<N>::remove	body
+~	crates/chain-state/src/in_memory/blocks.rs	fn	InMemoryCanonicalBlocks<N>::remove_until	body
+~	crates/chain-state/src/in_memory/blocks.rs	fn	InMemoryNonCanonicalBlocks<N>::insert	body
+~	crates/chain-state/src/in_memory/blocks.rs	fn	InMemoryNonCanonicalBlocks<N>::remove	body
+-	crates/chain-state/src/in_memory/blocks.rs	fn	remove_state	-
+~	crates/chain-state/src/in_memory/blocks.rs	fn	tests::counts	body
+~	crates/chain-state/src/in_memory/blocks.rs	type	BlockStateMap	signature

@@ -1,0 +1,20 @@
+# stateless e3c7051d67b8b1b7e80a8f428c08250321525e07
+# feat: disallow non-deterministic iteration order (#3)
+# Seed: ast-grep cross-check, plus the hand edits noted below.
+#
+# op	file	kind	name	changes
+~	crates/stateless/src/witness_db.rs	fn	WitnessDatabase<'a,T>::new	signature
+~	crates/stateless/src/witness_db.rs	struct	WitnessDatabase	body
+~	crates/tries/src/default.rs	fn	<StatelessSparseTrie as StatelessTrie>::new	signature
+~	crates/tries/src/default.rs	fn	StatelessSparseTrie::new	signature
+~	crates/tries/src/default.rs	fn	verify_execution_witness	attrs,body,signature
+~	crates/tries/src/lib.rs	fn	StatelessTrie::new	signature
+~	crates/tries/src/zeth.rs	fn	<SparseState as StatelessTrie>::new	body,signature
+~	crates/tries/src/zeth.rs	fn	RlpTrie<T>::from_prehashed	signature
+~	crates/tries/src/zeth.rs	struct	SparseState	body
+~	crates/zeth-mpt/src/mpt/mod.rs	fn	CachedTrie::from_prehashed_nodes	signature
+~	crates/zeth-mpt/src/mpt/mod.rs	fn	Trie::from_prehashed_nodes	signature
+~	crates/zeth-mpt/src/mpt/orphan.rs	fn	Node<M>::resolve_orphan	body
+~	crates/zeth-mpt/src/mpt/rlp.rs	fn	Node<M>::from_rlp	body
+~	crates/zeth-mpt/src/mpt/rlp.rs	fn	Node<M>::resolve_digests	signature
+~	testing/ef-tests/src/models.rs	fn	ForkSpec::to_chain_spec	body

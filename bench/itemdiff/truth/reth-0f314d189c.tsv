@@ -1,0 +1,24 @@
+# reth 0f314d189cb0d3f6ca0f68e6085b13fe912697a3
+# feat(net)!: return error from add_rlpx_sub_protocol (#29135)
+# Seed: ast-grep cross-check, plus the hand edits noted below.
+#
+# op	file	kind	name	changes
+~	crates/net/network/src/manager.rs	fn	NetworkManager<N>::add_rlpx_sub_protocol	attrs,body,signature
+~	crates/net/network/src/manager.rs	fn	NetworkManager<N>::new	body
+~	crates/net/network/src/manager.rs	fn	NetworkManager<N>::on_handle_message	body
+~	crates/net/network/src/network.rs	fn	<NetworkHandle<N> as NetworkProtocols>::add_rlpx_sub_protocol	body,signature
++	crates/net/network/src/network.rs	fn	NetworkHandle<N>::ensure_subprotocols_allowed	-
+~	crates/net/network/src/network.rs	fn	NetworkHandle<N>::new	body,signature
+~	crates/net/network/src/network.rs	fn	NetworkProtocols::add_rlpx_sub_protocol	attrs,signature
+# A new or changed field or variant has its own doc comment or attribute. attrs covers the
+# docs and attributes of fields and variants (docs/cli.md), so attrs changed as well as body.
+~	crates/net/network/src/network.rs	struct	NetworkInner	attrs,body
+~	crates/net/network/src/session/mod.rs	fn	SessionManager<N>::add_rlpx_sub_protocol	attrs,body
+~	crates/net/network/src/test_utils/testnet.rs	fn	Peer<C,Pool>::add_rlpx_sub_protocol	attrs,body,signature
+~	crates/net/network/tests/it/multiplex.rs	fn	test_connect_to_non_multiplex_peer	body
+~	crates/net/network/tests/it/multiplex.rs	fn	test_proto_multiplex	body
+~	crates/net/network/tests/it/multiplex.rs	fn	test_proto_multiplex_closes_session_on_rejected_eth_message	body
+~	crates/net/network/tests/it/snap/protocol.rs	fn	built_in_snap_rejects_other_subprotocols	body
+~	crates/node/core/src/cli/config.rs	fn	<reth_network::NetworkManager<N> as RethNetworkConfig>::add_rlpx_sub_protocol	body,signature
+~	crates/node/core/src/cli/config.rs	fn	RethNetworkConfig::add_rlpx_sub_protocol	attrs,signature
+~	examples/custom-rlpx-subprotocol/src/main.rs	fn	main	body

@@ -1,0 +1,9 @@
+# reth 6a6585f47181d9b17d89cebe752c00069c0860cf
+# fix(rpc): run txpool_inspect and txpool_content blocking (#29173)
+# Seed: ast-grep cross-check, plus the hand edits noted below.
+#
+# op	file	kind	name	changes
+~	crates/rpc/rpc-api/src/txpool.rs	fn	TxPoolApi::txpool_content	attrs,signature
+~	crates/rpc/rpc-api/src/txpool.rs	fn	TxPoolApi::txpool_inspect	attrs,signature
+~	crates/rpc/rpc/src/txpool.rs	fn	<TxPoolApi<Pool,Eth> as TxPoolApiServer<RpcTransaction<Eth::Network>>>::txpool_content	signature
+~	crates/rpc/rpc/src/txpool.rs	fn	<TxPoolApi<Pool,Eth> as TxPoolApiServer<RpcTransaction<Eth::Network>>>::txpool_inspect	signature

@@ -1,0 +1,7 @@
+# reth 5721b166b11d179d2e8401edf1136ff5873e905c
+# fix(cli): filter storage changesets by address (#29131)
+# Seed: ast-grep cross-check, plus the hand edits noted below.
+#
+# op	file	kind	name	changes
++	bin/reth/tests/it/db.rs	fn	db_get_static_file_storage_changesets_by_address	-
+~	crates/cli/commands/src/db/get.rs	fn	Command::execute	body

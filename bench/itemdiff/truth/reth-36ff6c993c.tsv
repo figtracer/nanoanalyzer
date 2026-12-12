@@ -1,0 +1,38 @@
+# reth 36ff6c993c9495289515596e13551a4379139105
+# test: exchange blob transactions between reth nodes over eth/72 (#28939)
+# Seed: ast-grep cross-check, plus the hand edits noted below.
+#
+# op	file	kind	name	changes
++	crates/e2e-test-utils/src/transaction.rs	fn	TransactionTestContext::eip7594_blob_tx	-
++	crates/ethereum/node/tests/e2e/eth72.rs	fn	assert_sidecar_matches	-
++	crates/ethereum/node/tests/e2e/eth72.rs	fn	blob_fetch_probability_controls_what_peers_can_serve	-
++	crates/ethereum/node/tests/e2e/eth72.rs	fn	blob_tx_reaches_a_peer_as_cells	-
++	crates/ethereum/node/tests/e2e/eth72.rs	fn	eth72_setup	-
++	crates/ethereum/node/tests/e2e/eth72.rs	fn	peer_connecting_later_fetches_every_pooled_blob_tx	-
++	crates/ethereum/node/tests/e2e/main.rs	mod	eth72	-
+~	crates/net/network/src/test_utils/testnet.rs	fn	Peer<C,Pool>::install_request_handler	attrs,body,signature
+~	crates/net/network/src/test_utils/testnet.rs	fn	PeerConfig<C>::launch	body
+~	crates/net/network/src/test_utils/testnet.rs	fn	PeerConfig<C>::new	body
++	crates/net/network/src/test_utils/testnet.rs	fn	PeerConfig<C>::with_eth72	-
+~	crates/net/network/src/test_utils/testnet.rs	fn	Testnet<C,Pool>::with_request_handlers	attrs,signature
+~	crates/net/network/src/test_utils/testnet.rs	struct	PeerConfig	body
++	crates/net/network/tests/it/eth72/mod.rs	mod	nodes	-
++	crates/net/network/tests/it/eth72/mod.rs	mod	wire	-
++	crates/net/network/tests/it/eth72/nodes.rs	fn	blob_tx_relays_over_two_eth72_sessions	-
++	crates/net/network/tests/it/eth72/nodes.rs	fn	blob_tx_travels_in_full_with_an_eth71_peer	-
++	crates/net/network/tests/it/eth72/nodes.rs	fn	eth_version	-
++	crates/net/network/tests/it/eth72/nodes.rs	fn	funded_blob_tx	-
++	crates/net/network/tests/it/eth72/nodes.rs	fn	late_eth71_peer_gets_blob_sidecar_rebuilt_by_eth72_relay	-
++	crates/net/network/tests/it/eth72/nodes.rs	fn	wait_for_blobs	-
+~	crates/net/network/tests/it/eth72/wire.rs	fn	test_eth72_blob_announcements_and_elided_pooled_response	body
++	crates/net/network/tests/it/utils.rs	fn	osaka_provider	-
+
+# File-level code (inner attributes and docs, extern crate, macro calls) of an added file
+# is added.
++	crates/ethereum/node/tests/e2e/eth72.rs	toplevel	inner doc comments	-
++	crates/net/network/tests/it/eth72/mod.rs	toplevel	inner doc comments	-
++	crates/net/network/tests/it/eth72/nodes.rs	toplevel	inner doc comments	-
+
+# Moved with edits. git diff -M pairs the two files too, so the items above are the diff
+# between them. The file pair itself is an entry.
+R	crates/net/network/tests/it/eth72/wire.rs	file	crates/net/network/tests/it/eth72.rs	-

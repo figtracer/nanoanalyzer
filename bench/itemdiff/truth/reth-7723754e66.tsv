@@ -1,0 +1,7 @@
+# reth 7723754e669221bc97f1b599e7ed0cfb00bde903
+# perf(provider): reuse storage-only range results (#29062)
+# Seed: ast-grep cross-check, plus the hand edits noted below.
+#
+# op	file	kind	name	changes
+~	crates/storage/provider/src/providers/consistent.rs	fn	ConsistentProvider<N>::get_in_memory_or_storage_by_block_range_while	body
++	crates/storage/provider/src/providers/consistent.rs	fn	tests::storage_only_block_range_reuses_db_allocation	-

@@ -1,0 +1,6 @@
+# stateless 6656347d534472fe82548ddc926ec1eb7b70f96b
+# refactor(tries): use `SparseStateTrie::update_account_stateless` from reth (#13)
+# Seed: ast-grep cross-check, plus the hand edits noted below.
+#
+# op	file	kind	name	changes
+~	crates/tries/src/default.rs	fn	calculate_state_root	body

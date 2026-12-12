@@ -1,0 +1,45 @@
+# name	category	suffix of the rust-analyzer SCIP symbol
+stateless_validation_with_trie	unique-fn	validation/stateless_validation_with_trie().
+recover_signer	unique-fn	recover_block/recover_signer().
+encode_execution_requests	unique-fn	convert/encode_execution_requests().
+assert_equal	unique-fn	assert/assert_equal().
+run_stateless_guest	unique-fn	guest/run_stateless_guest().
+into_validation_input	unique-fn	convert/into_validation_input().
+to_reth_chain_config	unique-fn	convert/to_reth_chain_config().
+is_known_failure	unique-fn	is_known_failure().
+eest_fixtures	unique-fn	fixture/eest_fixtures().
+hash_slow	unique-fn	mpt/impl#[Trie]hash_slow().
+from_rlp	unique-fn	mpt/impl#[Trie]from_rlp().
+rlp_nodes	unique-fn	rlp/impl#[`Node<M>`]rlp_nodes().
+StatelessTrie	reexport	tries 0.1.0 StatelessTrie#
+StatelessTrieError	reexport	error/StatelessTrieError#
+WitnessDbError	reexport	error/WitnessDbError#
+CachedTrie	reexport	mpt/CachedTrie#
+recover_block	reexport	recover_block/recover_block().
+StatelessValidationOutput	reexport	validation/StatelessValidationOutput#
+Node	type	mpt/node/Node#
+ProtocolFork	type	guest/input/ProtocolFork#
+StatelessValidationError	type	validation/StatelessValidationError#
+NewPayloadRequest	type	new_payload_request/NewPayloadRequest#
+WitnessDatabase	type	witness_db/WitnessDatabase#
+new	common	default/impl#[StatelessSparseTrie]new().
+from	common	nibbles/impl#[NibbleSlice][`From<Nibbles>`]from().
+Error	common	ef-tests 0.1.0 result/Error#
+Error	common	common 0.1.0 guest/error/Error#
+get	common	mpt/impl#[Trie]get().
+insert	common	mpt/impl#[Trie]insert().
+hash	common	mpt/impl#[CachedTrie]hash().
+len	common	nibbles/impl#[NibbleSlice]len().
+default	common	mpt/impl#[CachedTrie][Default]default().
+account	trait-method	tries 0.1.0 StatelessTrie#account().
+calculate_state_root	trait-method	tries 0.1.0 StatelessTrie#calculate_state_root().
+clear_storage	trait-method	tries 0.1.0 StatelessTrie#clear_storage().
+storage	trait-method	tries 0.1.0 StatelessTrie#storage().
+clear	trait-method	memoize/Memoization#clear().
+to_alloy_payload_v1	macro	convert/to_alloy_payload_v1!
+execution_payload	macro	new_payload_request/execution_payload!
+Leaf	variant	node/Node#Leaf#
+Amsterdam	variant	ProtocolFork#Amsterdam#
+inner	field	mpt/CachedTrie#inner.
+witness	field	guest/input/StatelessInput#witness.
+DEPOSIT_REQUEST_TYPE	const	convert/DEPOSIT_REQUEST_TYPE.

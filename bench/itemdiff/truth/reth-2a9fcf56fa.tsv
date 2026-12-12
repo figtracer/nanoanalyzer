@@ -1,0 +1,6 @@
+# reth 2a9fcf56fae0ef39e952761f5228657e6202e445
+# test(rpc): cover the fork warm set when eth_simulateV1 moves a precompile (#28443)
+# Seed: ast-grep cross-check, plus the hand edits noted below.
+#
+# op	file	kind	name	changes
+~	crates/rpc/rpc-eth-types/src/simulate.rs	fn	tests::moved_precompile_is_callable	body
