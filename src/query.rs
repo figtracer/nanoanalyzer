@@ -127,6 +127,16 @@ pub fn defs<S: ObjectSource>(
                     base[..base.len().saturating_sub(1)].to_vec(),
                     &path[1..],
                 ),
+                // Since edition 2018 a path can start with a module that the file declares
+                // in the same scope, as in `mod net; use net::Config;`.
+                first
+                    if outline
+                        .mods
+                        .iter()
+                        .any(|m| m.container == u.container && unraw(&m.name) == first) =>
+                {
+                    (true, base, &path[..])
+                }
                 _ => (false, Vec::new(), &path[..]),
             };
             for s in rest {
