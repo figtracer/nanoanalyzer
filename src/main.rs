@@ -1,4 +1,5 @@
 use std::{
+    ffi::OsString,
     io::{self, Write},
     path::PathBuf,
     process::ExitCode,
@@ -7,7 +8,7 @@ use std::{
 use nanoanalyzer::{
     outline::{Item, Kind, UseEdge},
     query::{self, Change, FileStatus, ItemDiff},
-    source::GitSource,
+    source::{GitSource, name_text},
     store::Store,
     symtree::{Index, Stats, hex},
 };
@@ -27,7 +28,7 @@ commands:
 The store is $NANOANALYZER_STORE, else ~/.nanoanalyzer/store.";
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     match run(args) {
         Ok(code) => code,
         Err(e) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
@@ -38,17 +39,25 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(mut args: Vec<String>) -> io::Result<ExitCode> {
+/// An argument as text. Bytes that are not UTF-8 become `\xNN`, as in tree entry names.
+fn text(arg: OsString) -> String {
+    arg.into_string()
+        .unwrap_or_else(|arg| name_text(arg.as_encoded_bytes()))
+}
+
+fn run(mut args: Vec<OsString>) -> io::Result<ExitCode> {
     let mut repo = PathBuf::from(".");
     let mut stats = false;
     let mut json = false;
     let mut limit = 100usize;
     let mut from_file = None;
+    // Each positional argument as text, and as given, for revisions.
     let mut rest = Vec::new();
+    let mut raw = Vec::new();
     while !args.is_empty() {
         let a = args.remove(0);
         let mut value = || (!args.is_empty()).then(|| args.remove(0));
-        match a.as_str() {
+        match text(a.clone()).as_str() {
             "-C" => {
                 repo = value()
                     .map(PathBuf::from)
@@ -56,7 +65,7 @@ fn run(mut args: Vec<String>) -> io::Result<ExitCode> {
             }
             "--stats" => stats = true,
             "--format" => {
-                json = match value().as_deref() {
+                json = match value().map(text).as_deref() {
                     Some("json") => true,
                     Some("text") => false,
                     _ => return Err(usage_err("--format needs `text` or `json`")),
@@ -64,15 +73,22 @@ fn run(mut args: Vec<String>) -> io::Result<ExitCode> {
             }
             "--limit" => {
                 limit = value()
-                    .and_then(|v| v.parse().ok())
+                    .and_then(|v| text(v).parse().ok())
                     .ok_or_else(|| usage_err("--limit needs a number"))?
             }
-            "--from" => from_file = Some(value().ok_or_else(|| usage_err("--from needs a path"))?),
+            "--from" => {
+                from_file = Some(text(
+                    value().ok_or_else(|| usage_err("--from needs a path"))?,
+                ))
+            }
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return Ok(ExitCode::SUCCESS);
             }
-            _ => rest.push(a),
+            arg => {
+                rest.push(arg.to_string());
+                raw.push(a);
+            }
         }
     }
     let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
@@ -96,7 +112,7 @@ fn run(mut args: Vec<String>) -> io::Result<ExitCode> {
     }
 
     let source = GitSource::open(&repo)?;
-    let tree = source.resolve_tree(cmd_args[0])?;
+    let tree = source.resolve_tree(&raw[1])?;
     let mut ix = Index::new(source, Store::open(&Store::default_root()?));
     let root = ix.derive(&tree)?;
     let mut out = io::stdout().lock();
@@ -228,7 +244,7 @@ fn run(mut args: Vec<String>) -> io::Result<ExitCode> {
             }
         }
         "item-diff" => {
-            let to = ix.source.resolve_tree(cmd_args[1])?;
+            let to = ix.source.resolve_tree(&raw[2])?;
             ix.derive(&to)?;
             let diff = query::item_diff(&mut ix, &tree, &to)?;
             if json {

@@ -2,6 +2,7 @@
 //! trait later, since both address objects by content hash.
 
 use std::{
+    ffi::OsStr,
     io::{self, BufRead, BufReader, Read, Write},
     path::Path,
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
@@ -78,15 +79,18 @@ impl GitSource {
     }
 
     /// Resolves any revision to the id of its root tree.
-    pub fn resolve_tree(&self, rev: &str) -> io::Result<ObjectId> {
+    pub fn resolve_tree(&self, rev: impl AsRef<OsStr>) -> io::Result<ObjectId> {
+        let rev = rev.as_ref();
+        let mut spec = rev.to_os_string();
+        spec.push("^{tree}");
         let out = git(&self.repo)
             .args(["rev-parse", "--verify", "--quiet", "--end-of-options"])
-            .arg(format!("{rev}^{{tree}}"))
+            .arg(spec)
             .output()?;
         if !out.status.success() {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
-                format!("unknown revision `{rev}`"),
+                format!("unknown revision `{}`", name_text(rev.as_encoded_bytes())),
             ));
         }
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
@@ -183,7 +187,7 @@ impl ObjectSource for GitSource {
                 return Err(bad());
             }
             let mode = &rest[..sp];
-            let name = entry_name(&rest[sp + 1..nul]);
+            let name = name_text(&rest[sp + 1..nul]);
             let oid: String = rest[nul + 1..nul + 1 + id_len]
                 .iter()
                 .map(|b| format!("{b:02x}"))
@@ -311,9 +315,9 @@ fn fetch(repo: &Path, remote: &str, ids: &[&str]) -> io::Result<Option<String>> 
     }))
 }
 
-/// A tree entry name as text. Bytes that are not UTF-8 become `\xNN`, so distinct names stay
-/// distinct; a lossy decoding would map them all to U+FFFD.
-fn entry_name(bytes: &[u8]) -> String {
+/// A tree entry name or an argument as text. Bytes that are not UTF-8 become `\xNN`, so
+/// distinct names stay distinct; a lossy decoding would map them all to U+FFFD.
+pub fn name_text(bytes: &[u8]) -> String {
     let mut name = String::with_capacity(bytes.len());
     for chunk in bytes.utf8_chunks() {
         name.push_str(chunk.valid());
