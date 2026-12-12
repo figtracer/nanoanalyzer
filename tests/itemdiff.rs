@@ -665,3 +665,27 @@ fn a_long_call_of_a_local_macro_does_not_overflow_the_stack() {
     );
     assert!(out.ends_with("# 1 files: 1501 added, 0 removed, 0 changed items\n"));
 }
+
+/// When a rule fails after a long repetition, the matcher backs off one iteration at a time,
+/// and at each step it copied the bindings of every iteration so far: time quadratic in the
+/// call, which the step budget does not bound. A 1 MB file of 200 such calls of 5000 tokens
+/// took 48 s to index in a release build. Each call here fails the first rule at its end and
+/// expands by the second.
+#[test]
+fn a_rule_that_fails_after_a_long_repetition_takes_linear_time() {
+    let calls = 100;
+    let toks: String = (0..2500).map(|i| format!("a{i} ")).collect();
+    let mut text = String::from(
+        "macro_rules! m { ($($t:tt)* ;) => { fn x() {} }; ($($t:tt)*) => { fn y() {} }; }\n",
+    );
+    for _ in 0..calls {
+        text += &format!("m! {{ {toks}}}\n");
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tx.send(outline::parse(text.as_bytes())).unwrap());
+    let o = rx
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .expect("the outline took over 20 s");
+    let names: Vec<&str> = o.generated.iter().map(|it| it.name.as_str()).collect();
+    assert_eq!(names, vec!["y"; calls]);
+}
