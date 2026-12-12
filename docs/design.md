@@ -63,8 +63,12 @@ header without its body, normalized so that one-line and multi-line layouts give
 The attribute hash also covers the attributes and doc comments of fields and variants, and the
 inner attributes of an item list, so a doc edit on a field is not a body change. A trailing
 comma before a closing bracket or the `>` of a generic list is not hashed, so rustfmt's
-reflows are not changes. The comma
-of a one-element tuple, `(x,)`, is hashed, because it changes the meaning. The outline
+reflows are not changes. The comma of a one-element tuple, `(x,)`, is hashed, because it
+changes the meaning. rustfmt also wraps a match arm or closure body in braces when it no longer
+fits, and adds or removes the `;` after a `return`, `break` or `continue` that ends a block
+(`trailing_semicolon`), so a match arm `=> { x }` hashes like `=> x,`, a closure `|v| { x }`
+like `|v| x`, and that `;` is not hashed. A block with a statement, an attribute, a label or a
+modifier such as `unsafe` or `async` keeps its braces. The outline
 also lists the `mod` declarations, the `use` edges (one per leaf of a use tree), the file-level
 code outside every item (each inner attribute, `extern crate`, macro call and extern block, with
 a label and a token hash), the items that calls of the file's own `macro_rules!` generate, and
@@ -103,6 +107,9 @@ every entry whose digest is the same on both sides.
 - Inside a macro's token tree the syntax is unknown, so a one-element tuple is recognized by
   shape: a parenthesized group with one comma at its end and no name, `>`, `)`, `]` or `!`
   right before it.
+  The braces of a match arm or closure and the `;` after a final `return` are kept there, so
+  rustfmt's layout changes inside macro arguments, such as a closure in `assert!(..)`, and
+  inside `macro_rules!` bodies count as body changes.
 - A call of a `macro_rules!` defined earlier in the same file, in the same module or an
   enclosing one, is expanded to list the items it generates, and `item-diff` compares them like
   written items. The expander handles literal tokens, groups, repetitions, and the fragments
