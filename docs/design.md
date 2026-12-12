@@ -123,11 +123,12 @@ the exact name sets of its subdirectories, so each node has a name record beside
   of the depth: 0.3 s for 10000 levels and about 20 s for 100000 in a release build. A path
   nests one level per segment, so a path of 50000 segments takes about 7 s. Deeper code can
   still overflow the stack.
-- Under an address-space limit (`ulimit -v`) where two 1 GB stacks do not fit, both threads
-  get the largest of 256, 64 and 16 MB that fits twice, and the command runs on the main
-  thread if none does. Smaller stacks hold less deeply nested code. The 256 MB thread of the
-  macro matcher may then not start either, and the matcher runs on the command thread, where
-  a long call can overflow the stack.
+- Under an address-space limit (`ulimit -v`), both threads get the largest of 1 GB, 256, 64
+  and 16 MB that fits twice with 256 MB more left free for the heap, and the command runs on
+  the main thread if none does. The macro matcher gets its 256 MB thread only if that fits
+  too; otherwise it runs on the command thread, where a long call can overflow the stack.
+  Smaller stacks hold less deeply nested code. A command whose heap outgrows the room left
+  still aborts with `memory allocation of N bytes failed`.
 - Each item holds its whole container path, so memory and the outline record grow with the
   square of the nesting of modules, impls and bodies: 4500 nested `mod` blocks, a 45 KB file,
   take 0.9 GB of memory and a 39 MB record to index.
