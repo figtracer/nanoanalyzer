@@ -650,3 +650,28 @@ fn refs_in_a_partial_clone_fetches_its_blobs_in_one_fetch() {
     );
     assert_eq!(p.fetches(), 1, "one fetch for the five files");
 }
+
+/// The prefetch skips blobs whose outline record exists. A damaged record (na-source-8) exists
+/// but reads as missing, so its blob was parsed again without being prefetched, and git fetched
+/// each such blob on its own from inside `cat-file`.
+#[test]
+fn damaged_records_in_a_partial_clone_are_prefetched() {
+    let p = Partial::new();
+    p.wrap_fetches("");
+    let store = TempDir::new().unwrap();
+    let want = stdout(&cli(&p.full, store.path(), &[], &["index", "HEAD~2"]));
+    let mut dirs = vec![store.path().to_path_buf()];
+    while let Some(d) = dirs.pop() {
+        for e in fs::read_dir(d).unwrap() {
+            let path = e.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else {
+                fs::write(&path, b"").unwrap();
+            }
+        }
+    }
+    let got = stdout(&cli(&p.clone, store.path(), &[], &["index", "HEAD~2"]));
+    assert_eq!(got, want);
+    assert_eq!(p.fetches(), 1, "one fetch for the five blobs");
+}
