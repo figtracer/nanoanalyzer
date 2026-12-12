@@ -562,3 +562,20 @@ fn refs_of_a_module_qualified_name_keep_bare_uses() {
     assert_eq!(ref_lines(&repo, "crate::net::connect"), all);
     assert_eq!(ref_lines(&repo, "crate::connect"), all);
 }
+
+#[test]
+fn defs_accepts_the_qualified_names_it_prints() {
+    let repo = Repo::new(&[(
+        "src/lib.rs",
+        "pub struct Wrap<T>(T);\nimpl<T: Clone> Wrap<T> {\n    pub fn get(&self) -> T { self.0.clone() }\n}\n\
+         impl<T> Default for Wrap<Vec<T>> {\n    fn default() -> Self { Wrap(Vec::new()) }\n}\n",
+    )]);
+    for hit in repo
+        .defs("get", None)
+        .into_iter()
+        .chain(repo.defs("default", None))
+    {
+        let name = hit.item.qualified_name();
+        assert_eq!(repo.defs_text(&name, None), [hit_text(&hit)], "{name}");
+    }
+}
