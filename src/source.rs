@@ -89,10 +89,16 @@ impl GitSource {
     }
 
     fn object(&mut self, id: &str, want: &str) -> io::Result<Vec<u8>> {
-        writeln!(self.stdin, "{id}")?;
-        self.stdin.flush()?;
+        // If cat-file has exited, the write fails with a broken pipe and the read sees end of
+        // file. Neither must look like a closed stdout, which the CLI treats as success.
+        let exited = || io::Error::other(format!("git cat-file exited while reading object {id}"));
+        writeln!(self.stdin, "{id}")
+            .and_then(|()| self.stdin.flush())
+            .map_err(|_| exited())?;
         let mut header = String::new();
-        self.stdout.read_line(&mut header)?;
+        if self.stdout.read_line(&mut header)? == 0 {
+            return Err(exited());
+        }
         let mut parts = header.split_whitespace();
         let (Some(_), Some(kind), Some(size)) = (parts.next(), parts.next(), parts.next()) else {
             return Err(io::Error::new(
@@ -104,7 +110,13 @@ impl GitSource {
             .parse()
             .map_err(|_| crate::codec::invalid("bad object size"))?;
         let mut data = vec![0; size + 1];
-        self.stdout.read_exact(&mut data)?;
+        self.stdout.read_exact(&mut data).map_err(|e| {
+            if e.kind() == io::ErrorKind::UnexpectedEof {
+                exited()
+            } else {
+                e
+            }
+        })?;
         data.pop();
         if kind != want {
             return Err(crate::codec::invalid(&format!(
@@ -285,7 +297,7 @@ fn fetch(repo: &Path, remote: &str, ids: &[&str]) -> io::Result<Option<String>> 
     drop(stdin);
     let out = child.wait_with_output()?;
     if out.status.success() {
-        written?;
+        written.map_err(|e| io::Error::other(format!("git fetch {remote}: {e}")))?;
         return Ok(None);
     }
     let err = String::from_utf8_lossy(&out.stderr);
