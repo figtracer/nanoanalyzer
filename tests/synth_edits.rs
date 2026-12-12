@@ -349,6 +349,31 @@ fn cases(src: &str, rng: &mut Rng, k: usize) -> Vec<Case> {
     for s in rng.sample(&arms, k) {
         keep("match arm block", s);
     }
+    // The comma after an arm whose body ends in a block is optional.
+    let block_arm_commas: Vec<Vec<Splice>> = nodes
+        .iter()
+        .filter(|n| n.kind() == MATCH_ARM && !in_tt(n))
+        .filter(|n| {
+            n.children()
+                .filter(|c| ast::Expr::can_cast(c.kind()))
+                .last()
+                .is_some_and(|e| {
+                    matches!(
+                        e.kind(),
+                        BLOCK_EXPR | IF_EXPR | MATCH_EXPR | LOOP_EXPR | WHILE_EXPR | FOR_EXPR
+                    )
+                })
+        })
+        .map(
+            |n| match n.children_with_tokens().find(|t| t.kind() == COMMA) {
+                Some(c) => vec![(usize::from(c.text_range().start()), 1, String::new())],
+                None => vec![(end(n), 0, ",".to_string())],
+            },
+        )
+        .collect();
+    for s in rng.sample(&block_arm_commas, k) {
+        keep("block arm comma", s);
+    }
     let closures: Vec<Vec<Splice>> = nodes
         .iter()
         .filter(|n| n.kind() == CLOSURE_EXPR && !in_tt(n))
@@ -806,6 +831,7 @@ fn synthetic_edits_give_the_right_changes() {
         "trailing comma removed",
         "item swap",
         "match arm block",
+        "block arm comma",
         "closure block",
         "final jump semicolon",
         "body token",
