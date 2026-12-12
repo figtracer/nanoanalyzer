@@ -643,3 +643,35 @@ fn refs_of_a_self_path_keep_self_paths() {
         ["src/lib.rs:3", "src/lib.rs:4"]
     );
 }
+
+#[test]
+fn refs_of_an_inline_module_item_keep_bare_uses() {
+    // An item of an inline module is imported and used bare, like one of a file module.
+    let repo = Repo::new(&[(
+        "src/lib.rs",
+        "mod net {\n    pub fn connect() {}\n}\nuse net::connect;\nfn main() {\n    connect();\n    net::connect();\n}\n",
+    )]);
+    assert_eq!(
+        ref_lines(&repo, "net::connect"),
+        [
+            "src/lib.rs:2",
+            "src/lib.rs:4",
+            "src/lib.rs:6",
+            "src/lib.rs:7"
+        ]
+    );
+}
+
+#[test]
+fn refs_of_a_body_item_keep_bare_uses() {
+    // An item inside a function body can only be used bare. The use is more than two lines
+    // below the definition, so the definition-site rule does not keep it.
+    let repo = Repo::new(&[(
+        "src/lib.rs",
+        "fn outer() {\n    fn helper() {}\n    let _ = 1;\n    let _ = 2;\n    helper();\n}\n",
+    )]);
+    assert_eq!(
+        ref_lines(&repo, "outer::helper"),
+        ["src/lib.rs:2", "src/lib.rs:5"]
+    );
+}
