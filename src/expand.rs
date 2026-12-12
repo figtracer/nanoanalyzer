@@ -10,12 +10,7 @@
 //! expansion: the call then defines no known items. The expansion never falls back to a later
 //! rule when it cannot tell where a fragment ends, since rustc may have taken the first one.
 
-use std::{
-    cell::Cell,
-    collections::BTreeMap,
-    rc::Rc,
-    sync::atomic::{AtomicBool, Ordering},
-};
+use std::{cell::Cell, collections::BTreeMap, rc::Rc};
 
 use ra_ap_syntax::{NodeOrToken, SyntaxElement, SyntaxKind, SyntaxNode};
 
@@ -313,21 +308,6 @@ type Binds = BTreeMap<String, Bind>;
 
 /// How many match steps one call may take before the expansion gives up.
 const STEP_BUDGET: u32 = 20_000;
-
-/// Stack of the thread that matches a call. The matcher recurses at each step, and a debug
-/// build takes a few kilobytes per step, so this holds [`STEP_BUDGET`] steps with room to
-/// spare. Only the pages it touches are used.
-pub const MATCH_STACK: usize = 256 << 20;
-
-/// Whether the matcher may run on a thread of its own. See [`set_match_thread`].
-static MATCH_THREAD: AtomicBool = AtomicBool::new(true);
-
-/// Lets the matcher run on a thread with a stack of [`MATCH_STACK`], or makes it run on the
-/// caller's thread. The CLI turns the thread off when the address space has no room for it
-/// beside the heap (`ulimit -v`), since the thread would take the room that the heap needs.
-pub fn set_match_thread(on: bool) {
-    MATCH_THREAD.store(on, Ordering::Relaxed);
-}
 
 struct Matcher {
     steps: Cell<u32>,
@@ -738,22 +718,10 @@ impl MacroRules {
     /// tried in order, as `macro_rules!` does. `None` if no rule matches, or if a rule that
     /// comes first cannot be checked, or if a fragment's end is uncertain.
     pub fn expand(&self, args: &SyntaxNode) -> Option<String> {
+        // The matcher recurses at each step, so the whole step budget needs a large stack.
+        // `outline::parse` runs on a thread whose stack holds it.
         let toks = token_trees(args);
-        if !MATCH_THREAD.load(Ordering::Relaxed) {
-            return self.expand_tokens(&toks);
-        }
-        // The matcher recurses at each step, so a long call can need more stack than the
-        // caller's thread has. It runs on a thread whose stack fits the whole step budget.
-        std::thread::scope(|s| {
-            std::thread::Builder::new()
-                .stack_size(MATCH_STACK)
-                .spawn_scoped(s, || self.expand_tokens(&toks))
-                .map(|t| t.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
-        })
-        .unwrap_or_else(|_| self.expand_tokens(&toks))
-    }
-
-    fn expand_tokens(&self, toks: &[Tt]) -> Option<String> {
+        let toks = toks.as_slice();
         let n = toks.len();
         let m = Matcher {
             steps: Cell::new(0),

@@ -139,7 +139,7 @@ where
 
 #[test]
 fn outline_of_sample_file() {
-    let o = outline::parse(SAMPLE.as_bytes());
+    let o = outline::parse(SAMPLE.as_bytes()).unwrap();
     let got: Vec<(Kind, String, u32, &str, &str)> = o
         .items
         .iter()
@@ -287,7 +287,7 @@ fn outline_of_sample_file() {
 
     assert_eq!(Outline::decode(&o.encode()).unwrap(), o);
     assert_eq!(
-        outline::parse(SAMPLE.as_bytes()).encode(),
+        outline::parse(SAMPLE.as_bytes()).unwrap().encode(),
         o.encode(),
         "pure function of the bytes"
     );
@@ -295,10 +295,11 @@ fn outline_of_sample_file() {
 
 #[test]
 fn signature_ignores_layout() {
-    let one = outline::parse(b"fn f<T>(a: u32, b: T) -> u32 where T: Clone { a }");
+    let one = outline::parse(b"fn f<T>(a: u32, b: T) -> u32 where T: Clone { a }").unwrap();
     let multi = outline::parse(
         b"fn f<T>(\n    a: u32,\n    b: T,\n) -> u32\nwhere\n    T: Clone,\n{\n    a\n}\n",
-    );
+    )
+    .unwrap();
     assert_eq!(
         one.items[0].signature,
         "fn f<T>(a: u32, b: T) -> u32 where T: Clone"
@@ -307,9 +308,9 @@ fn signature_ignores_layout() {
     assert_eq!(one.items[0].body_hash, multi.items[0].body_hash);
 
     // rustfmt's trailing commas in a multi-line call or field list do not change the body.
-    let one = outline::parse(b"fn f() { g(a, b) }\nenum E { B { x: u8 } }");
+    let one = outline::parse(b"fn f() { g(a, b) }\nenum E { B { x: u8 } }").unwrap();
     let multi =
-        outline::parse(b"fn f() {\n    g(\n        a,\n        b,\n    )\n}\nenum E {\n    B {\n        x: u8,\n    },\n}\n");
+        outline::parse(b"fn f() {\n    g(\n        a,\n        b,\n    )\n}\nenum E {\n    B {\n        x: u8,\n    },\n}\n").unwrap();
     assert_eq!(one.items[0].body_hash, multi.items[0].body_hash);
     assert_eq!(one.items[1].body_hash, multi.items[1].body_hash);
 }
@@ -1103,11 +1104,14 @@ fn cli_json_output() {
 
 /// The parser recurses with the nesting of the code. On the 8 MB main thread, a file with
 /// 10000 nested parentheses overflowed the stack, and the abort stopped every command on the
-/// repository, since each command derives the whole tree.
+/// repository, since each command derives the whole tree. Files that nest over
+/// `nesting::MAX_NESTING` are now refused before parsing (see
+/// `code_nested_over_the_limit_fails_with_one_line`), so this checks the deepest parentheses
+/// under the limit; 10000 is over it.
 #[test]
 fn deeply_nested_code_does_not_overflow_the_stack() {
     let repo = Repo::new();
-    let n = 10_000;
+    let n = 4_000;
     repo.write(
         "src/lib.rs",
         &format!(
@@ -1137,18 +1141,53 @@ fn deeply_nested_code_does_not_overflow_the_stack() {
     );
 }
 
+/// Code that nests over `nesting::MAX_NESTING` is refused before parsing with one line that
+/// names the file and the line where it nests deepest, and the command exits with status 1.
+#[test]
+fn code_nested_over_the_limit_fails_with_one_line() {
+    let repo = Repo::new();
+    let n = 10_000;
+    repo.write("src/a.rs", "pub fn a() {}\n");
+    repo.write(
+        "src/deep/lib.rs",
+        &format!(
+            "pub fn f() -> u8 {{\n    {}1{}\n}}\n",
+            "(".repeat(n),
+            ")".repeat(n)
+        ),
+    );
+    repo.commit();
+    let store = TempDir::new().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_nanoanalyzer"))
+        .arg("-C")
+        .arg(repo.path())
+        .args(["outline", "HEAD", "src/a.rs"])
+        .env("NANOANALYZER_STORE", store.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        "nanoanalyzer: src/deep/lib.rs:2: code nests too deeply to parse \
+         (nesting 10009, limit 4096)\n"
+    );
+}
+
 /// `ra_ap_syntax` frees each parse tree on a thread of its own, which it starts with the
 /// default stack size, and freeing a tree recurses with its depth. That thread holds the last
 /// reference to a tree when the tree is parsed and used while the thread sleeps between its
 /// batches, so a deep tree overflowed the 2 MB stack of that thread and aborted the command,
-/// even though the command thread has a 1 GB stack. Files of 5000 nested blocks parse within
-/// one sleep of that thread, and a large file after them keeps the run going until that thread
-/// frees them. 20000 levels overflowed in a release build.
+/// even though the command thread had a 1 GB stack. Files of 4000 nested blocks, near
+/// `nesting::MAX_NESTING`, parse within one sleep of that thread, and a large file after them
+/// keeps the run going until that thread frees them. 20000 levels overflowed in a release
+/// build; at 4000 the 2 MB default holds the tree, also in a test build, where the parser and
+/// rowan are optimized (see `Cargo.toml`).
 #[test]
 fn deep_trees_are_freed_without_overflowing_the_stack() {
     let repo = Repo::new();
     repo.write("src/a.rs", "pub fn a() {}\n");
-    let n = 5_000;
+    let n = 4_000;
     let deep = format!("pub fn f() {{ {}{} }}\n", "{ ".repeat(n), "} ".repeat(n));
     for i in 0..10 {
         repo.write(&format!("src/b{i}.rs"), &deep);
@@ -1178,13 +1217,13 @@ fn deep_trees_are_freed_without_overflowing_the_stack() {
 /// The tree that a call of a local macro expands to is parsed in `outline`, and its `Parse` is
 /// dropped while it holds the last reference, so `ra_ap_syntax` always frees that tree on its
 /// own thread, whatever the timing. A large file after it keeps the run going until that thread
-/// wakes. This fails if that thread has the default stack, for example after an update of
-/// `ra_ap_syntax` that starts it in another way.
+/// wakes. The expansion nests 4000 deep, near `nesting::MAX_NESTING`, so this fails if that
+/// thread cannot free the deepest tree that the limit admits.
 #[test]
 fn a_deep_macro_expansion_is_freed_without_overflowing_the_stack() {
     let repo = Repo::new();
     repo.commit();
-    let n = 5_000;
+    let n = 4_000;
     repo.write(
         "src/m.rs",
         &format!(
@@ -1225,16 +1264,16 @@ fn a_deep_macro_expansion_is_freed_without_overflowing_the_stack() {
 }
 
 /// Under an address-space limit (`ulimit -v`), a thread with a 1 GB stack may not start. Each
-/// command runs on such a thread, and the thread on which `ra_ap_syntax` frees trees took
+/// command ran on such a thread, and the thread on which `ra_ap_syntax` frees trees took
 /// another 1 GB first, so every command failed below about 2.1 GB. The deep macro expansion is
-/// freed on that thread, so the run also checks that its stack holds what the command thread
+/// freed on that thread, so the run also checks that its stack holds what the parse thread
 /// parses. Linux only: macOS does not enforce `ulimit -v`.
 #[cfg(target_os = "linux")]
 #[test]
 fn commands_run_under_an_address_space_limit() {
     let repo = Repo::new();
     repo.write("src/a.rs", "pub fn a() {}\n");
-    let n = 5_000;
+    let n = 4_000;
     repo.write(
         "src/m.rs",
         &format!(
@@ -1329,13 +1368,14 @@ fn commands_keep_room_for_the_heap_under_an_address_space_limit() {
     assert!(failed.is_empty(), "{failed:#?}");
 }
 
-/// Below the limits where a command thread fits, the command ran on the main thread, but the
+/// Below the limits where a command thread fit, the command ran on the main thread, but the
 /// thread on which `ra_ap_syntax` frees trees kept the 2 MB default stack. The tree of a macro
 /// expansion is always freed on that thread, and an expansion holding a path of 8000 segments
-/// parses on the 8 MB main thread but overflowed the 2 MB thread, so the command aborted where
-/// f11addb gave a one-line error. Every limit from 40 to 280 MB, in 40 MB steps, must give the
-/// digest of an unlimited run or a one-line error, and the main thread must run the command at
-/// one of them at least.
+/// parsed on the 8 MB main thread but overflowed the 2 MB thread, so the command aborted where
+/// f11addb gave a one-line error. A path of 8000 segments is now over `nesting::MAX_NESTING`,
+/// so the expansion holds the longest path under it. Every limit from 40 to 280 MB, in 40 MB
+/// steps, must give the digest of an unlimited run or a one-line error, and the command must
+/// run at one of them at least.
 #[cfg(target_os = "linux")]
 #[test]
 fn commands_on_the_main_thread_fail_cleanly_under_an_address_space_limit() {
@@ -1345,7 +1385,7 @@ fn commands_on_the_main_thread_fail_cleanly_under_an_address_space_limit() {
         "src/m.rs",
         &format!(
             "macro_rules! m {{ ($($t:tt)*) => {{ pub fn g() $($t)* }}; }}\nm!({{ a{}; }});\n",
-            "::a".repeat(8_000)
+            "::a".repeat(1_300)
         ),
     );
     repo.commit();

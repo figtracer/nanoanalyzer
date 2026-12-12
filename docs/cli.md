@@ -26,6 +26,12 @@ other queries it prints how many symbol tree nodes, outlines and source blobs th
 `--format json` prints one JSON object on one line for `index`, `defs`, `refs` and `item-diff`.
 See [JSON output](#json-output). Other commands reject it.
 
+On an error, a command prints one line that starts with `nanoanalyzer: ` to stderr and exits
+with status 1. A `.rs` file that nests deeper than the parser can take stops every command
+that derives it, for example `nanoanalyzer: src/deep.rs:2: code nests too deeply to parse
+(nesting 10009, limit 4096)`. The limit is far above real code; see
+[design](design.md#limits).
+
 ## Examples
 
 On a clone of [runq](https://github.com/figtracer/runq):
