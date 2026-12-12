@@ -78,10 +78,11 @@ pub fn defs<S: ObjectSource>(
     name: &str,
     from: Option<&str>,
 ) -> io::Result<Vec<DefHit>> {
-    let segs: Vec<&str> = name
-        .split("::")
-        .filter(|s| !s.is_empty())
-        .map(unraw)
+    // Qualifier segments name their type: `Wrap` for `Wrap<T>` and `<Wrap as Default>`, so
+    // the qualified names that `defs` prints work as queries.
+    let segs: Vec<&str> = split_path(name)
+        .into_iter()
+        .map(|s| unraw(segment_key(s)))
         .collect();
     let Some((&last, qualifier)) = segs.split_last() else {
         return Ok(Vec::new());
@@ -342,7 +343,7 @@ pub fn refs<S: ObjectSource>(
     tree: &str,
     ident: &str,
 ) -> io::Result<Vec<RefHit>> {
-    let segs: Vec<&str> = ident.split("::").filter(|s| !s.is_empty()).collect();
+    let segs = split_path(ident);
     let Some((&last, qualifier)) = segs.split_last() else {
         return Ok(Vec::new());
     };
@@ -967,6 +968,32 @@ fn owner_types(item: &Item) -> impl Iterator<Item = &str> {
         .into_iter()
         .flatten()
         .map(|s| unraw(segment_key(s)))
+}
+
+/// The segments of a path, split at `::` outside angle brackets, without empty ones:
+/// `<Foo as a::Tr>::x` is `<Foo as a::Tr>` and `x`.
+fn split_path(path: &str) -> Vec<&str> {
+    let mut segs = Vec::new();
+    let (mut depth, mut start) = (0usize, 0);
+    let b = path.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'<' => depth += 1,
+            b'>' if i == 0 || b[i - 1] != b'-' => depth = depth.saturating_sub(1),
+            b':' if depth == 0 && b.get(i + 1) == Some(&b':') => {
+                segs.push(path[start..i].trim());
+                i += 2;
+                start = i;
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    segs.push(path[start..].trim());
+    segs.retain(|s| !s.is_empty());
+    segs
 }
 
 /// An identifier without its raw `r#` prefix.
