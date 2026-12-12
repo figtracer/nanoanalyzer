@@ -70,14 +70,19 @@ pub struct DefHit {
 
 /// Definitions named by `name`, which may be qualified (`a::b::Name`). With `from`, the `use`
 /// edges of that file rank the candidates. The resolution is heuristic: it maps file paths to
-/// module paths by the `src/` layout and follows neither re-exports nor macros.
+/// module paths by the `src/` layout and follows neither re-exports nor macros. A raw
+/// identifier matches with or without its `r#` prefix.
 pub fn defs<S: ObjectSource>(
     ix: &mut Index<S>,
     tree: &str,
     name: &str,
     from: Option<&str>,
 ) -> io::Result<Vec<DefHit>> {
-    let segs: Vec<&str> = name.split("::").filter(|s| !s.is_empty()).collect();
+    let segs: Vec<&str> = name
+        .split("::")
+        .filter(|s| !s.is_empty())
+        .map(unraw)
+        .collect();
     let Some((&last, qualifier)) = segs.split_last() else {
         return Ok(Vec::new());
     };
@@ -94,9 +99,9 @@ pub fn defs<S: ObjectSource>(
     {
         let (krate, module) = module_path(from);
         for u in ix.outline(&blob)?.uses {
-            let path: Vec<&str> = u.path.split("::").collect();
+            let path: Vec<&str> = u.path.split("::").map(unraw).collect();
             let leaf = path.last().copied().unwrap_or_default();
-            if !u.glob && u.alias.as_deref().unwrap_or(leaf) != last {
+            if !u.glob && u.alias.as_deref().map_or(leaf, unraw) != last {
                 continue;
             }
             let base: Vec<String> = module.iter().chain(&u.container).cloned().collect();
@@ -134,20 +139,18 @@ pub fn defs<S: ObjectSource>(
     for (path, blob) in ix.files(tree)? {
         let (krate, module) = module_path(&path);
         for item in ix.outline(&blob)?.items {
-            if item.name != last || matches!(item.kind, Kind::Use | Kind::Impl) {
+            if unraw(&item.name) != last || matches!(item.kind, Kind::Use | Kind::Impl) {
                 continue;
             }
             let full: Vec<&str> = module
                 .iter()
                 .map(String::as_str)
-                .chain(item.container.iter().map(|s| segment_key(s)))
+                .chain(item.container.iter().map(|s| unraw(segment_key(s))))
                 .collect();
             if !qualifier.is_empty() && !full.ends_with(&qualifier) {
                 continue;
             }
-            let by_use = targets
-                .iter()
-                .find(|t| t.matches(&krate, &full, &item.name));
+            let by_use = targets.iter().find(|t| t.matches(&krate, &full, last));
             let (rank, reason) = if from == Some(path.as_str()) {
                 (0, "same file")
             } else if let Some(t) = by_use {
@@ -226,7 +229,7 @@ pub fn refs<S: ObjectSource>(
     tree: &str,
     ident: &str,
 ) -> io::Result<Vec<RefHit>> {
-    let ident = ident.trim_start_matches("r#");
+    let ident = unraw(ident);
     let mut hits = Vec::new();
     for (path, blob) in ix.files(tree)? {
         if !ix.outline(&blob)?.mentions(ident) {
@@ -715,6 +718,11 @@ fn segment_key(seg: &str) -> &str {
         .unwrap_or(seg);
     let ty = ty.split('<').next().unwrap_or(ty);
     ty.rsplit("::").next().unwrap_or(ty).trim()
+}
+
+/// An identifier without its raw `r#` prefix.
+fn unraw(s: &str) -> &str {
+    s.strip_prefix("r#").unwrap_or(s)
 }
 
 fn is_subsequence(needle: &str, hay: &str) -> bool {

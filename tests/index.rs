@@ -893,6 +893,36 @@ fn refs_and_defs() {
 }
 
 #[test]
+fn defs_raw_identifiers_and_missing_from_file() {
+    let repo = Repo::new();
+    let store = TempDir::new().unwrap();
+    repo.write("src/lib.rs", "pub fn r#match() {}\nfn c() { r#match(); }\n");
+    let tree = repo.commit();
+    let mut ix = repo.index(store.path());
+    ix.derive(&tree).unwrap();
+    for name in ["match", "r#match", "crate::r#match"] {
+        let defs = query::defs(&mut ix, &tree, name, None).unwrap();
+        assert_eq!(defs.len(), 1, "{name}");
+        assert_eq!(defs[0].item.name, "r#match");
+    }
+
+    // A `--from` file that does not exist is a warning, not a silent no-op.
+    let out = Command::new(env!("CARGO_BIN_EXE_nanoanalyzer"))
+        .arg("-C")
+        .arg(repo.path())
+        .args(["defs", "HEAD", "match", "--from", "src/nope.rs"])
+        .env("NANOANALYZER_STORE", store.path())
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        "nanoanalyzer: warning: no .rs file `src/nope.rs` at HEAD; ranking without --from\n"
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("src/lib.rs:1  fn r#match"));
+}
+
+#[test]
 fn cli_item_diff_and_outline() {
     let repo = Repo::new();
     let store = TempDir::new().unwrap();

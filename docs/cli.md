@@ -13,7 +13,7 @@ the store are read and parsed.
 | `index <rev>` | Root digest of the symbol tree. |
 | `outline <rev> <path>` | Items of one file with line, nesting, signature and first doc line. |
 | `symbols <rev> <query> [--limit N]` | Items whose name matches: exact, prefix, substring, then subsequence. Ignores case. |
-| `defs <rev> <name> [--from <path>]` | Items named `name` (it can be qualified, for example `net::Config`), ranked. Heuristic: see [design](design.md#limits). |
+| `defs <rev> <name> [--from <path>]` | Items named `name` (it can be qualified, for example `net::Config`), ranked. A raw identifier matches with or without `r#`. If the `--from` file does not exist at `<rev>`, a warning goes to stderr and the ranking does not use it. Heuristic: see [design](design.md#limits). |
 | `refs <rev> <ident>` | Files whose identifier set contains `ident`, then each line where it is an identifier token. Syntactic candidates, not resolved. |
 | `item-diff <from> <to>` | Items added (`+`), removed (`-`) and changed (`~`), file-level code, and `use` edges, grouped by file. See [item-diff output](#item-diff-output). |
 

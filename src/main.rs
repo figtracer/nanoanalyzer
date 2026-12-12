@@ -115,6 +115,14 @@ fn run(mut args: Vec<String>) -> io::Result<ExitCode> {
             }
         }
         "defs" => {
+            if let Some(f) = &from_file
+                && ix.find_file(&tree, f)?.is_none()
+            {
+                eprintln!(
+                    "nanoanalyzer: warning: no .rs file `{f}` at {}; ranking without --from",
+                    cmd_args[0]
+                );
+            }
             let hits = query::defs(&mut ix, &tree, cmd_args[1], from_file.as_deref())?;
             writeln!(
                 out,
