@@ -63,3 +63,16 @@ fn one_element_tuple_comma_is_a_change() {
                  pub fn s(x: (u8, u16,)) {}\n";
     assert_eq!(changes(before, after), Vec::<String>::new());
 }
+
+#[test]
+fn trailing_comma_in_generic_lists_is_not_a_change() {
+    // rustfmt's layout for long generic lists ends them with `,` before `>`.
+    let one = "impl<A: Clone, B: Clone> Foo<A, B> {\n    \
+               fn f(&self) -> HashMap<A, B> {\n        todo!()\n    }\n}\n\
+               type T = HashMap<Aaaa, Bbbb>;\n";
+    let multi = "impl<\n    A: Clone,\n    B: Clone,\n> Foo<A, B>\n{\n    \
+                 fn f(\n        &self,\n    ) -> HashMap<\n        A,\n        B,\n    > {\n        \
+                 todo!()\n    }\n}\n\
+                 type T = HashMap<\n    Aaaa,\n    Bbbb,\n>;\n";
+    assert_eq!(changes(one, multi), Vec::<String>::new());
+}
