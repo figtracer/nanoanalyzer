@@ -324,3 +324,77 @@ fn replace_objects_do_not_leak_into_the_store() {
     // A record must match its id, so `a` reads the blob without its replacement too.
     assert_eq!(in_a, "    1  pub fn real()\n");
 }
+
+/// A commit whose root tree is built from `(name bytes, content)` pairs, on top of `parent`.
+fn commit_raw(repo: &Path, files: &[(&[u8], &str)], parent: Option<&str>) -> String {
+    use std::io::Write;
+    let mut list = Vec::new();
+    for (name, text) in files {
+        let path = repo.join(".git/blob.tmp");
+        fs::write(&path, text).unwrap();
+        let id = git(repo, &["hash-object", "-w", path.to_str().unwrap()]);
+        write!(list, "100644 blob {id}\t").unwrap();
+        list.extend_from_slice(name);
+        list.push(0);
+    }
+    let mut mktree = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["mktree", "-z"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    mktree.stdin.take().unwrap().write_all(&list).unwrap();
+    let out = mktree.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let tree = String::from_utf8(out.stdout).unwrap().trim().to_string();
+    let mut args = vec!["commit-tree", tree.as_str(), "-m", "c"];
+    if let Some(p) = parent {
+        args.extend(["-p", p]);
+    }
+    git(repo, &args)
+}
+
+/// Tree entry names that are not UTF-8 were decoded lossily, so `n\xff.rs` and `n\xfe.rs` were
+/// both `n\u{fffd}.rs`. The two files then had one path, and `item-diff` missed the change to
+/// one of them.
+#[test]
+fn non_utf8_names_stay_distinct() {
+    let dir = TempDir::new().unwrap();
+    let repo = dir.path();
+    git(repo, &["init", "-q", "-b", "main"]);
+    let c1 = commit_raw(
+        repo,
+        &[
+            (b"n\xff.rs", "pub fn a() {}\n"),
+            (b"n\xfe.rs", "pub fn b1() {}\n"),
+        ],
+        None,
+    );
+    let c2 = commit_raw(
+        repo,
+        &[
+            (b"n\xff.rs", "pub fn a() {}\n"),
+            (b"n\xfe.rs", "pub fn b2() {}\n"),
+        ],
+        Some(&c1),
+    );
+    let store = TempDir::new().unwrap();
+    assert_eq!(
+        stdout(&cli(repo, store.path(), &[], &["item-diff", &c1, &c2])),
+        "n\\xfe.rs (modified)\n  \
+         - fn b1  pub fn b1()\n  \
+         + fn b2  pub fn b2()\n\
+         # 1 files: 1 added, 1 removed, 0 changed items\n"
+    );
+    assert_eq!(
+        stdout(&cli(
+            repo,
+            store.path(),
+            &[],
+            &["outline", &c2, "n\\xff.rs"]
+        )),
+        "    1  pub fn a()\n"
+    );
+}
