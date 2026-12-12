@@ -108,7 +108,10 @@ every entry whose digest is the same on both sides.
 - Inside a macro's token tree the syntax is unknown, so a one-element tuple is recognized by
   shape: a parenthesized group with one comma at its end and no name, `>`, `)`, `]` or `!`
   right before it. The `>` of `->` or `=>` does not count. A `>` there is a plain token, so a
-  comma before it is hashed.
+  comma before it is hashed. Other trailing commas in macro arguments are not hashed, because
+  rustfmt adds them to a vertical layout, so a macro whose rules tell `m!(x)` from `m!(x,)`
+  hides that edit (test `trailing_comma_in_macro_arguments_that_the_macro_distinguishes_is_a_change`,
+  ignored).
   The braces of a match arm or closure and the `;` after a final `return` are kept there, so
   rustfmt's layout changes inside macro arguments, such as a closure in `assert!(..)`, and
   inside `macro_rules!` bodies count as body changes.

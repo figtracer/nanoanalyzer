@@ -562,3 +562,14 @@ fn a_macro_is_expanded_only_in_its_textual_scope() {
                impl Foo {\n        m!(b);\n    }\n    mod y {\n        m!(c);\n    }\n}\n";
     assert_eq!(generated(src), ["x::a", "x::Foo::b", "x::y::c"]);
 }
+
+#[test]
+#[ignore = "known limit: a trailing comma in macro arguments is not hashed, see docs/design.md"]
+fn trailing_comma_in_macro_arguments_that_the_macro_distinguishes_is_a_change() {
+    // rustfmt adds a trailing comma when it lays out macro arguments vertically, so the hash
+    // leaves it out. A macro whose rules tell `(x)` from `(x,)` then hides the edit.
+    let before = "macro_rules! m { ($a:expr) => { 1 }; ($a:expr,) => { 2 }; }\n\
+                  fn f() -> u8 { m!(x) }\n";
+    let after = before.replace("m!(x)", "m!(x,)");
+    assert_eq!(changes(before, &after), ["~f s=false b=true a=false"]);
+}
