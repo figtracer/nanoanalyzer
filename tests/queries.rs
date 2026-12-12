@@ -361,3 +361,25 @@ fn defs_follows_a_use_path_into_a_crate_whose_dir_has_another_name() {
     assert_eq!(hits[0].reason, "use path in a crate of another name");
     assert_eq!(hits.len(), 3);
 }
+
+#[test]
+fn defs_prefers_members_of_types_the_from_file_imports() {
+    let repo = Repo::new(&[
+        (
+            "src/a.rs",
+            "pub struct Alpha;\nimpl Alpha {\n    pub fn len(&self) -> usize { 0 }\n}\n",
+        ),
+        (
+            "src/b.rs",
+            "pub struct Beta;\nimpl Beta {\n    pub fn len(&self) -> usize { 0 }\n}\n",
+        ),
+        (
+            "src/main.rs",
+            "use crate::b::Beta;\nfn main() { Beta.len(); }\n",
+        ),
+    ]);
+    let hits = repo.defs("len", Some("src/main.rs"));
+    assert_eq!(hit_text(&hits[0]), "src/b.rs:3 fn Beta::len");
+    assert_eq!(hits[0].reason, "member of an imported name");
+    assert_eq!(hit_text(&hits[1]), "src/a.rs:3 fn Alpha::len");
+}
