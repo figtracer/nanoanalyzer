@@ -1,0 +1,54 @@
+# Holdout use sites for `defs NAME --from FILE` on reth at 808f8352dd, kept apart from the
+# tuning sample. `draw.py` drew use sites with seed 20261212; each draw was resolved by hand
+# from the imports and the code, and the first 30 draws whose use resolves to a definition
+# in the repository were kept (draws 1 to 89). The draw command, from this
+# directory, was `python3 draw.py ../reth 808f8352dd817d6f7ed9b5479f178477c5f16375 20261212 100 ../sample-reth.tsv`.
+# The other draws are listed here with the reason:
+#   1 Some: std. 4 format: std macro. 5 Err: std. 6 chain_events: local variable. 7 f: closure
+#   parameter. 8 guard: local. 9 event_stream: local. 10 header: local. 13 Db: evm2::evm::Db,
+#   evm2 is an external crate. 17 request: a field definition, not a use. 18 ip: std method. 19
+#   peer_id: struct literal shorthand, both a local and a field. 20 Option: std. 26 file_path:
+#   field definition. 27 Debug: std. 28 builder: closure parameter. 29 _supported: parameter. 30
+#   assert: std. 31 fmt: std module. 32 B256: external (alloy). 34 BlockBody: the trait is not
+#   in reth at this revision. 35 err: closure parameter. 36 proof: local. 37 context: local in
+#   quote!. 39 prune_count: struct literal shorthand. 40 client: local. 42 Timeout: variant
+#   definition. 44 unwrap: std. 46 Context: std. 47 drop: std. 48 Service: external (tower). 50
+#   transaction: external module (alloy_consensus). 51 tree_state: local. 52 unwrap: std. 53
+#   prefix_set: local. 54 N: generic. 57 Url: external. 62 notifications_count: field
+#   definition. 63 H: generic. 64 writer: local. 65 N: generic. 66 gas_used: field definition.
+#   67 Formatter: std. 68 parent_beacon_block_root: field of an external header. 70 F: generic.
+#   73 Err: std. 74 clone: std. 75 vec: std. 77 finish: std. 79 Bytes: external. 80 provider:
+#   local. 81 B: generic. 82 EthApiError: name already drawn. 83 datadir: local. 84 assert: std.
+#   85 Chain: reth_chainspec re-exports alloy_chains::Chain. 86 actual: local. 87 core: external
+#   (jsonrpsee). 88 format: std.
+# name	from_file	use_line	def_path	def_line	reasoning
+result	crates/ethereum/node/tests/e2e/prestate.rs	101	crates/ethereum/node/tests/e2e/prestate.rs	97	snapshot.result: snapshot is the local struct Snapshot declared inside expected_snapshot_frame (line 95); result is its field.
+PipelineTarget	crates/engine/tree/src/backfill.rs	178	crates/stages/types/src/lib.rs	30	imported from reth_stages_api, which re-exports reth_stages_types::PipelineTarget; the enum is defined in stages/types.
+ArenaSparseNode	crates/trie/sparse/src/arena/mod.rs	2329	crates/trie/sparse/src/arena/nodes.rs	144	use nodes::{ArenaSparseNode, ..} at line 15; nodes.rs declares the enum.
+record_results	crates/engine/tree/src/tree/txpool_prewarm/mod.rs	124	crates/engine/tree/src/tree/txpool_prewarm/mod.rs	41	self.record_results inside an impl of Handle; the field is declared in struct Handle (line 31).
+DatabaseStorageProof	crates/trie/db/src/lib.rs	19	crates/trie/db/src/proof.rs	32	pub use proof::{DatabaseProof, DatabaseStorageProof}; proof.rs declares the trait.
+read_to_string	crates/storage/db/src/lockfile.rs	146	crates/fs-util/src/lib.rs	220	called as reth_fs_util::read_to_string; reth_fs_util is crates/fs-util.
+builder	crates/cli/commands/src/p2p/bootnode.rs	341	crates/net/discv5/src/config.rs	343	Config::builder with Config imported from reth_discv5 (pub use config::Config); impl Config declares fn builder.
+WORKER_STACK_SIZE	testing/ef-tests/src/case.rs	82	testing/ef-tests/src/case.rs	17	const declared in the same file.
+V5	crates/payload/primitives/src/lib.rs	393	crates/payload/primitives/src/lib.rs	667	EngineApiMessageVersion::V5; the enum is declared in the same file.
+http_api	crates/node/core/tests/default_rpc_server_args.rs	27	crates/node/core/src/args/rpc_server.rs	560	args is RpcServerArgs (line 25 parses CommandParser::<RpcServerArgs>); its field http_api is at line 560 (line 76 is DefaultRpcServerArgs).
+assert_block_import	examples/bsc-p2p/src/block_import/service.rs	252	examples/bsc-p2p/src/block_import/service.rs	364	method of the test fixture declared in the same file.
+REPUTATION_UNIT	crates/net/network-types/src/peers/reputation.rs	19	crates/net/network-types/src/peers/reputation.rs	7	const declared in the same file.
+SOFT_LIMIT_COUNT_HASHES_IN_NEW_POOLED_TRANSACTIONS_BROADCAST_MESSAGE	crates/net/network/src/transactions/announcement.rs	3	crates/net/eth-wire-types/src/broadcast.rs	24	use super::constants::X; constants.rs only re-exports it from reth_eth_wire, whose definition is in eth-wire-types/broadcast.rs.
+settings	crates/rpc/rpc/src/eth/core.rs	409	crates/rpc/rpc/src/eth/core.rs	225	self.settings in impl EthApiInner (line 326); field of struct EthApiInner (line 215).
+hashed_factory	crates/snap-sync/src/session.rs	137	crates/snap-sync/src/test_utils.rs	122	use crate::test_utils::{.., hashed_factory, ..} in the snap-sync crate.
+StageId	crates/cli/commands/src/stage/drop.rs	179	crates/stages/types/src/id.rs	10	use reth_stages::StageId; reth_stages re-exports reth_stages_types::StageId (not the db-api type alias of the same name).
+Transaction	crates/evm/evm/src/sender_recovery.rs	165	crates/ethereum/primitives/src/lib.rs	24	use reth_ethereum_primitives::{Transaction, ..} in the test module; a type alias there.
+pauses	crates/engine/tree/src/tree/txpool_prewarm/worker.rs	315	crates/engine/tree/src/tree/txpool_prewarm/worker.rs	58	self.pauses in impl Worker; field of struct Worker (line 42).
+ChainSpec	crates/ethereum/evm/src/lib.rs	20	crates/chainspec/src/spec.rs	409	use reth_chainspec::ChainSpec; struct in chainspec/spec.rs.
+TableObject	crates/storage/libmdbx-rs/src/cursor.rs	264	crates/storage/libmdbx-rs/src/codec.rs	6	use crate::{.., TableObject, ..}; the trait is in codec.rs.
+snap_2	crates/net/eth-wire/src/capability.rs	635	crates/net/eth-wire-types/src/capability.rs	139	Capability::snap_2 with Capability from crate:: (re-export of reth_eth_wire_types); impl Capability (line 77) declares it. Protocol::snap_2 in protocol.rs is another type.
+EthereumPayloadBuilder	crates/ethereum/node/tests/e2e/executor_replay.rs	168	crates/ethereum/node/src/payload.rs	17	use reth_node_ethereum::{.., EthereumPayloadBuilder, ..}; reth_node_ethereum is crates/ethereum/node. Not the generic builder in ethereum/payload.
+NetworkConfig	examples/network-proxy/src/main.rs	27	crates/net/network/src/config.rs	45	imported through reth_ethereum::network, which re-exports reth_network::NetworkConfig.
+NodeRecord	crates/net/network/src/trusted_peers_resolver.rs	21	crates/net/peers/src/node_record.rs	37	use reth_network_peers::NodeRecord; reth_network_peers is crates/net/peers.
+rng_secret_key	examples/network/src/main.rs	14	crates/net/network/src/config.rs	39	reth_ethereum::network::config::rng_secret_key is reth_network::config; not the reth_cli_util function of the same name.
+InsertPayloadError	crates/engine/tree/src/tree/types.rs	3	crates/engine/tree/src/tree/error.rs	128	use crate::tree::{error::InsertPayloadError, ..}.
+tables	crates/trie/db/src/lib.rs	20	crates/storage/db-api/src/lib.rs	81	reth_db_api::tables is the module declared by pub mod tables in db-api/src/lib.rs.
+EthApiError	crates/rpc/rpc/src/trace.rs	401	crates/rpc/rpc-eth-types/src/error/mod.rs	56	use reth_rpc_eth_types::{.., error::EthApiError, ..}.
+INCREMENT_SELECTOR	crates/stages/stages/tests/pipeline.rs	319	crates/stages/stages/tests/pipeline.rs	64	const declared in the same file.
+address	crates/net/peers/src/node_record.rs	107	crates/net/peers/src/node_record.rs	39	Self { address: .. } in impl NodeRecord; field of struct NodeRecord.
