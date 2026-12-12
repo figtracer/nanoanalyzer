@@ -767,3 +767,60 @@ fn revisions_follow_replace_grafts() {
          # 1 files: 1 added, 1 removed, 0 changed items\n"
     );
 }
+
+/// Git reads a tree entry's mode by its file type bits (`canon_mode`): `040000` (zero-padded,
+/// written by some old tools) is a directory, and `100664` (written by early git) is a regular
+/// file. `git ls-tree`, `checkout` and `diff` show both; `git fsck` only warns about the first.
+/// The tree parser matched the exact text `40000`, `100644` or `100755` and skipped the rest,
+/// so such files and whole directories were silently left out of the index.
+#[test]
+fn tree_modes_are_read_as_git_reads_them() {
+    use std::io::Write;
+    let dir = TempDir::new().unwrap();
+    let repo = dir.path();
+    git(repo, &["init", "-q", "-b", "main"]);
+    let hash = |text: &str| {
+        let path = repo.join(".git/blob.tmp");
+        fs::write(&path, text).unwrap();
+        git(repo, &["hash-object", "-w", path.to_str().unwrap()])
+    };
+    let inner = hash("pub fn inner() {}\n");
+    let old = hash("pub fn old_mode() {}\n");
+    let sub = commit_raw(repo, &[(b"m.rs", "pub fn inner() {}\n")], None);
+    let sub = git(repo, &["rev-parse", &format!("{sub}^{{tree}}")]);
+    assert_eq!(git(repo, &["rev-parse", &format!("{sub}:m.rs")]), inner);
+    let bin = |hex: &str| -> Vec<u8> {
+        (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect()
+    };
+    let mut raw = Vec::new();
+    raw.extend_from_slice(b"100664 old.rs\0");
+    raw.extend(bin(&old));
+    raw.extend_from_slice(b"040000 src\0");
+    raw.extend(bin(&sub));
+    let path = repo.join(".git/tree.tmp");
+    fs::File::create(&path).unwrap().write_all(&raw).unwrap();
+    let tree = git(
+        repo,
+        &[
+            "hash-object",
+            "-t",
+            "tree",
+            "--literally",
+            "-w",
+            path.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(
+        git(repo, &["ls-tree", "-r", "--name-only", &tree]),
+        "old.rs\nsrc/m.rs"
+    );
+    let c = git(repo, &["commit-tree", &tree, "-m", "c"]);
+
+    let store = TempDir::new().unwrap();
+    let outline = |path: &str| stdout(&cli(repo, store.path(), &[], &["outline", &c, path]));
+    assert_eq!(outline("old.rs"), "    1  pub fn old_mode()\n");
+    assert_eq!(outline("src/m.rs"), "    1  pub fn inner()\n");
+}
