@@ -116,7 +116,9 @@ the exact name sets of its subdirectories, so each node has a name record beside
   two hex digits is shown as `\x5c`, so the spelling stays one-to-one: `n\xff.rs` is the byte
   0xff, and a file named with the text `n\xff.rs` is shown and taken as `n\x5cxff.rs`.
 - The parser recurses with the nesting of the code, so the CLI runs each command on a thread
-  with a 1 GB stack. Code nested 100000 deep, such as that many parentheses, then parses, but
+  with a 1 GB stack. Freeing a tree recurses too, and `ra_ap_syntax` frees trees on a thread
+  of its own, so the CLI starts that thread with a 1 GB stack as well. Both are address space;
+  only the pages that a deep file touches are used. Code nested 100000 deep, such as that many parentheses, then parses, but
   rowan's node cache takes time that grows with the square of the depth: 0.3 s for 10000
   levels and about 20 s for 100000 in a release build. Deeper code can still overflow the
   stack.

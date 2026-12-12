@@ -34,6 +34,7 @@ const STACK: usize = 1 << 30;
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    start_tree_dropper();
     let result = match std::thread::Builder::new()
         .stack_size(STACK)
         .spawn(move || run(args))
@@ -47,6 +48,35 @@ fn main() -> ExitCode {
         Err(e) => {
             eprintln!("nanoanalyzer: {e}");
             ExitCode::FAILURE
+        }
+    }
+}
+
+/// Starts the thread on which `ra_ap_syntax` frees parse trees, with a stack of [`STACK`].
+/// Freeing a tree recurses with its depth, and that thread holds the last reference to a tree
+/// that was parsed and used while it slept between batches. On the default 2 MB stack, a file
+/// of 5000 nested blocks aborted the command. The library starts the thread when it frees its
+/// first tree, with the stack size of `RUST_MIN_STACK`, so that variable is set while a first
+/// tree is freed here, and then put back. The library panics if it cannot start the thread, so
+/// if a thread with that stack cannot start here, as under a tight `ulimit -v`, the thread
+/// keeps the default stack.
+fn start_tree_dropper() {
+    let probe = std::thread::Builder::new().stack_size(STACK).spawn(|| ());
+    if probe.map(|t| t.join()).is_err() {
+        return;
+    }
+    let old = std::env::var_os("RUST_MIN_STACK");
+    // SAFETY: no other thread runs yet, so none reads or writes the environment meanwhile.
+    unsafe { std::env::set_var("RUST_MIN_STACK", STACK.to_string()) };
+    drop(ra_ap_syntax::SourceFile::parse(
+        "",
+        ra_ap_syntax::Edition::Edition2024,
+    ));
+    // SAFETY: as above; the tree thread only waits for trees.
+    unsafe {
+        match old {
+            Some(v) => std::env::set_var("RUST_MIN_STACK", v),
+            None => std::env::remove_var("RUST_MIN_STACK"),
         }
     }
 }
