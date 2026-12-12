@@ -200,7 +200,22 @@ pub fn defs<S: ObjectSource>(
                 .map(String::as_str)
                 .chain(item.container.iter().map(|s| unraw(segment_key(s))))
                 .collect();
-            if !qualifier.is_empty() && !full.ends_with(&qualifier) {
+            // In a trait impl, the trait also qualifies: `Default::default` finds
+            // `<Wrap as Default>::default`.
+            let by_trait = || {
+                let tr = item
+                    .container
+                    .last()
+                    .and_then(|c| c.strip_prefix('<')?.strip_suffix('>')?.split_once(" as "))
+                    .map(|(_, tr)| unraw(segment_key(tr.trim_start_matches('!'))));
+                tr.is_some_and(|tr| {
+                    let mut f = full.clone();
+                    f.pop();
+                    f.push(tr);
+                    f.ends_with(&qualifier)
+                })
+            };
+            if !qualifier.is_empty() && !full.ends_with(&qualifier) && !by_trait() {
                 continue;
             }
             let by_use = targets.iter().find(|t| t.matches(&krate, &full, item_name));
