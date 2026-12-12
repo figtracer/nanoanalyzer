@@ -1136,3 +1136,41 @@ fn deeply_nested_code_does_not_overflow_the_stack() {
         "    1  pub fn f() -> u8\n"
     );
 }
+
+/// `ra_ap_syntax` frees each parse tree on a thread of its own, which it starts with the
+/// default stack size, and freeing a tree recurses with its depth. That thread holds the last
+/// reference to a tree when the tree is parsed and used while the thread sleeps between its
+/// batches, so a deep tree overflowed the 2 MB stack of that thread and aborted the command,
+/// even though the command thread has a 1 GB stack. Files of 5000 nested blocks parse within
+/// one sleep of that thread, and a large file after them keeps the run going until that thread
+/// frees them. 20000 levels overflowed in a release build.
+#[test]
+fn deep_trees_are_freed_without_overflowing_the_stack() {
+    let repo = Repo::new();
+    repo.write("src/a.rs", "pub fn a() {}\n");
+    let n = 5_000;
+    let deep = format!("pub fn f() {{ {}{} }}\n", "{ ".repeat(n), "} ".repeat(n));
+    for i in 0..10 {
+        repo.write(&format!("src/b{i}.rs"), &deep);
+    }
+    let many: String = (0..20_000)
+        .map(|i| format!("pub fn z{i}() {{}}\n"))
+        .collect();
+    repo.write("src/z.rs", &many);
+    repo.commit();
+    let store = TempDir::new().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_nanoanalyzer"))
+        .arg("-C")
+        .arg(repo.path())
+        .args(["outline", "HEAD", "src/b9.rs"])
+        .env("NANOANALYZER_STORE", store.path())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{:?}: {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "    1  pub fn f()\n");
+}
