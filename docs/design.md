@@ -48,7 +48,21 @@ SCIP output on main heads can stand in, stored per document so unchanged files d
 The object source is a small trait, `ObjectSource { tree(id), blob(id) }`. The only
 implementation reads git objects through one `git cat-file --batch` process. Git tree and blob
 ids are content hashes, so the keying model is the one nanoversion will use. A nanoversion
-client can implement the same trait later.
+client can implement the same trait later. Replace objects (`git replace`) are ignored when an
+object is read, because the store is shared by every repository and a record must hold the
+content of its id. Revisions still resolve through them, as in `git log`, so a revision across
+`git replace --graft` names the commit that git shows.
+
+In a partial clone, such as `git clone --filter=blob:none`, blobs are fetched when they are
+first read. Before a derivation, nanoanalyzer lists the `.rs` blobs it will parse, asks
+`git rev-list --missing=print` which of them are missing, and fetches those in one `git fetch`
+from the promisor remote, without automatic maintenance. Left to `git cat-file`, git fetches
+each blob on its own, and each fetch can start a detached `git gc`. A fetch that runs during
+that gc fails, because the new commit-graph names commits that the fetch's stale pack list does
+not have. The prefetch does not read the commit-graph, so a `git gc` that another process runs
+at the same time does not break it. `refs` prefetches the files it reads the same way, because
+their outlines can come from a store shared with another clone. Files other than `.rs` files
+are never fetched. If the remote cannot be reached, the command fails and names the remote.
 
 The parser is `ra_ap_syntax` 0.0.370 (rust-analyzer's parser), pinned exactly. Every file is
 parsed as edition 2024, because the edition is a crate-level fact and an outline must depend on
@@ -76,9 +90,15 @@ every entry whose digest is the same on both sides.
 
 ## Limits
 
-- Blobless clones (`--filter=blob:none`) can fail: when git fetches a missing blob on demand
-  from inside the long-lived `git cat-file --batch`, the fetch can abort with a commit-graph
-  error, while `git cat-file` run alone fetches the same blob. Use a full clone for now.
+- A file or directory name that is not UTF-8 is shown with `\xNN` for each byte that is not
+  UTF-8, so `outline` takes it in that form. A backslash in a name that is followed by `x` and
+  two hex digits is shown as `\x5c`, so the spelling stays one-to-one: `n\xff.rs` is the byte
+  0xff, and a file named with the text `n\xff.rs` is shown and taken as `n\x5cxff.rs`.
+- Symlinks and submodules are not followed, so a `.rs` file reached through a symlink is not
+  indexed.
+- In a treeless clone (`--filter=tree:0`), git fetches each missing tree on its own while the
+  symbol tree is derived. That is slow on a large repository and can meet the `git gc` race
+  that blobless clones avoid (see above). Use a blobless or a full clone.
 - `defs` maps file paths to module paths by the `src/` layout. It uses the `use` edges of the
   `--from` file: a `crate::`, `self::` or `super::` path must match the module path exactly, and
   another crate's path matches by suffix or by crate directory name. It does not follow

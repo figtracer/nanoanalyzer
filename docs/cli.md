@@ -6,7 +6,9 @@ nanoanalyzer [-C <repo>] [--stats] [--format text|json] <command> [args]
 
 `<rev>` is any git revision of the repository in `-C` (default: the current directory). Each
 command first derives the symbol tree of its revisions. Only trees and blobs that are not yet in
-the store are read and parsed.
+the store are read and parsed. In a partial clone, the missing `.rs` blobs that a command parses
+are fetched from the promisor remote in one fetch. Revisions resolve through replace objects, as
+in `git log`, but object contents are read without them.
 
 | Command | Result |
 | --- | --- |
@@ -136,8 +138,11 @@ Each change has `op` (`+`, `-` or `~`) and `kind`:
 
 ## Store
 
-The store is `$NANOANALYZER_STORE`, else `~/.nanoanalyzer/store`. Records are files named by
+The store is `$NANOANALYZER_STORE`, else `~/.nanoanalyzer/store`. An empty
+`NANOANALYZER_STORE` or `HOME` counts as unset. Records are files named by
 object id under `v<INDEX_VERSION>/{outline,symtree}/`. Each record is written to a temporary
-file and renamed into place, so concurrent writers are safe. `INDEX_VERSION` names the encoding,
+file and renamed into place, so concurrent writers are safe. Each record ends with the first
+8 bytes of the BLAKE3 hash of its content. A record that fails that check, such as one left
+empty by a crash, is derived again and replaced. `INDEX_VERSION` names the encoding,
 the parser and its version, and the parse edition. A change to any of them gives new keys, and
 old records stop matching.
