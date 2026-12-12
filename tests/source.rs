@@ -422,3 +422,25 @@ fn non_utf8_arguments_do_not_panic() {
         .unwrap();
     assert_eq!(stdout(&out), "    1  pub fn a()\n");
 }
+
+/// A `-C` path that is missing or not a repository was reported as "unknown revision `HEAD`",
+/// which sends the caller to look at the revision.
+#[test]
+fn wrong_repository_is_named_in_the_error() {
+    let dir = TempDir::new().unwrap();
+    let store = TempDir::new().unwrap();
+    let missing = dir.path().join("missing");
+    for (repo, cause) in [
+        (dir.path(), "not a git repository"),
+        (missing.as_path(), "cannot change to"),
+    ] {
+        let out = cli(repo, store.path(), &[], &["index", "HEAD"]);
+        assert!(!out.status.success());
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(err.lines().count(), 1, "{err}");
+        assert!(
+            err.starts_with(&format!("nanoanalyzer: {}: {cause}", repo.display())),
+            "{err}"
+        );
+    }
+}
