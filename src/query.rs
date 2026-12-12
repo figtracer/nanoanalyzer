@@ -86,21 +86,30 @@ pub fn defs<S: ObjectSource>(
     let Some((&last, qualifier)) = segs.split_last() else {
         return Ok(Vec::new());
     };
+    // `Self::x` names an associated item of some type; with `from`, of a type that the file
+    // implements.
+    let self_path = qualifier.first() == Some(&"Self");
     let qualifier: Vec<&str> = qualifier
         .iter()
         .copied()
-        .filter(|s| !matches!(*s, "crate" | "self" | "super"))
+        .filter(|s| !matches!(*s, "crate" | "self" | "super" | "Self"))
         .collect();
 
     let mut targets = Vec::new();
     // Names that the `from` file imports by a non-glob `use`, as the file sees them.
     let mut imported: BTreeSet<String> = BTreeSet::new();
+    // Types and traits that the `from` file implements or declares items of.
+    let mut self_types: BTreeSet<String> = BTreeSet::new();
     let from_crate = from.map(|f| module_path(f).0);
     if let Some(from) = from
         && let Some(blob) = ix.find_file(tree, from)?
     {
         let (krate, module) = module_path(from);
-        for u in ix.outline(&blob)?.uses {
+        let outline = ix.outline(&blob)?;
+        for it in &outline.items {
+            self_types.extend(owner_types(it).map(str::to_string));
+        }
+        for u in outline.uses {
             let path: Vec<&str> = u.path.split("::").map(unraw).collect();
             let leaf = path.last().copied().unwrap_or_default();
             if !u.glob {
@@ -140,19 +149,29 @@ pub fn defs<S: ObjectSource>(
         }
     }
 
+    // The name itself, and the original names that `use a::B as Name` imports.
+    let mut wanted: Vec<&str> = vec![last];
+    wanted.extend(targets.iter().map(|t| t.name.as_str()));
+    wanted.sort_unstable();
+    wanted.dedup();
+    let hashes: Vec<u64> = wanted.iter().map(|n| name_hash(n)).collect();
+
     let mut hits = Vec::new();
-    let h = name_hash(last);
-    for (path, blob) in ix.files_where(tree, |e| e.defs.contains(h))? {
+    for (path, blob) in ix.files_where(tree, |e| hashes.iter().any(|&h| e.defs.contains(h)))? {
         let (krate, module) = module_path(&path);
         let outline = ix.outline(&blob)?;
         let defs = outline
             .defs
             .iter()
-            .filter(|d| unraw(&d.name) == last)
+            .filter(|d| wanted.contains(&unraw(&d.name)))
             .map(|d| (d.to_item(), true));
         let items = outline.items.into_iter().map(|it| (it, false));
         for (item, inner) in items.chain(defs) {
-            if unraw(&item.name) != last || matches!(item.kind, Kind::Use | Kind::Impl) {
+            let item_name = unraw(&item.name);
+            if !wanted.contains(&item_name) || matches!(item.kind, Kind::Use | Kind::Impl) {
+                continue;
+            }
+            if self_path && owner_types(&item).next().is_none() {
                 continue;
             }
             // Within a rank: an item of a trait impl after the trait's own item and inherent
@@ -160,7 +179,7 @@ pub fn defs<S: ObjectSource>(
             // others when the name is a path, because a path cannot name a field; and an item
             // inside a body last, because only that body sees it.
             let demote = match item.kind {
-                Kind::Field if !qualifier.is_empty() => 2,
+                Kind::Field if self_path || !qualifier.is_empty() => 2,
                 Kind::Field | Kind::Variant => 0,
                 _ if inner => 3,
                 _ if item.container.last().is_some_and(|c| c.contains(" as ")) => 1,
@@ -174,7 +193,11 @@ pub fn defs<S: ObjectSource>(
             if !qualifier.is_empty() && !full.ends_with(&qualifier) {
                 continue;
             }
-            let by_use = targets.iter().find(|t| t.matches(&krate, &full, last));
+            let by_use = targets.iter().find(|t| t.matches(&krate, &full, item_name));
+            // An original name of a renaming import counts only where the import points.
+            if item_name != last && by_use.is_none() {
+                continue;
+            }
             // A file that declares `mod x` and imports another `x`, as in
             // `mod x; pub use x::x;`, uses the module only as a path prefix, so the import
             // comes first.
@@ -187,9 +210,14 @@ pub fn defs<S: ObjectSource>(
                 } else {
                     (2, "use from other crate")
                 }
+            } else if self_path && owner_types(&item).any(|t| self_types.contains(t)) {
+                (1, "Self type of from file")
             } else if !qualifier.is_empty() {
                 (2, "path suffix")
-            } else if targets.iter().any(|t| t.matches_in_any_crate(&full, last)) {
+            } else if targets
+                .iter()
+                .any(|t| t.matches_in_any_crate(&full, item_name))
+            {
                 (3, "use path in a crate of another name")
             } else if owner_types(&item).any(|t| imported.contains(t)) {
                 (4, "member of an imported name")
