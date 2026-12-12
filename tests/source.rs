@@ -839,3 +839,63 @@ fn tree_modes_are_read_as_git_reads_them() {
     assert_eq!(outline("old.rs"), "    1  pub fn old_mode()\n");
     assert_eq!(outline("src/m.rs"), "    1  pub fn inner()\n");
 }
+
+/// Combination of na-source's prefetch with na-queries' name records. A stored subdirectory
+/// node whose name record is damaged has its names rebuilt from its files' outlines when its
+/// parent node is built. The prefetch plan stopped at every stored node, so when those outlines
+/// were damaged too, their blobs were parsed again without being prefetched, one fetch each.
+#[test]
+fn damaged_name_records_in_a_partial_clone_are_prefetched() {
+    fn nested(dir: &Path) {
+        git(dir, &["init", "-q", "-b", "main"]);
+        fs::create_dir(dir.join("sub")).unwrap();
+        for c in 1..=3 {
+            // `sub/` is the same in the first two commits and new in the last, so the clone
+            // has none of the blobs of the first `sub/`.
+            let s = if c == 3 { 3 } else { 1 };
+            for f in 1..=5 {
+                fs::write(
+                    dir.join(format!("sub/m{f}.rs")),
+                    format!("pub fn s{s}_{f}() {{}}\n"),
+                )
+                .unwrap();
+            }
+            fs::write(dir.join("lib.rs"), format!("pub fn top{c}() {{}}\n")).unwrap();
+            git(dir, &["add", "-A"]);
+            git(dir, &["commit", "-q", "-m", &format!("c{c}")]);
+        }
+    }
+    let p = Partial::with(nested);
+    p.wrap_fetches("");
+    let store = TempDir::new().unwrap();
+    // Another clone with every blob fills the shared store for the first commit.
+    stdout(&cli(&p.full, store.path(), &[], &["index", "HEAD~2"]));
+    let full_store = TempDir::new().unwrap();
+    let want = stdout(&cli(&p.full, full_store.path(), &[], &["index", "HEAD~1"]));
+    // Damage every name record and outline, and keep the symbol tree nodes.
+    let mut dirs = vec![store.path().to_path_buf()];
+    let mut damaged = 0;
+    while let Some(d) = dirs.pop() {
+        for e in fs::read_dir(d).unwrap() {
+            let path = e.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path
+                .components()
+                .any(|c| c.as_os_str() == "names" || c.as_os_str() == "outline")
+            {
+                fs::write(&path, b"").unwrap();
+                damaged += 1;
+            }
+        }
+    }
+    assert!(damaged > 6, "{damaged}");
+    // `HEAD~1` changes only `lib.rs`, so its root node is new and `sub/` is reused.
+    let got = stdout(&cli(&p.clone, store.path(), &[], &["index", "HEAD~1"]));
+    assert_eq!(got, want);
+    assert_eq!(
+        p.fetches(),
+        1,
+        "one fetch for lib.rs and the five blobs of sub/"
+    );
+}
