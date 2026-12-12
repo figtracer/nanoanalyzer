@@ -75,9 +75,7 @@ entries with a wrong op or change types.
 
 The truth says what is correct, not what `item-diff` prints. Most files started from an
 ast-grep cross-check, then got hand corrections. Every entry where the tool and the truth
-disagreed was reviewed, and the decision is in a comment. One known disagreement is kept on
-purpose: in stateless `edc6685645`, four structs moved into a `macro_rules!` and still exist,
-so the truth does not list them as removed, but `item-diff` does.
+disagreed was reviewed, and the decision is in a comment.
 
 ### Adding a commit
 

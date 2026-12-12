@@ -539,7 +539,7 @@
     "outlines_read": 2
    },
    "op_ok": 5,
-   "reported": 9,
+   "reported": 5,
    "tp": 5,
    "truth": 5,
    "types_ok": 0
@@ -565,9 +565,9 @@
   "change_type_accuracy": 1.0,
   "commits": 35,
   "op_accuracy": 1.0,
-  "precision": 0.9989,
+  "precision": 1.0,
   "recall": 1.0,
-  "reported": 3528,
+  "reported": 3524,
   "truth": 3524
  }
 }
