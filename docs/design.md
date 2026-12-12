@@ -166,8 +166,8 @@ the exact name sets of its subdirectories, so each node has a name record beside
   name such as `new` is in most subtrees, so those queries still read most outlines. About
   0.5% of the skipped checks are false positives, which cost a read but not a wrong answer.
   `symbols` matches substrings, so it cannot use the filters and reads every outline.
-- The filters and the name records make a from-scratch store about a third larger (reth:
-  18 MB to 24 MB). A rebuilt directory node reads the outlines of its unchanged files and the
+- The filters and the name records make a from-scratch store 43% larger (reth: 17.1 MB to
+  24.4 MB). A rebuilt directory node reads the outlines of its unchanged files and the
   name records of its unchanged subdirectories, to rebuild its filters.
 
 ## Milestones
