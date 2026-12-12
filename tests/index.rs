@@ -1223,3 +1223,61 @@ fn a_deep_macro_expansion_is_freed_without_overflowing_the_stack() {
         &out[..out.len().min(300)]
     );
 }
+
+/// Under an address-space limit (`ulimit -v`), a thread with a 1 GB stack may not start. Each
+/// command runs on such a thread, and the thread on which `ra_ap_syntax` frees trees took
+/// another 1 GB first, so every command failed below about 2.1 GB. The deep macro expansion is
+/// freed on that thread, so the run also checks that its stack holds what the command thread
+/// parses. Linux only: macOS does not enforce `ulimit -v`.
+#[cfg(target_os = "linux")]
+#[test]
+fn commands_run_under_an_address_space_limit() {
+    let repo = Repo::new();
+    repo.write("src/a.rs", "pub fn a() {}\n");
+    let n = 5_000;
+    repo.write(
+        "src/m.rs",
+        &format!(
+            "macro_rules! m {{ ($($t:tt)*) => {{ pub fn g() $($t)* }}; }}\nm!({}{});\n",
+            "{ ".repeat(n),
+            "} ".repeat(n)
+        ),
+    );
+    let many: String = (0..20_000)
+        .map(|i| format!("pub fn z{i}() {{}}\n"))
+        .collect();
+    repo.write("src/z.rs", &many);
+    repo.commit();
+    let run = |limit: &str| {
+        let store = TempDir::new().unwrap();
+        Command::new("sh")
+            .arg("-c")
+            .arg(r#"ulimit -v "$0" && exec "$@""#)
+            .arg(limit)
+            .arg(env!("CARGO_BIN_EXE_nanoanalyzer"))
+            .arg("-C")
+            .arg(repo.path())
+            .args(["index", "HEAD"])
+            .env("NANOANALYZER_STORE", store.path())
+            .output()
+            .unwrap()
+    };
+    let want = run("unlimited");
+    assert!(
+        want.status.success(),
+        "{}",
+        String::from_utf8_lossy(&want.stderr)
+    );
+    let mut failed = Vec::new();
+    for kb in ["400000", "1000000", "1800000"] {
+        let out = run(kb);
+        if !out.status.success() || out.stdout != want.stdout {
+            failed.push(format!(
+                "ulimit -v {kb}: {:?}: {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
