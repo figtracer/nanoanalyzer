@@ -705,3 +705,27 @@ fn refs_of_a_qualified_name_survive_a_turbofish_at_the_start_of_a_file() {
     // The crate root's `fn target` is not `A::target`, and `::<T>::target` names no `A`.
     assert_eq!(ref_lines(&repo, "A::target"), ["src/lib.rs:2"]);
 }
+
+/// For `refs Type::name`, a use after `>::` takes its segment from before the `<` that the
+/// `>` closes. Each use walked back to that `<`, and a `>` that closes nothing, as in broken
+/// code or `a > ::t`, sent the walk to the start of the file. A file of 100000 `a>::t;` took
+/// 15 s in a release build, and the time grew with the square of the file.
+#[test]
+fn uses_after_a_closing_angle_are_read_in_linear_time() {
+    let n = 50_000;
+    let text = format!("fn f() {{ {}}}\n", "a>::t; ".repeat(n));
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let uses = nanoanalyzer::outline::ident_uses(text.as_bytes(), "t");
+        tx.send(uses).unwrap();
+    });
+    let uses = rx
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .expect("ident_uses took over 20 s");
+    assert_eq!(uses.len(), n);
+    // No `<` before any of them: no segment.
+    assert!(
+        uses.iter()
+            .all(|(_, _, how)| *how == nanoanalyzer::outline::IdentUse::Path(String::new()))
+    );
+}
