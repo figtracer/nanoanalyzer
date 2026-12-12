@@ -10,11 +10,14 @@
     "nodes_reused": 70,
     "outlines_read": 2
    },
+   "fn": [],
+   "fp": [],
    "op_ok": 1,
    "reported": 1,
    "tp": 1,
    "truth": 1,
-   "types_ok": 1
+   "types_ok": 1,
+   "wrong": []
   },
   "reth-0f314d189c": {
    "changed_tp": 16,
@@ -26,11 +29,14 @@
     "nodes_reused": 104,
     "outlines_read": 16
    },
+   "fn": [],
+   "fp": [],
    "op_ok": 17,
    "reported": 17,
    "tp": 17,
    "truth": 17,
-   "types_ok": 16
+   "types_ok": 16,
+   "wrong": []
   },
   "reth-131b8574a5": {
    "changed_tp": 1,
@@ -42,11 +48,14 @@
     "nodes_reused": 63,
     "outlines_read": 4
    },
+   "fn": [],
+   "fp": [],
    "op_ok": 2,
    "reported": 2,
    "tp": 2,
    "truth": 2,
-   "types_ok": 1
+   "types_ok": 1,
+   "wrong": []
   },
   "reth-1522e79199": {
    "changed_tp": 2,
@@ -58,11 +67,14 @@
     "nodes_reused": 66,
     "outlines_read": 2
    },
+   "fn": [],
+   "fp": [],
    "op_ok": 2,
    "reported": 2,
    "tp": 2,
    "truth": 2,
-   "types_ok": 2
+   "types_ok": 2,
+   "wrong": []
   },
   "reth-206756edc1": {
    "changed_tp": 1,
@@ -74,11 +86,14 @@
     "nodes_reused": 60,
     "outlines_read": 2
    },
+   "fn": [],
+   "fp": [],
    "op_ok": 2,
    "reported": 2,
    "tp": 2,
    "truth": 2,
-   "types_ok": 1
+   "types_ok": 1,
+   "wrong": []
   },
   "reth-25f4620bb4": {
    "changed_tp": 12,
@@ -90,11 +105,14 @@
     "nodes_reused": 50,
     "outlines_read": 2
    },
+   "fn": [],
+   "fp": [],
    "op_ok": 13,
    "reported": 13,
    "tp": 13,
    "truth": 13,
-   "types_ok": 12
+   "types_ok": 12,
+   "wrong": []
   },
   "reth-2a9fcf56fa": {
    "changed_tp": 1,
@@ -106,11 +124,14 @@
     "nodes_reused": 64,
     "outlines_read": 2
    },
+   "fn": [],
+   "fp": [],
    "op_ok": 1,
    "reported": 1,
    "tp": 1,
    "truth": 1,
-   "types_ok": 1
+   "types_ok": 1,
+   "wrong": []
   },
   "reth-2d6eb5f195": {
    "changed_tp": 7,
@@ -122,11 +143,14 @@
     "nodes_reused": 65,
     "outlines_read": 10
    },
+   "fn": [],
+   "fp": [],
    "op_ok": 9,
    "reported": 9,
    "tp": 9,
    "truth": 9,
-   "types_ok": 7
+   "types_ok": 7,
+   "wrong": []
   },
   "reth-300c795ae6": {
    "changed_tp": 1,
@@ -138,11 +162,14 @@
     "nodes_reused": 52,
     "outlines_read": 2
    },
+   "fn": [],
+   "fp": [],
    "op_ok": 1,
    "reported": 1,
    "tp": 1,
    "truth": 1,
-   "types_ok": 1
+   "types_ok": 1,
+   "wrong": []
   },
   "reth-36ff6c993c": {
    "changed_tp": 6,
@@ -154,11 +181,14 @@
     "nodes_reused": 79,
     "outlines_read": 13
    },
+   "fn": [],
+   "fp": [],
    "op_ok": 27,
    "reported": 27,
    "tp": 27,
    "truth": 27,
-   "types_ok": 6
+   "types_ok": 6,
+   "wrong": []
   },
   "reth-5721b166b1": {
    "changed_tp": 1,
@@ -170,11 +200,14 @@
     "nodes_reused": 61,
     "outlines_read": 4
    },
+   "fn": [],
+   "fp": [],
    "op_ok": 2,
    "reported": 2,
    "tp": 2,
    "truth": 2,
-   "types_ok": 1
+   "types_ok": 1,
+   "wrong": []
   },
   "reth-6157556e68": {
    "changed_tp": 13,
@@ -186,11 +219,14 @@
     "nodes_reused": 95,
     "outlines_read": 28
    },
+   "fn": [],
+   "fp": [],
    "op_ok": 101,
    "reported": 101,
    "tp": 101,
    "truth": 101,
-   "types_ok": 13
+   "types_ok": 13,
+   "wrong": []
   },
   "reth-6658fd91cb": {
    "changed_tp": 1,
@@ -202,11 +238,14 @@
     "nodes_reused": 59,
     "outlines_read": 2
    },
+   "fn": [],
+   "fp": [],
    "op_ok": 1,
    "reported": 1,
    "tp": 1,
    "truth": 1,
-   "types_ok": 1
+   "types_ok": 1,
+   "wrong": []
   },
   "reth-6a6585f471": {
    "changed_tp": 4,
@@ -218,11 +257,14 @@
     "nodes_reused": 62,
     "outlines_read": 4
    },
+   "fn": [],
+   "fp": [],
    "op_ok": 4,
    "reported": 4,
    "tp": 4,
    "truth": 4,
-   "types_ok": 4
+   "types_ok": 4,
+   "wrong": []
   },
   "reth-75d2cfdc9b": {
    "changed_tp": 5,
@@ -234,11 +276,14 @@
     "nodes_reused": 86,
     "outlines_read": 8
    },
+   "fn": [],
+   "fp": [],
    "op_ok": 22,
    "reported": 22,
    "tp": 22,
    "truth": 22,
-   "types_ok": 5
+   "types_ok": 5,
+   "wrong": []
   },
   "reth-7723754e66": {
    "changed_tp": 1,
@@ -250,11 +295,14 @@
     "nodes_reused": 68,
     "outlines_read": 2
    },
+   "fn": [],
+   "fp": [],
    "op_ok": 2,
    "reported": 2,
    "tp": 2,
    "truth": 2,
-   "types_ok": 1
+   "types_ok": 1,
+   "wrong": []
   },
   "reth-8258f91555": {
    "changed_tp": 7,
@@ -266,11 +314,14 @@
     "nodes_reused": 66,
     "outlines_read": 2
    },
+   "fn": [],
+   "fp": [],
    "op_ok": 7,
    "reported": 7,
    "tp": 7,
    "truth": 7,
-   "types_ok": 7
+   "types_ok": 7,
+   "wrong": []
   },
   "reth-94cda3c9c3": {
    "changed_tp": 2547,
@@ -282,11 +333,14 @@
     "nodes_reused": 145,
     "outlines_read": 826
    },
+   "fn": [],
+   "fp": [],
    "op_ok": 2706,
    "reported": 2706,
    "tp": 2706,
    "truth": 2706,
-   "types_ok": 2547
+   "types_ok": 2547,
+   "wrong": []
   },
   "reth-9e065204b5": {
    "changed_tp": 4,
@@ -298,11 +352,14 @@
     "nodes_reused": 28,
     "outlines_read": 8
    },
+   "fn": [],
+   "fp": [],
    "op_ok": 4,
    "reported": 4,
    "tp": 4,
    "truth": 4,
-   "types_ok": 4
+   "types_ok": 4,
+   "wrong": []
   },
   "reth-a829e731a4": {
    "changed_tp": 3,
@@ -314,11 +371,14 @@
     "nodes_reused": 73,
     "outlines_read": 4
    },
+   "fn": [],
+   "fp": [],
    "op_ok": 9,
    "reported": 9,
    "tp": 9,
    "truth": 9,
-   "types_ok": 3
+   "types_ok": 3,
+   "wrong": []
   },
   "reth-b295f8dfed": {
    "changed_tp": 1,
@@ -330,11 +390,14 @@
     "nodes_reused": 59,
     "outlines_read": 2
    },
+   "fn": [],
+   "fp": [],
    "op_ok": 2,
    "reported": 2,
    "tp": 2,
    "truth": 2,
-   "types_ok": 1
+   "types_ok": 1,
+   "wrong": []
   },
   "reth-b3ba1ad332": {
    "changed_tp": 5,
@@ -346,11 +409,14 @@
     "nodes_reused": 65,
     "outlines_read": 4
    },
+   "fn": [],
+   "fp": [],
    "op_ok": 8,
    "reported": 8,
    "tp": 8,
    "truth": 8,
-   "types_ok": 5
+   "types_ok": 5,
+   "wrong": []
   },
   "reth-c2f165e96d": {
    "changed_tp": 1,
@@ -362,11 +428,14 @@
     "nodes_reused": 55,
     "outlines_read": 2
    },
+   "fn": [],
+   "fp": [],
    "op_ok": 2,
    "reported": 2,
    "tp": 2,
    "truth": 2,
-   "types_ok": 1
+   "types_ok": 1,
+   "wrong": []
   },
   "reth-c30ec57388": {
    "changed_tp": 7,
@@ -378,11 +447,14 @@
     "nodes_reused": 62,
     "outlines_read": 6
    },
+   "fn": [],
+   "fp": [],
    "op_ok": 9,
    "reported": 9,
    "tp": 9,
    "truth": 9,
-   "types_ok": 7
+   "types_ok": 7,
+   "wrong": []
   },
   "reth-d576fda2f8": {
    "changed_tp": 1,
@@ -394,11 +466,14 @@
     "nodes_reused": 63,
     "outlines_read": 2
    },
+   "fn": [],
+   "fp": [],
    "op_ok": 2,
    "reported": 2,
    "tp": 2,
    "truth": 2,
-   "types_ok": 1
+   "types_ok": 1,
+   "wrong": []
   },
   "reth-ee5d99130a": {
    "changed_tp": 62,
@@ -410,11 +485,14 @@
     "nodes_reused": 78,
     "outlines_read": 52
    },
+   "fn": [],
+   "fp": [],
    "op_ok": 228,
    "reported": 228,
    "tp": 228,
    "truth": 228,
-   "types_ok": 62
+   "types_ok": 62,
+   "wrong": []
   },
   "stateless-0949923d7f": {
    "changed_tp": 0,
@@ -426,11 +504,14 @@
     "nodes_reused": 6,
     "outlines_read": 2
    },
+   "fn": [],
+   "fp": [],
    "op_ok": 0,
    "reported": 0,
    "tp": 0,
    "truth": 0,
-   "types_ok": 0
+   "types_ok": 0,
+   "wrong": []
   },
   "stateless-3d2fc174df": {
    "changed_tp": 9,
@@ -442,11 +523,14 @@
     "nodes_reused": 6,
     "outlines_read": 10
    },
+   "fn": [],
+   "fp": [],
    "op_ok": 9,
    "reported": 9,
    "tp": 9,
    "truth": 9,
-   "types_ok": 9
+   "types_ok": 9,
+   "wrong": []
   },
   "stateless-6656347d53": {
    "changed_tp": 1,
@@ -458,11 +542,14 @@
     "nodes_reused": 6,
     "outlines_read": 2
    },
+   "fn": [],
+   "fp": [],
    "op_ok": 1,
    "reported": 1,
    "tp": 1,
    "truth": 1,
-   "types_ok": 1
+   "types_ok": 1,
+   "wrong": []
   },
   "stateless-7df3897532": {
    "changed_tp": 2,
@@ -474,11 +561,14 @@
     "nodes_reused": 11,
     "outlines_read": 2
    },
+   "fn": [],
+   "fp": [],
    "op_ok": 3,
    "reported": 3,
    "tp": 3,
    "truth": 3,
-   "types_ok": 2
+   "types_ok": 2,
+   "wrong": []
   },
   "stateless-8aa4a12d0f": {
    "changed_tp": 0,
@@ -490,11 +580,14 @@
     "nodes_reused": 6,
     "outlines_read": 2
    },
+   "fn": [],
+   "fp": [],
    "op_ok": 0,
    "reported": 0,
    "tp": 0,
    "truth": 0,
-   "types_ok": 0
+   "types_ok": 0,
+   "wrong": []
   },
   "stateless-e3c7051d67": {
    "changed_tp": 15,
@@ -506,11 +599,14 @@
     "nodes_reused": 5,
     "outlines_read": 16
    },
+   "fn": [],
+   "fp": [],
    "op_ok": 15,
    "reported": 15,
    "tp": 15,
    "truth": 15,
-   "types_ok": 15
+   "types_ok": 15,
+   "wrong": []
   },
   "stateless-ed189a5193": {
    "changed_tp": 14,
@@ -522,11 +618,14 @@
     "nodes_reused": 2,
     "outlines_read": 24
    },
+   "fn": [],
+   "fp": [],
    "op_ok": 298,
    "reported": 298,
    "tp": 298,
    "truth": 298,
-   "types_ok": 14
+   "types_ok": 14,
+   "wrong": []
   },
   "stateless-edc6685645": {
    "changed_tp": 0,
@@ -538,11 +637,14 @@
     "nodes_reused": 11,
     "outlines_read": 2
    },
+   "fn": [],
+   "fp": [],
    "op_ok": 5,
    "reported": 5,
    "tp": 5,
    "truth": 5,
-   "types_ok": 0
+   "types_ok": 0,
+   "wrong": []
   },
   "stateless-f3c90acd69": {
    "changed_tp": 1,
@@ -554,11 +656,14 @@
     "nodes_reused": 7,
     "outlines_read": 2
    },
+   "fn": [],
+   "fp": [],
    "op_ok": 1,
    "reported": 1,
    "tp": 1,
    "truth": 1,
-   "types_ok": 1
+   "types_ok": 1,
+   "wrong": []
   }
  },
  "totals": {

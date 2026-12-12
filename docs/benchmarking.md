@@ -27,8 +27,12 @@ python3 bench/queries/score.py --reth ../reth --stateless ../stateless --check
 repository without a path is skipped, and `--check` then compares only the commits or
 identifiers that ran. `-q` prints the totals only.
 
-`--check` exits 1 if precision or recall (for queries: any hit rate, or the refs precision or
-recall) drops by more than 0.005 against `baseline.json`, or if any cost counter changes.
+For item-diff, `--check` exits 1 if any commit differs from `baseline.json`: a false
+positive, false negative or entry with a wrong op or change types that is new or gone, a
+changed count, or a changed cost counter. The baseline lists those entries for each commit,
+so a one-item loss fails, and so does an improvement. `bench/itemdiff/test_score.py` tests
+this. For queries, `--check` exits 1 if any hit rate, or the refs precision or recall, drops
+by more than 0.005, or if any cost counter changes.
 `--update` writes the current results to `baseline.json`. If a change moves a counter or a
 score on purpose, run `--update` and commit the baseline with the change. Say in the commit
 message which numbers moved and why.
