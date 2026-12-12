@@ -289,3 +289,38 @@ fn cat_file_exit_mid_run_is_an_error() {
         );
     }
 }
+
+/// Records are keyed by object id and shared by every repository that uses the store. `git
+/// replace` makes `cat-file` return another object's content for an id, so one repository's
+/// replacement leaked into the outline that every other repository read for that id.
+#[test]
+fn replace_objects_do_not_leak_into_the_store() {
+    let dir = TempDir::new().unwrap();
+    let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+    for repo in [&a, &b] {
+        fs::create_dir(repo).unwrap();
+        git(repo, &["init", "-q", "-b", "main"]);
+        fs::write(repo.join("lib.rs"), "pub fn real() {}\n").unwrap();
+        git(repo, &["add", "-A"]);
+        git(repo, &["commit", "-q", "-m", "c"]);
+    }
+    let blob = git(&a, &["rev-parse", "HEAD:lib.rs"]);
+    fs::write(a.join("fake.rs"), "pub fn fake() {}\n").unwrap();
+    let fake = git(&a, &["hash-object", "-w", "fake.rs"]);
+    git(&a, &["replace", &blob, &fake]);
+
+    let store = TempDir::new().unwrap();
+    let outline = |repo: &Path| {
+        stdout(&cli(
+            repo,
+            store.path(),
+            &[],
+            &["outline", "HEAD", "lib.rs"],
+        ))
+    };
+    let in_a = outline(&a);
+    // `b` has no replacement, so it must see its own blob.
+    assert_eq!(outline(&b), "    1  pub fn real()\n");
+    // A record must match its id, so `a` reads the blob without its replacement too.
+    assert_eq!(in_a, "    1  pub fn real()\n");
+}
