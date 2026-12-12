@@ -1328,3 +1328,43 @@ fn commands_keep_room_for_the_heap_under_an_address_space_limit() {
     }
     assert!(failed.is_empty(), "{failed:#?}");
 }
+
+/// Below the limits where a command thread fits, the command ran on the main thread, but the
+/// thread on which `ra_ap_syntax` frees trees kept the 2 MB default stack. The tree of a macro
+/// expansion is always freed on that thread, and an expansion holding a path of 8000 segments
+/// parses on the 8 MB main thread but overflowed the 2 MB thread, so the command aborted where
+/// f11addb gave a one-line error. Every limit from 40 to 280 MB, in 40 MB steps, must give the
+/// digest of an unlimited run or a one-line error, and the main thread must run the command at
+/// one of them at least.
+#[cfg(target_os = "linux")]
+#[test]
+fn commands_on_the_main_thread_fail_cleanly_under_an_address_space_limit() {
+    let repo = Repo::new();
+    repo.write("src/a.rs", "pub fn a() {}\n");
+    repo.write(
+        "src/m.rs",
+        &format!(
+            "macro_rules! m {{ ($($t:tt)*) => {{ pub fn g() $($t)* }}; }}\nm!({{ a{}; }});\n",
+            "::a".repeat(8_000)
+        ),
+    );
+    repo.commit();
+    let want = index_under_limit(&repo, "unlimited");
+    assert!(want.status.success());
+    let mut failed = Vec::new();
+    let mut ran = Vec::new();
+    for kb in (1..=7).map(|i| i * 40_000) {
+        let out = index_under_limit(&repo, &kb.to_string());
+        let err = String::from_utf8_lossy(&out.stderr);
+        let clean = out.status.code() == Some(1)
+            && err.starts_with("nanoanalyzer: ")
+            && err.lines().count() == 1;
+        if out.status.success() && out.stdout == want.stdout {
+            ran.push(kb);
+        } else if !clean {
+            failed.push(format!("ulimit -v {kb}: {:?}: {}", out.status, err.trim()));
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+    assert!(!ran.is_empty());
+}
