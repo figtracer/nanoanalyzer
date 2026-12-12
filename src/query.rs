@@ -66,6 +66,9 @@ pub struct DefHit {
     /// Lower is better.
     pub rank: u8,
     pub reason: &'static str,
+    /// The item is a field or variant, or an associated item of a type or trait. False for an
+    /// item of a module or of a function body, which is used by its bare name.
+    pub member: bool,
 }
 
 /// Definitions named by `name`, which may be qualified (`a::b::Name`). With `from`, the `use`
@@ -176,8 +179,13 @@ pub fn defs<S: ObjectSource>(
             .iter()
             .filter(|d| wanted.contains(&unraw(&d.name)))
             .map(|d| (d.to_item(), true));
-        let items = outline.items.into_iter().map(|it| (it, false));
-        for (item, inner) in items.chain(defs) {
+        let items = outline
+            .items
+            .iter()
+            .filter(|it| wanted.contains(&unraw(&it.name)))
+            .map(|it| (it.clone(), false));
+        let candidates: Vec<(Item, bool)> = items.chain(defs).collect();
+        for (item, inner) in candidates {
             let item_name = unraw(&item.name);
             if !wanted.contains(&item_name) || matches!(item.kind, Kind::Use | Kind::Impl) {
                 continue;
@@ -254,6 +262,8 @@ pub fn defs<S: ObjectSource>(
             } else {
                 (7, "name")
             };
+            let member = owner_types(&item).next().is_some()
+                && !in_module_or_body(&outline, &item.container);
             hits.push((
                 demote,
                 DefHit {
@@ -261,6 +271,7 @@ pub fn defs<S: ObjectSource>(
                     item,
                     rank,
                     reason,
+                    member,
                 },
             ));
         }
@@ -335,7 +346,8 @@ pub struct RefHit {
 /// `name` is `Type`, or `Self` inside an item of `Type`; a method call or field access, which
 /// cannot be resolved; and the definitions that `defs Type::name` finds. Other paths, other
 /// `fn name` definitions and bare uses are dropped. Bare uses stay when `Type::name` is a field
-/// or variant (struct literals, patterns) or an item of a module (imported, then used bare).
+/// or variant (struct literals, patterns), an item of a module (imported, then used bare), or
+/// an item inside a function body (only used bare).
 /// Every path stays when `Type` is a trait, because `T::name` with `T: Type` looks like any
 /// other path, or when it is `crate`, `self` or `super`.
 pub fn refs<S: ObjectSource>(
@@ -357,12 +369,11 @@ pub fn refs<S: ObjectSource>(
             Some(QualifiedFilter {
                 owner: owner.to_string(),
                 any_path: keyword || trait_owner,
-                // An item of a module is imported and used bare; so are fields and variants in
-                // literals and patterns.
-                bare: defs.iter().any(|d| {
-                    matches!(d.item.kind, Kind::Field | Kind::Variant)
-                        || owner_types(&d.item).next().is_none()
-                }),
+                // An item of a module is imported and used bare, and an item inside a body is
+                // only used bare; so are fields and variants in literals and patterns.
+                bare: defs
+                    .iter()
+                    .any(|d| matches!(d.item.kind, Kind::Field | Kind::Variant) || !d.member),
                 sites: defs.into_iter().map(|d| (d.path, d.item.line)).collect(),
             })
         }
@@ -414,7 +425,8 @@ struct QualifiedFilter {
     /// The owner is a trait, so every path is kept: `T::name` with `T: Trait` cannot be told
     /// from another type's `Other::name`.
     any_path: bool,
-    /// The name is a field, a variant or an item of a module, so bare uses are kept.
+    /// The name is a field, a variant, an item of a module or an item inside a function body,
+    /// so bare uses are kept.
     bare: bool,
     /// `(path, line)` of each definition that `defs` finds for the qualified name.
     sites: BTreeSet<(String, u32)>,
@@ -968,6 +980,25 @@ fn owner_types(item: &Item) -> impl Iterator<Item = &str> {
         .into_iter()
         .flatten()
         .map(|s| unraw(segment_key(s)))
+}
+
+/// Whether `container` ends in a module or in the body of a `fn`, `const` or `static` of the
+/// outline, rather than in a type or trait. [`owner_types`] cannot tell them apart.
+fn in_module_or_body(o: &Outline, container: &[String]) -> bool {
+    let Some((last, prefix)) = container.split_last() else {
+        return true;
+    };
+    // The body of a `const _`.
+    last == "_"
+        || o.items
+            .iter()
+            .map(|it| (it.kind, &it.name, &it.container))
+            .chain(o.defs.iter().map(|d| (d.kind, &d.name, &d.container)))
+            .any(|(kind, name, c)| {
+                matches!(kind, Kind::Mod | Kind::Fn | Kind::Const | Kind::Static)
+                    && name == last
+                    && c.as_slice() == prefix
+            })
 }
 
 /// The segments of a path, split at `::` outside angle brackets, without empty ones:
