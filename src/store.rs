@@ -68,8 +68,9 @@ impl Store {
         }
     }
 
+    /// Whether [`Store::get`] would return the record: a damaged record counts as missing.
     pub fn contains(&self, space: Space, id: &str) -> bool {
-        self.path(space, id).is_file()
+        matches!(self.get(space, id), Ok(Some(_)))
     }
 
     pub fn put(&self, space: Space, id: &str, bytes: &[u8]) -> io::Result<()> {
