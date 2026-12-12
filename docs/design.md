@@ -64,7 +64,8 @@ at the same time does not break it. `refs` prefetches the files it reads the sam
 their outlines can come from a store shared with another clone. A stored node does not mean
 that the outlines under it can be read: a damaged record reads as missing. So `item-diff`,
 `defs`, `refs` and `symbols` list the outlines they will read, and fetch the blobs of the
-missing ones in one fetch before they parse them again. Files other than `.rs` files
+missing ones in one fetch before they parse them again. The index remembers the blobs that it
+fetched this way, so reading each outline afterwards does not ask git again. Files other than `.rs` files
 are never fetched. If the remote cannot be reached, the command fails and names the remote.
 
 The parser is `ra_ap_syntax` 0.0.370 (rust-analyzer's parser), pinned exactly. Every file is

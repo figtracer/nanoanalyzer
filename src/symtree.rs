@@ -8,7 +8,7 @@
 //! node's filters, derivation needs the exact name sets of its subdirectories, so each node has
 //! a [`Names`] record beside it.
 
-use std::io;
+use std::{collections::BTreeSet, io};
 
 use crate::{
     codec::{Reader, Writer},
@@ -245,6 +245,9 @@ pub struct Index<S> {
     /// The trees derived so far. In a partial clone, a prefetch looks for missing blobs under
     /// them.
     roots: Vec<ObjectId>,
+    /// Blobs that a prefetch of outlines has made local. Reading their outlines needs no
+    /// second walk of the trees.
+    prefetched: BTreeSet<ObjectId>,
 }
 
 impl<S: ObjectSource> Index<S> {
@@ -255,6 +258,7 @@ impl<S: ObjectSource> Index<S> {
             stats: Stats::default(),
             reads: Reads::default(),
             roots: Vec::new(),
+            prefetched: BTreeSet::new(),
         }
     }
 
@@ -282,19 +286,26 @@ impl<S: ObjectSource> Index<S> {
 
     /// In a partial clone, fetches in one round trip the blobs of the listed outlines that are
     /// not in the store, which reading them would parse. A derived node does not mean that the
-    /// outlines under it can be read: a damaged record reads as missing.
+    /// outlines under it can be read: a damaged record reads as missing. Blobs that an earlier
+    /// call made local are skipped, so a query that prefetches its files and then reads each
+    /// one walks the trees once, not once per file.
     pub fn prefetch_outlines(&mut self, blobs: &[ObjectId]) -> io::Result<()> {
-        if !self.source.partial() {
+        if !self.source.partial() || self.roots.is_empty() {
             return Ok(());
         }
         let mut want: Vec<ObjectId> = blobs
             .iter()
-            .filter(|b| !self.store.contains(Space::Outline, b))
+            .filter(|b| !self.prefetched.contains(*b) && !self.store.contains(Space::Outline, b))
             .cloned()
             .collect();
         want.sort_unstable();
         want.dedup();
-        self.source.prefetch(&self.roots, &want)
+        if want.is_empty() {
+            return Ok(());
+        }
+        self.source.prefetch(&self.roots, &want)?;
+        self.prefetched.extend(want);
+        Ok(())
     }
 
     /// The `.rs` blobs that deriving `tree` will read: those whose outlines are not in the
