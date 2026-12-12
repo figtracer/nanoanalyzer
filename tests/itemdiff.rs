@@ -546,3 +546,19 @@ fn a_fragment_cut_short_does_not_select_a_later_rule() {
         Vec::<String>::new()
     );
 }
+
+#[test]
+fn a_macro_is_expanded_only_in_its_textual_scope() {
+    // `m` is defined in `mod Foo` and is not visible in `impl Foo`, which only shares the name.
+    let src = "mod Foo {\n    macro_rules! m { () => { fn invented() {} }; }\n}\n\
+               struct Foo;\nimpl Foo {\n    m!();\n}\n";
+    assert_eq!(generated(src), Vec::<String>::new());
+    // Nor in a second module of the same name, as with `#[cfg]` alternatives.
+    let src = "#[cfg(a)]\nmod x {\n    macro_rules! m { () => { fn invented() {} }; }\n}\n\
+               #[cfg(not(a))]\nmod x {\n    m!();\n}\n";
+    assert_eq!(generated(src), Vec::<String>::new());
+    // It is visible in the module it is defined in, in impls there and in nested modules.
+    let src = "mod x {\n    macro_rules! m { ($n:ident) => { fn $n() {} }; }\n    m!(a);\n    \
+               impl Foo {\n        m!(b);\n    }\n    mod y {\n        m!(c);\n    }\n}\n";
+    assert_eq!(generated(src), ["x::a", "x::Foo::b", "x::y::c"]);
+}
