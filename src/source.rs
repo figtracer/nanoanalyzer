@@ -339,16 +339,32 @@ fn fetch(repo: &Path, remote: &str, ids: &[&str]) -> io::Result<Option<String>> 
 }
 
 /// A tree entry name or an argument as text. Bytes that are not UTF-8 become `\xNN`, so
-/// distinct names stay distinct; a lossy decoding would map them all to U+FFFD.
+/// distinct names stay distinct; a lossy decoding would map them all to U+FFFD. A backslash
+/// that the name itself has before `x` and two hex digits becomes `\x5c`, so such a name
+/// cannot read as an escape: every `\xNN` in the text is an escape, and the spelling is
+/// one-to-one.
 pub fn name_text(bytes: &[u8]) -> String {
     let mut name = String::with_capacity(bytes.len());
     for chunk in bytes.utf8_chunks() {
-        name.push_str(chunk.valid());
+        // Bytes that are not UTF-8 are never ASCII, so an escape cannot span two chunks.
+        let valid = chunk.valid();
+        for (i, c) in valid.char_indices() {
+            if c == '\\' && is_escape(&valid.as_bytes()[i + 1..]) {
+                name.push_str("\\x5c");
+            } else {
+                name.push(c);
+            }
+        }
         for b in chunk.invalid() {
             name.push_str(&format!("\\x{b:02x}"));
         }
     }
     name
+}
+
+/// Whether `rest` starts with `x` and two hex digits: the tail of a `\xNN` escape.
+fn is_escape(rest: &[u8]) -> bool {
+    matches!(rest, [b'x', a, b, ..] if a.is_ascii_hexdigit() && b.is_ascii_hexdigit())
 }
 
 impl Drop for GitSource {

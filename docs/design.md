@@ -87,8 +87,9 @@ every entry whose digest is the same on both sides.
 ## Limits
 
 - A file or directory name that is not UTF-8 is shown with `\xNN` for each byte that is not
-  UTF-8, so `outline` takes it in that form. It can only clash with a UTF-8 name that is
-  spelled the same way in the same directory.
+  UTF-8, so `outline` takes it in that form. A backslash in a name that is followed by `x` and
+  two hex digits is shown as `\x5c`, so the spelling stays one-to-one: `n\xff.rs` is the byte
+  0xff, and a file named with the text `n\xff.rs` is shown and taken as `n\x5cxff.rs`.
 - Symlinks and submodules are not followed, so a `.rs` file reached through a symlink is not
   indexed.
 - In a treeless clone (`--filter=tree:0`), git fetches each missing tree on its own while the
