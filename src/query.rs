@@ -333,8 +333,10 @@ pub struct RefHit {
 /// A qualified `ident` such as `Type::name` keeps fewer lines: a path whose segment before
 /// `name` is `Type`, or `Self` inside an item of `Type`; a method call or field access, which
 /// cannot be resolved; and the definitions that `defs Type::name` finds. Other paths, other
-/// `fn name` definitions and bare uses are dropped, unless `Type::name` is a field or variant,
-/// whose bare uses (struct literals, patterns) are kept.
+/// `fn name` definitions and bare uses are dropped. Bare uses stay when `Type::name` is a field
+/// or variant (struct literals, patterns) or an item of a module (imported, then used bare).
+/// Every path stays when `Type` is a trait, because `T::name` with `T: Type` looks like any
+/// other path, or when it is `crate`, `self` or `super`.
 pub fn refs<S: ObjectSource>(
     ix: &mut Index<S>,
     tree: &str,
@@ -349,13 +351,17 @@ pub fn refs<S: ObjectSource>(
         Some(owner) => {
             let defs = defs(ix, tree, ident, None)?;
             let owner = unraw(segment_key(owner));
-            let trait_owner = query_defs_kind(ix, tree, owner, Kind::Trait)?;
+            let keyword = matches!(owner, "crate" | "self" | "super");
+            let trait_owner = !keyword && query_defs_kind(ix, tree, owner, Kind::Trait)?;
             Some(QualifiedFilter {
                 owner: owner.to_string(),
-                any_path: trait_owner,
-                bare: defs
-                    .iter()
-                    .any(|d| matches!(d.item.kind, Kind::Field | Kind::Variant)),
+                any_path: keyword || trait_owner,
+                // An item of a module is imported and used bare; so are fields and variants in
+                // literals and patterns.
+                bare: defs.iter().any(|d| {
+                    matches!(d.item.kind, Kind::Field | Kind::Variant)
+                        || owner_types(&d.item).next().is_none()
+                }),
                 sites: defs.into_iter().map(|d| (d.path, d.item.line)).collect(),
             })
         }
@@ -407,7 +413,7 @@ struct QualifiedFilter {
     /// The owner is a trait, so every path is kept: `T::name` with `T: Trait` cannot be told
     /// from another type's `Other::name`.
     any_path: bool,
-    /// The name is a field or variant, so bare uses are kept.
+    /// The name is a field, a variant or an item of a module, so bare uses are kept.
     bare: bool,
     /// `(path, line)` of each definition that `defs` finds for the qualified name.
     sites: BTreeSet<(String, u32)>,
