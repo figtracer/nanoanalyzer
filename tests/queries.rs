@@ -383,3 +383,21 @@ fn defs_prefers_members_of_types_the_from_file_imports() {
     assert_eq!(hits[0].reason, "member of an imported name");
     assert_eq!(hit_text(&hits[1]), "src/a.rs:3 fn Alpha::len");
 }
+
+#[test]
+fn defs_puts_trait_impl_items_after_the_trait_item() {
+    let repo = Repo::new(&[
+        (
+            "src/a.rs",
+            "pub struct Mem;\nimpl crate::b::Store for Mem {\n    fn get(&self) {}\n}\n",
+        ),
+        ("src/b.rs", "pub trait Store {\n    fn get(&self);\n}\n"),
+    ]);
+    assert_eq!(
+        repo.defs_text("get", None),
+        [
+            "src/b.rs:2 fn Store::get",
+            "src/a.rs:3 fn <Mem as crate::b::Store>::get"
+        ]
+    );
+}
