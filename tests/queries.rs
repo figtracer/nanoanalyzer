@@ -579,3 +579,55 @@ fn defs_accepts_the_qualified_names_it_prints() {
         assert_eq!(repo.defs_text(&name, None), [hit_text(&hit)], "{name}");
     }
 }
+
+#[test]
+fn summaries_stay_complete_across_incremental_derivation() {
+    let repo = workspace();
+    let first = repo.tree();
+    repo.index();
+    // Change one crate; the others are reused from the store.
+    fs::write(
+        repo.dir.path().join("crates/a/src/x.rs"),
+        "pub struct aX;\npub fn fresh() {}\n",
+    )
+    .unwrap();
+    repo.git(&["commit", "-q", "-am", "edit"]);
+    let second = repo.tree();
+    assert_ne!(first, second);
+    let mut ix = repo.index();
+    for (tree, fresh) in [(&second, 1), (&first, 0)] {
+        assert_eq!(
+            query::defs(&mut ix, tree, "fresh", None).unwrap().len(),
+            fresh
+        );
+        assert_eq!(query::defs(&mut ix, tree, "Rare", None).unwrap().len(), 1);
+        assert_eq!(query::refs(&mut ix, tree, "Rare").unwrap().len(), 2);
+    }
+
+    // Without name records, a new node rebuilds them from its children.
+    fs::remove_dir_all(
+        fs::read_dir(repo.store.path())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path()
+            .join("names"),
+    )
+    .unwrap();
+    fs::write(
+        repo.dir.path().join("crates/b/src/y.rs"),
+        "pub fn later() {}\n",
+    )
+    .unwrap();
+    repo.git(&["commit", "-q", "-am", "edit"]);
+    let third = repo.tree();
+    let mut ix = repo.index();
+    for name in ["later", "fresh", "Rare", "depth", "e_root"] {
+        assert_eq!(
+            query::defs(&mut ix, &third, name, None).unwrap().len(),
+            1,
+            "{name}"
+        );
+    }
+}
