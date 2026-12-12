@@ -149,9 +149,13 @@ fn run(mut args: Vec<String>) -> io::Result<ExitCode> {
             let (mut added, mut removed, mut changed) = (0, 0, 0);
             for f in &diff.files {
                 match &f.status {
-                    FileStatus::Renamed { from } => {
-                        writeln!(out, "{} (renamed from {from})", f.path)?
+                    FileStatus::Renamed { from, kept: None } => {
+                        writeln!(out, "{from} -> {} (renamed)", f.path)?
                     }
+                    FileStatus::Renamed {
+                        from,
+                        kept: Some(kept),
+                    } => writeln!(out, "{from} -> {} (renamed, {kept}% items kept)", f.path)?,
                     s => writeln!(out, "{} ({})", f.path, format!("{s:?}").to_lowercase())?,
                 }
                 for c in &f.changes {
@@ -162,7 +166,11 @@ fn run(mut args: Vec<String>) -> io::Result<ExitCode> {
                         }
                         Change::Removed(it) => {
                             removed += 1;
-                            writeln!(out, "  - {}", describe(it))?;
+                            write!(out, "  - {}", describe(it))?;
+                            if f.macros_changed {
+                                write!(out, "  (may now be macro-generated)")?;
+                            }
+                            writeln!(out)?;
                         }
                         Change::Changed {
                             old,
@@ -188,7 +196,27 @@ fn run(mut args: Vec<String>) -> io::Result<ExitCode> {
                         }
                         Change::UseAdded(u) => writeln!(out, "  + use {}", use_text(u))?,
                         Change::UseRemoved(u) => writeln!(out, "  - use {}", use_text(u))?,
+                        Change::TopLevelAdded(t) => {
+                            added += 1;
+                            writeln!(out, "  + toplevel {}  :{}", t.label, t.line)?;
+                        }
+                        Change::TopLevelRemoved(t) => {
+                            removed += 1;
+                            writeln!(out, "  - toplevel {}  :{}", t.label, t.line)?;
+                        }
+                        Change::TopLevelChanged { new, .. } => {
+                            changed += 1;
+                            writeln!(out, "  ~ toplevel {}  :{}", new.label, new.line)?;
+                        }
                     }
+                }
+                if f.uses > 0 {
+                    let sign = if f.status == FileStatus::Removed {
+                        '-'
+                    } else {
+                        '+'
+                    };
+                    writeln!(out, "  {sign} {} use edges", f.uses)?;
                 }
             }
             writeln!(

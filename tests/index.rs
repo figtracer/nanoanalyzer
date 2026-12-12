@@ -6,7 +6,7 @@ use std::{
 
 use nanoanalyzer::{
     outline::{self, Kind, Outline},
-    query::{self, Change, FileStatus},
+    query::{self, Change, FileStatus, ItemDiff},
     source::GitSource,
     store::Store,
     symtree::{Index, Stats},
@@ -305,6 +305,13 @@ fn signature_ignores_layout() {
     );
     assert_eq!(one.items[0].signature, multi.items[0].signature);
     assert_eq!(one.items[0].body_hash, multi.items[0].body_hash);
+
+    // rustfmt's trailing commas in a multi-line call or field list do not change the body.
+    let one = outline::parse(b"fn f() { g(a, b) }\nenum E { B { x: u8 } }");
+    let multi =
+        outline::parse(b"fn f() {\n    g(\n        a,\n        b,\n    )\n}\nenum E {\n    B {\n        x: u8,\n    },\n}\n");
+    assert_eq!(one.items[0].body_hash, multi.items[0].body_hash);
+    assert_eq!(one.items[1].body_hash, multi.items[1].body_hash);
 }
 
 /// Builds a repository with `.rs` files and sibling directories at every level of a deep path.
@@ -514,36 +521,8 @@ fn item_diff_reports_added_removed_changed() {
     ix.derive(&t2).unwrap();
     let diff = query::item_diff(&mut ix, &t1, &t2).unwrap();
 
-    let summary: Vec<(String, FileStatus, Vec<String>)> = diff
-        .files
-        .iter()
-        .map(|f| {
-            let changes = f
-                .changes
-                .iter()
-                .map(|c| match c {
-                    Change::Added(it) => format!("+{}", it.qualified_name()),
-                    Change::Removed(it) => format!("-{}", it.qualified_name()),
-                    Change::Changed {
-                        new,
-                        signature,
-                        body,
-                        attrs,
-                        ..
-                    } => {
-                        format!("~{} s={signature} b={body} a={attrs}", new.qualified_name())
-                    }
-                    Change::UseAdded(u) => format!("+use {}", u.path),
-                    Change::UseRemoved(u) => format!("-use {}", u.path),
-                })
-                .collect();
-            (f.path.clone(), f.status.clone(), changes)
-        })
-        .collect();
-
-    let s = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     assert_eq!(
-        summary,
+        summary(&diff),
         vec![
             (
                 "src/dropped.rs".into(),
@@ -568,7 +547,8 @@ fn item_diff_reports_added_removed_changed() {
             (
                 "src/renamed.rs".into(),
                 FileStatus::Renamed {
-                    from: "src/moved.rs".into()
+                    from: "src/moved.rs".into(),
+                    kept: None
                 },
                 vec![]
             ),
@@ -576,6 +556,264 @@ fn item_diff_reports_added_removed_changed() {
     );
     // `other/` has the same digest on both sides and is never read.
     assert_eq!(diff.nodes_read, 4);
+}
+
+/// Each file's path, status and changes in a compact form.
+fn summary(diff: &ItemDiff) -> Vec<(String, FileStatus, Vec<String>)> {
+    diff.files
+        .iter()
+        .map(|f| {
+            let changes = f
+                .changes
+                .iter()
+                .map(|c| match c {
+                    Change::Added(it) => format!("+{}", it.qualified_name()),
+                    Change::Removed(it) => format!("-{}", it.qualified_name()),
+                    Change::Changed {
+                        new,
+                        signature,
+                        body,
+                        attrs,
+                        ..
+                    } => {
+                        format!("~{} s={signature} b={body} a={attrs}", new.qualified_name())
+                    }
+                    Change::UseAdded(u) => format!("+use {}", u.path),
+                    Change::UseRemoved(u) => format!("-use {}", u.path),
+                    Change::TopLevelAdded(t) => format!("+toplevel {}", t.label),
+                    Change::TopLevelRemoved(t) => format!("-toplevel {}", t.label),
+                    Change::TopLevelChanged { new, .. } => format!("~toplevel {}", new.label),
+                })
+                .collect();
+            (f.path.clone(), f.status.clone(), changes)
+        })
+        .collect()
+}
+
+fn s(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| s.to_string()).collect()
+}
+
+/// Commits `before`, then `after`, and returns the item diff between the two commits.
+fn diff_files(before: &[(&str, &str)], after: &[(&str, &str)]) -> ItemDiff {
+    let repo = Repo::new();
+    let store = TempDir::new().unwrap();
+    for (path, text) in before {
+        repo.write(path, text);
+    }
+    let t1 = repo.commit();
+    for (path, _) in before {
+        repo.remove(path);
+    }
+    for (path, text) in after {
+        repo.write(path, text);
+    }
+    let t2 = repo.commit();
+    let mut ix = repo.index(store.path());
+    query::item_diff(&mut ix, &t1, &t2).unwrap()
+}
+
+#[test]
+fn item_diff_pairs_edited_renames_and_splits() {
+    let old = "use std::fmt;\nuse std::io;\n\
+               pub fn a() {}\npub fn b() {}\npub fn c() -> u32 { 1 }\npub fn d() {}\n";
+    let diff = diff_files(
+        &[
+            ("tests/it/eth.rs", old),
+            (
+                "src/gone.rs",
+                "pub fn x() {}\npub fn y() {}\npub fn w() {}\n",
+            ),
+        ],
+        &[
+            // Three of the four items moved here, one with a new body: a rename with edits.
+            (
+                "tests/it/eth/wire.rs",
+                "use std::fmt;\nuse super::helpers;\n\
+                 pub fn a() {}\npub fn b() {}\npub fn c() -> u32 { 2 }\n",
+            ),
+            // The fourth went to a new file with other items.
+            (
+                "tests/it/eth/nodes.rs",
+                "use std::sync::Arc;\nuse std::fmt;\npub fn d() {}\npub fn e() {}\n",
+            ),
+            // Has one of the three items of `src/gone.rs`, below the threshold.
+            ("src/other.rs", "pub fn x() {}\npub fn z() {}\n"),
+        ],
+    );
+    assert_eq!(
+        summary(&diff),
+        vec![
+            (
+                "src/gone.rs".into(),
+                FileStatus::Removed,
+                s(&["-x", "-y", "-w"])
+            ),
+            ("src/other.rs".into(), FileStatus::Added, s(&["+x", "+z"])),
+            (
+                "tests/it/eth/nodes.rs".into(),
+                FileStatus::Added,
+                s(&["+d", "+e"])
+            ),
+            (
+                "tests/it/eth/wire.rs".into(),
+                FileStatus::Renamed {
+                    from: "tests/it/eth.rs".into(),
+                    kept: Some(75)
+                },
+                s(&[
+                    "-use std::io",
+                    "+use super::helpers",
+                    "-d",
+                    "~c s=false b=true a=false"
+                ])
+            ),
+        ]
+    );
+    // Whole-file additions and removals count their use edges instead of listing them.
+    let uses: Vec<usize> = diff.files.iter().map(|f| f.uses).collect();
+    assert_eq!(uses, [0, 0, 2, 0]);
+}
+
+#[test]
+fn item_diff_reports_file_level_code() {
+    let before = "//! Docs.\n\
+                  #![allow(dead_code)]\n\
+                  extern crate alloc;\n\
+                  make_fn!(seven, 7);\n\
+                  cfg_if::cfg_if! {\n    if #[cfg(unix)] { fn p() {} }\n}\n\
+                  pub fn a() {}\n\
+                  pub fn b() {}\n\
+                  mod inner {\n    other!(1);\n}\n";
+    let after = "#![allow(dead_code)]\n\
+                 #![cfg(not(all(feature = \"fuzz\", dst)))]\n\
+                 //! Docs.\n\
+                 extern crate alloc;\n\
+                 extern crate core as c;\n\
+                 make_fn!(seven, 8);\n\
+                 cfg_if::cfg_if! {\n    if #[cfg(windows)] { fn p() {} }\n}\n\
+                 pub fn a() {}\n\
+                 pub fn b() {}\n\
+                 mod inner {\n    other!(2);\n}\n";
+    let diff = diff_files(&[("src/lib.rs", before)], &[("src/lib.rs", after)]);
+    assert_eq!(
+        summary(&diff),
+        vec![(
+            "src/lib.rs".into(),
+            FileStatus::Modified,
+            s(&[
+                "+toplevel #![cfg(not(all(feature = \"fuzz\", dst)))]",
+                "+toplevel extern crate core as c",
+                "~toplevel make_fn!",
+                "~toplevel cfg_if::cfg_if!",
+                // A macro call inside a module is part of the module body.
+                "~inner s=false b=true a=false",
+            ])
+        )]
+    );
+
+    // Comments, whitespace and item order are still not changes.
+    let moved = "//! Docs.\n\
+                 #![allow(dead_code)]\n\
+                 extern crate alloc; // the allocator\n\
+                 make_fn!(seven,   7);\n\
+                 cfg_if::cfg_if! {\n    if #[cfg(unix)] {\n        fn p() {}\n    }\n}\n\
+                 pub fn b() {}\n\
+                 // A comment.\n\
+                 pub fn a() {}\n\
+                 mod inner {\n    other!(1);\n}\n";
+    let diff = diff_files(&[("src/lib.rs", before)], &[("src/lib.rs", moved)]);
+    assert!(diff.files.is_empty(), "{:?}", summary(&diff));
+}
+
+#[test]
+fn item_diff_matches_same_name_items_by_content() {
+    let before = "#[cfg(unix)]\nfn platform() -> u8 { 1 }\n\
+                  #[cfg(not(unix))]\nfn platform() -> u8 { 2 }\n";
+    let after = "#[cfg(windows)]\nfn platform() -> u8 { 3 }\n\
+                 #[cfg(unix)]\nfn platform() -> u8 { 1 }\n\
+                 #[cfg(not(unix))]\nfn platform() -> u8 { 2 }\n";
+    let diff = diff_files(&[("src/lib.rs", before)], &[("src/lib.rs", after)]);
+    assert_eq!(
+        summary(&diff),
+        vec![("src/lib.rs".into(), FileStatus::Modified, s(&["+platform"]))]
+    );
+
+    // With every attribute changed, an unchanged body still finds its pair.
+    let after = "#[cfg(target_os = \"linux\")]\nfn platform() -> u8 { 1 }\n\
+                 #[cfg(not(target_os = \"linux\"))]\nfn platform() -> u8 { 2 }\n";
+    let diff = diff_files(&[("src/lib.rs", before)], &[("src/lib.rs", after)]);
+    assert_eq!(
+        summary(&diff)[0].2,
+        s(&[
+            "~platform s=false b=false a=true",
+            "~platform s=false b=false a=true"
+        ])
+    );
+}
+
+#[test]
+fn item_diff_counts_field_docs_and_attrs_as_attrs() {
+    let before = "pub struct S {\n    /// Old.\n    pub a: u32,\n    b: u8,\n}\n\
+                  pub enum E {\n    /// Old.\n    A,\n    B { x: u8 },\n}\n";
+    let after = "pub struct S {\n    /// New.\n    ///\n    /// More.\n    pub a: u32,\n    \
+                 #[serde(default)]\n    b: u8,\n}\n\
+                 pub enum E {\n    /// New.\n    A,\n    B {\n        /// Field.\n        x: u8,\n    },\n}\n";
+    let diff = diff_files(&[("src/lib.rs", before)], &[("src/lib.rs", after)]);
+    assert_eq!(
+        summary(&diff)[0].2,
+        s(&["~S s=false b=false a=true", "~E s=false b=false a=true"])
+    );
+
+    // A field type is still part of the body.
+    let typed = before.replace("b: u8", "b: u16");
+    let diff = diff_files(&[("src/lib.rs", before)], &[("src/lib.rs", &typed)]);
+    assert_eq!(summary(&diff)[0].2, s(&["~S s=false b=true a=false"]));
+}
+
+#[test]
+fn item_diff_marks_removals_that_macros_may_now_generate() {
+    let before = "pub struct V1 { a: u8 }\npub struct V2 { a: u8, b: u8 }\npub fn keep() {}\n";
+    let after = "macro_rules! payload {\n    ($name:ident { $($f:ident: $t:ty),* }) => {\n        \
+                 pub struct $name { a: u8, $($f: $t),* }\n    };\n}\n\
+                 payload!(V1 {});\npayload!(V2 { b: u8 });\npub fn keep() {}\n";
+    let diff = diff_files(&[("src/lib.rs", before)], &[("src/lib.rs", after)]);
+    assert_eq!(
+        summary(&diff)[0].2,
+        s(&[
+            "-V1",
+            "-V2",
+            "+payload",
+            "+toplevel payload!",
+            "+toplevel payload!"
+        ])
+    );
+    assert!(diff.files[0].macros_changed);
+
+    // Without macro changes, a removal is a plain removal.
+    let diff = diff_files(
+        &[("src/lib.rs", before)],
+        &[("src/lib.rs", "pub struct V1 { a: u8 }\npub fn keep() {}\n")],
+    );
+    assert_eq!(summary(&diff)[0].2, s(&["-V2"]));
+    assert!(!diff.files[0].macros_changed);
+}
+
+#[test]
+fn item_diff_matches_impl_with_new_generics() {
+    let before =
+        "pub struct Foo;\nimpl Foo {\n    pub fn a(&self) {}\n    pub fn b(&self) -> u8 { 1 }\n}\n";
+    let after = "pub struct Foo<T>(T);\nimpl<T> Foo<T> {\n    pub fn a(&self) {}\n    \
+                 pub fn b(&self) -> u8 { 2 }\n}\n";
+    let diff = diff_files(&[("src/lib.rs", before)], &[("src/lib.rs", after)]);
+    assert_eq!(
+        summary(&diff)[0].2,
+        s(&[
+            "~Foo s=true b=false a=false",
+            "~impl Foo<T> s=true b=false a=false",
+            "~Foo<T>::b s=false b=true a=false",
+        ])
+    );
 }
 
 #[test]

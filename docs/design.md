@@ -60,8 +60,13 @@ line, signature and first doc line. It also holds a hash of the body tokens and 
 attribute and doc comment tokens. The container path has inline modules, `Type` for an inherent
 impl, `<Type as Trait>` for a trait impl, and the trait for trait items. The signature is the
 header without its body, normalized so that one-line and multi-line layouts give the same text.
-The outline also lists the `mod` declarations, the `use` edges (one per leaf of a use tree), and
-the sorted set of identifiers in the file. The encoding is a versioned binary format.
+The attribute hash also covers the attributes and doc comments of fields and variants, and the
+inner attributes of an item list, so a doc edit on a field is not a body change. A trailing
+comma before a closing bracket is not hashed, so rustfmt's reflows are not changes. The outline
+also lists the `mod` declarations, the `use` edges (one per leaf of a use tree), the file-level
+code outside every item (each inner attribute, `extern crate`, macro call and extern block, with
+a label and a token hash), and the sorted set of identifiers in the file. The encoding is a
+versioned binary format.
 
 A symbol tree node lists the `.rs` files and the subdirectories that contain `.rs` files, each
 with its object id and digest. A file's digest is the BLAKE3 hash of its encoded outline. A
@@ -76,9 +81,19 @@ every entry whose digest is the same on both sides.
   another crate's path matches by suffix or by crate directory name. It does not follow
   re-exports, `#[path]`, `include!` or macros.
 - `refs` matches identifier tokens by name. Comments and strings do not match.
-- `item-diff` matches items by container, kind, name and occurrence. A renamed item is a
-  removal and an addition. A file moved without changes is reported as renamed. Items inside
-  function bodies and items made by macros are not listed.
+- `item-diff` matches items by container, kind and name. Items that share all three, such as
+  `#[cfg]` variants of one function, match by attributes and body first, then by order. Items
+  left over then match with generic arguments removed from the key, so `impl Foo` and
+  `impl<T> Foo<T>` are one impl. This can also pair `impl Foo<A>` with `impl Foo<B>` when one
+  replaces the other.
+- A renamed item, or an item moved to another file, is a removal and an addition. In a split,
+  only the new file with the largest share of the old file's item names is paired with it. A
+  file is paired only with an added file, so code moved into a file that already existed shows
+  as removed and added.
+- A trailing comma is not hashed, so `(x)` and `(x,)` give the same hash.
+- Items made by macros and items inside function bodies are not listed. A macro call inside a
+  `mod`, `impl` or `trait` is part of that item's body. "May now be macro-generated" is a hint
+  from the same file only: a macro defined or called in another file does not set it.
 - Queries other than `item-diff` read every outline of the tree. Nodes do not yet carry
   per-subtree summaries, such as a name index, that would let `symbols` or `refs` skip subtrees.
 

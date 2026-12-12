@@ -18,7 +18,9 @@ rust-analyzer.
 ## Highlights
 
 - `item-diff` lists the functions, types and imports added, removed or changed between two
-  revisions, and says whether the signature, the body or the docs changed.
+  revisions, and says whether the signature, the body or the docs and attributes changed. It
+  also reports file-level code, such as inner attributes and macro calls, and pairs files that
+  were moved or split.
 - Cost follows the change: an edit to one file parses that file only and rebuilds only the
   directory nodes on its path. Unchanged subtrees are skipped by digest.
 - An `item-diff` over a 50-file repository takes 0.08 s from an empty store
@@ -70,9 +72,14 @@ output formats.
 | Answer | |
 | --- | :---: |
 | Items of a file: kind, name, nesting, signature, first doc line | Exact |
-| `item-diff`: items added, removed, or changed in signature, body or docs | Exact, by name |
-| A renamed or moved item | Shown as removed plus added |
+| `item-diff`: items added, removed, or changed in signature, body or docs and attributes | Exact, by name |
+| Items with the same name, such as `#[cfg]` variants | Heuristic: matched by attributes and body, then by order |
+| An impl whose generics change | Heuristic: matched by base type name |
+| File-level inner attributes, `extern crate` and macro calls | Exact, by label |
 | A file moved without changes | Shown as renamed |
+| A file moved or split with edits | Heuristic: paired when the new file has at least half of the old file's item names |
+| A renamed item, or an item moved to another file | Shown as removed plus added |
+| Items removed when macro calls or macro definitions are added | Marked "may now be macro-generated" |
 | `defs`: which item a name refers to | Heuristic: `mod` and `use` edges, no re-exports or macros |
 | `refs`: where an identifier is used | Name matches only, not resolved |
 | Types, trait impls, hover | Not yet: semantic layer |

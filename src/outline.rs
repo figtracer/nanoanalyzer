@@ -3,14 +3,15 @@
 use std::io;
 
 use ra_ap_syntax::{
-    AstNode, Edition, NodeOrToken, SourceFile, SyntaxKind, SyntaxNode, TextSize, WalkEvent,
+    AstNode, Edition, NodeOrToken, SourceFile, SyntaxElement, SyntaxKind, SyntaxNode, TextSize,
+    WalkEvent,
     ast::{self, HasAttrs, HasModuleItem, HasName},
 };
 
 use crate::codec::{Reader, Writer};
 
 const MAGIC: &[u8; 4] = b"NAOL";
-const FORMAT: u8 = 1;
+const FORMAT: u8 = 2;
 
 /// Every file is parsed with one fixed edition, because the edition is a crate-level fact that
 /// the bytes of a blob do not carry.
@@ -130,11 +131,31 @@ pub struct UseEdge {
     pub line: u32,
 }
 
+/// File-level code outside every outlined item: an inner attribute, an `extern crate`, a
+/// macro call, an extern block, the inner doc comments, or other tokens.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TopLevel {
+    /// The normalized text of an inner attribute or `extern crate`, `name!` for a macro call,
+    /// the header of an extern block, `inner doc comments`, or `other tokens`.
+    pub label: String,
+    pub line: u32,
+    /// Hash of the non-trivia tokens. Items inside an extern block are left out.
+    pub hash: [u8; 16],
+}
+
+impl TopLevel {
+    pub fn is_macro_call(&self) -> bool {
+        self.label.ends_with('!')
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Outline {
     pub items: Vec<Item>,
     pub mods: Vec<ModDecl>,
     pub uses: Vec<UseEdge>,
+    /// File-level code that no item covers, in file order.
+    pub toplevel: Vec<TopLevel>,
     /// Sorted, deduplicated identifiers the file mentions, raw prefixes removed.
     pub idents: Vec<String>,
 }
@@ -184,6 +205,12 @@ impl Outline {
             w.u8(u.glob.into());
             w.varint(u.line.into());
         }
+        w.varint(self.toplevel.len() as u64);
+        for t in &self.toplevel {
+            w.str(&t.label);
+            w.varint(t.line.into());
+            w.fixed(&t.hash);
+        }
         w.strs(&self.idents);
         w.buf
     }
@@ -228,12 +255,22 @@ impl Outline {
                 line: r.u32()?,
             });
         }
+        let n = r.count()?;
+        let mut toplevel = Vec::with_capacity(n);
+        for _ in 0..n {
+            toplevel.push(TopLevel {
+                label: r.str()?,
+                line: r.u32()?,
+                hash: r.array()?,
+            });
+        }
         let idents = r.strs()?;
         r.finish()?;
         Ok(Outline {
             items,
             mods,
             uses,
+            toplevel,
             idents,
         })
     }
@@ -249,6 +286,7 @@ pub fn parse(bytes: &[u8]) -> Outline {
         out: Outline::default(),
     };
     b.items(file.items(), &mut Vec::new());
+    b.toplevel(file.syntax());
 
     let mut idents: Vec<String> = file
         .syntax()
@@ -397,6 +435,59 @@ impl Builder {
         }
     }
 
+    /// Records the file-level code that no outlined item covers. Each inner attribute, `extern
+    /// crate`, macro call and extern block is one entry. The inner doc comments form one entry,
+    /// and any other tokens form one more.
+    fn toplevel(&mut self, file: &SyntaxNode) {
+        use SyntaxKind::*;
+        let mut docs: Option<(u32, TokenHasher)> = None;
+        let mut other: Option<(u32, TokenHasher)> = None;
+        for el in file.children_with_tokens() {
+            let line = line_of(&self.line_starts, el.text_range().start().into());
+            let label = match &el {
+                NodeOrToken::Token(t) if t.kind().is_trivia() => continue,
+                NodeOrToken::Node(n) if is_indexed(n.kind()) => continue,
+                NodeOrToken::Node(n) if n.kind() == ATTR => normalize(n),
+                NodeOrToken::Node(n) if matches!(n.kind(), EXTERN_CRATE | EXTERN_BLOCK) => {
+                    signature(n, body_start(n, Kind::Mod))
+                }
+                NodeOrToken::Node(n) if n.kind() == MACRO_CALL => {
+                    let path = ast::MacroCall::cast(n.clone())
+                        .and_then(|m| m.path())
+                        .map(|p| normalize(p.syntax()))
+                        .unwrap_or_default();
+                    format!("{path}!")
+                }
+                _ => {
+                    let acc = if el.kind() == DOC_COMMENT {
+                        &mut docs
+                    } else {
+                        &mut other
+                    };
+                    let (_, h) = acc.get_or_insert_with(|| (line, TokenHasher::default()));
+                    hash_tokens(h, &el);
+                    continue;
+                }
+            };
+            let mut h = TokenHasher::default();
+            hash_tokens(&mut h, &el);
+            self.out.toplevel.push(TopLevel {
+                label,
+                line,
+                hash: h.finish(),
+            });
+        }
+        for (label, acc) in [("inner doc comments", docs), ("other tokens", other)] {
+            if let Some((line, h)) = acc {
+                self.out.toplevel.push(TopLevel {
+                    label: label.to_string(),
+                    line,
+                    hash: h.finish(),
+                });
+            }
+        }
+    }
+
     fn named(&mut self, kind: Kind, it: &impl HasName, container: &[String]) {
         if let Some(name) = it.name() {
             self.push(kind, name.text().to_string(), it.syntax(), container);
@@ -430,6 +521,36 @@ impl Builder {
             attr_hash,
         });
         line
+    }
+}
+
+/// Hashes a token sequence. A comma before a closing bracket is left out, as in
+/// [`push_token`], so rustfmt's trailing commas do not change the hash.
+#[derive(Default)]
+struct TokenHasher {
+    h: blake3::Hasher,
+    comma: bool,
+}
+
+impl TokenHasher {
+    fn push(&mut self, text: &str) {
+        if self.comma && !matches!(text, ")" | "]" | "}") {
+            self.h.update(b",\0");
+        }
+        self.comma = text == ",";
+        if !self.comma {
+            self.h.update(text.as_bytes());
+            self.h.update(&[0]);
+        }
+    }
+
+    fn finish(mut self) -> [u8; 16] {
+        if self.comma {
+            self.h.update(b",\0");
+        }
+        self.h.finalize().as_bytes()[..16]
+            .try_into()
+            .expect("16 bytes")
     }
 }
 
@@ -544,17 +665,19 @@ fn push_token(out: &mut String, space: &mut bool, trivia: bool, text: &str) {
     out.push_str(text);
 }
 
-/// Hashes the body tokens (from `body` on) and the attribute and doc comment tokens. For a
-/// container, the indexed child items are left out of the body hash.
+/// Hashes the body tokens (from `body` on) and the attribute and doc comment tokens. The
+/// attributes and doc comments of the item, of its fields and variants, and the inner ones of
+/// its item list go to the attribute hash. For a container, the indexed child items are left
+/// out of the body hash.
 fn content_hashes(node: &SyntaxNode, body: TextSize, container: bool) -> ([u8; 16], [u8; 16]) {
-    let mut body_h = blake3::Hasher::new();
-    let mut attrs = blake3::Hasher::new();
+    let mut body_h = TokenHasher::default();
+    let mut attrs = TokenHasher::default();
     let mut in_attr: Option<SyntaxNode> = None;
     let mut walk = node.preorder_with_tokens();
     while let Some(event) = walk.next() {
         match event {
             WalkEvent::Enter(NodeOrToken::Node(n)) => {
-                if n.parent().as_ref() == Some(node) && is_attr(n.kind()) {
+                if in_attr.is_none() && is_attr(n.kind()) && attr_of(&n, node) {
                     in_attr = Some(n);
                 } else if container && n != *node && is_indexed(n.kind()) {
                     walk.skip_subtree();
@@ -573,17 +696,55 @@ fn content_hashes(node: &SyntaxNode, body: TextSize, container: bool) -> ([u8; 1
                 } else {
                     continue;
                 };
-                h.update(t.text().as_bytes());
-                h.update(&[0]);
+                h.push(t.text());
             }
             WalkEvent::Enter(NodeOrToken::Token(_)) | WalkEvent::Leave(NodeOrToken::Token(_)) => {}
         }
     }
-    (truncate(&body_h), truncate(&attrs))
+    (body_h.finish(), attrs.finish())
 }
 
-fn truncate(h: &blake3::Hasher) -> [u8; 16] {
-    h.finalize().as_bytes()[..16].try_into().expect("16 bytes")
+/// Whether an attribute or doc comment belongs to `item`: it is a child of the item, or of a
+/// field, variant, field list, variant list or item list on the way up to the item.
+fn attr_of(attr: &SyntaxNode, item: &SyntaxNode) -> bool {
+    use SyntaxKind::*;
+    let mut p = attr.parent();
+    while let Some(n) = p {
+        if n == *item {
+            return true;
+        }
+        if !matches!(
+            n.kind(),
+            RECORD_FIELD
+                | TUPLE_FIELD
+                | VARIANT
+                | RECORD_FIELD_LIST
+                | TUPLE_FIELD_LIST
+                | VARIANT_LIST
+                | ITEM_LIST
+                | ASSOC_ITEM_LIST
+                | EXTERN_ITEM_LIST
+        ) {
+            return false;
+        }
+        p = n.parent();
+    }
+    false
+}
+
+/// Hashes the non-trivia tokens of an element. Indexed items inside it are left out.
+fn hash_tokens(h: &mut TokenHasher, el: &SyntaxElement) {
+    let mut walk = match el {
+        NodeOrToken::Node(n) => n.preorder_with_tokens(),
+        NodeOrToken::Token(t) => return h.push(t.text()),
+    };
+    while let Some(event) = walk.next() {
+        match event {
+            WalkEvent::Enter(NodeOrToken::Node(n)) if is_indexed(n.kind()) => walk.skip_subtree(),
+            WalkEvent::Enter(NodeOrToken::Token(t)) if !t.kind().is_trivia() => h.push(t.text()),
+            _ => {}
+        }
+    }
 }
 
 fn first_doc_line(node: &SyntaxNode) -> String {
