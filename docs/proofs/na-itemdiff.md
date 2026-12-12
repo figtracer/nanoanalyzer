@@ -304,14 +304,45 @@ unchanged module, impl or trait of the file (a definition moved into the file fr
 does not set the hint. Added or changed file-level calls set it as before. Documented in
 docs/cli.md.
 
+## na-itemdiff-10: the optional comma after a block arm was a body change
+
+Defect: the comma after a match arm whose body ends in a block is optional. rustfmt removes it
+by default (`match_block_trailing_comma = false`; checked with rustfmt on `A => {},`) and adds
+it when that option is on, so `A => {},` and `A => {}` gave a body change. Found in a second
+hunt pass with hand-written equivalent pairs.
+
+Reproduce: `cargo test --locked --test itemdiff optional_comma_after_a_block_arm_is_not_a_change -- --exact`
+
+Test-only commit `a1a5ebf`:
+
+```text
+test optional_comma_after_a_block_arm_is_not_a_change ... FAILED
+thread 'optional_comma_after_a_block_arm_is_not_a_change' panicked at tests/itemdiff.rs:449:9:
+assertion `left == right` failed: A => {},
+  left: ["~f s=false b=true a=false"]
+ right: []
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 10 filtered out; finished in 0.00s
+```
+
+Fix commit `b7e4c8f`: `test optional_comma_after_a_block_arm_is_not_a_change ... ok`, and
+`match_arm_braces_from_rustfmt_are_not_a_change` still passes there.
+
+Complete: the body hash leaves out every comma whose parent is a match arm. Only an arm whose
+body does not end in a block needs one, and code without it does not parse, so no two valid
+bodies that differ in meaning hash the same through this rule. It replaces the special case of
+na-itemdiff-6 that let `=> { x }` stand for `=> x,`. Scorer totals and the per-commit totals
+of the 200-commit reth sweep and the stateless sweep did not change. Same token-tree limit as
+na-itemdiff-6.
+
 ## Hunt
 
-- Synthetic edit generator, `tests/synth_edits.rs` (commits `24c31cb`, `5f0d97b`). Seeds: 4
+- Synthetic edit generator, `tests/synth_edits.rs` (commits `24c31cb`, `5f0d97b`, and the arm comma kind in the commit after `b7e4c8f`). Seeds: 4
   small reth files (76bed73b88), 4 stateless files (7df3897), and this crate's `query.rs` and
   `expand.rs`, in `tests/data/synth/`. Each case applies one edit. Kept meaning (must give no
   change): whitespace, block comment, line comment, comment text, rustfmt's vertical layout with
   a trailing comma, trailing comma removed, two adjacent items swapped, a match arm or closure
-  body wrapped in a block, `;` after a final `return`. Changed meaning (must give exactly the
+  body wrapped in a block, `;` after a final `return`, the comma after a block arm toggled.
+  Changed meaning (must give exactly the
   right item and part): body token, parameter name, attribute, doc comment, visibility, generic
   bound, where clause, const value, field type, new variant, two fields or variants swapped,
   parameter or return type, macro argument, rename. Sites come from a fixed LCG. The default
