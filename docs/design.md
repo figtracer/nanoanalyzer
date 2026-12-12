@@ -155,7 +155,8 @@ the exact name sets of its subdirectories, so each node has a name record beside
   `pat`, those of a turbofish or a leading qualified path) and the parameters of a closure
   that starts an `expr`. A call does not expand if a rule uses another fragment (such as
   `item` or `meta`), if no rule matches, if an `expr` holds a `|` that may start a closure
-  elsewhere, or if the expansion does not parse. Calls inside an expansion are not expanded.
+  elsewhere, or if the expansion does not parse. Calls inside an expansion or a function body
+  are not expanded, and a `macro_rules!` defined in a function body is not used outside it.
 - Other items made by macros are not listed. Items inside function bodies and other
   expressions, named fields and enum variants are recorded for `defs` only: `outline` and `item-diff` do not list
   them, because the enclosing item's hashes cover them. A macro call inside a

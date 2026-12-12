@@ -520,7 +520,9 @@ impl Builder {
                 ast::Item::Static(it) => self.with_body(Kind::Static, &it, container),
                 ast::Item::MacroRules(it) => {
                     self.named(Kind::MacroRules, &it, container);
-                    if let Some(name) = it.name() {
+                    // A macro defined in a body is in scope only there, and calls in bodies
+                    // are not expanded.
+                    if let Some(name) = it.name().filter(|_| !self.local) {
                         let rules = it.token_tree().and_then(|t| MacroRules::parse(t.syntax()));
                         self.macros
                             .push((name.text().to_string(), self.scopes.clone(), rules));
@@ -616,7 +618,8 @@ impl Builder {
                         });
                     }
                 }
-                ast::Item::MacroCall(it) => self.expand_call(&it, container),
+                ast::Item::MacroCall(it) if !self.local => self.expand_call(&it, container),
+                ast::Item::MacroCall(_) => {}
                 ast::Item::ExternCrate(_) | ast::Item::AsmExpr(_) => {}
             }
         }
@@ -628,13 +631,15 @@ impl Builder {
                 ast::AssocItem::Fn(it) => self.with_body(Kind::Fn, &it, container),
                 ast::AssocItem::Const(it) => self.constant(&it, container),
                 ast::AssocItem::TypeAlias(it) => self.named(Kind::Type, &it, container),
-                ast::AssocItem::MacroCall(it) => self.expand_call(&it, container),
+                ast::AssocItem::MacroCall(it) if !self.local => self.expand_call(&it, container),
+                ast::AssocItem::MacroCall(_) => {}
             }
         }
     }
 
     /// Lists the items that a call of a `macro_rules!` defined earlier in the file, in the
-    /// same inline module or an enclosing one (its textual scope), defines. A call that does not expand defines none.
+    /// same inline module or an enclosing one (its textual scope), defines. Not called inside
+    /// a body, whose items are not listed. A call that does not expand defines none.
     fn expand_call(&mut self, call: &ast::MacroCall, container: &[String]) {
         let Some(path) = call.path() else { return };
         if path.qualifier().is_some() {
@@ -823,9 +828,10 @@ impl Builder {
 
     /// Records a `const` and the items inside its body. An unnamed one, `const _`, is listed
     /// under the name `_`, so edits to it, such as a static assertion, are compared like other
-    /// items, and the items in its body are recorded under `_`.
+    /// items, and the items in its body are recorded under `_`. Inside a body it is not listed:
+    /// the enclosing item's hashes cover it.
     fn constant(&mut self, it: &ast::Const, container: &[String]) {
-        if it.name().is_none() && it.underscore_token().is_some() {
+        if it.name().is_none() && it.underscore_token().is_some() && !self.local {
             self.push(Kind::Const, "_".to_string(), it.syntax(), container);
         }
         self.with_body(Kind::Const, it, container);
