@@ -606,11 +606,15 @@ fn head_start(node: &SyntaxNode) -> TextSize {
 
 /// Hashes a token sequence. A comma before a closing bracket or `>` is left out, as in
 /// [`Norm`], so rustfmt's trailing commas do not change the hash. The comma of a
-/// one-element tuple is kept: see [`comma_is_semantic`].
+/// one-element tuple is kept: see [`comma_is_semantic`]. A match arm `=> { x }` whose block
+/// holds only a tail expression hashes as `=> x,` and a closure `|v| { x }` as `|v| x`,
+/// since rustfmt adds and removes those braces with the line width: see [`bare_brace`].
 #[derive(Default)]
 struct TokenHasher {
     h: blake3::Hasher,
     comma: bool,
+    /// The held comma stands for a match arm's dropped closing brace.
+    arm: bool,
 }
 
 impl TokenHasher {
@@ -618,6 +622,19 @@ impl TokenHasher {
     /// trailing comma, unless it is semantic.
     fn token(&mut self, t: &SyntaxToken) {
         let text = t.text();
+        match bare_brace(t) {
+            Some(Brace::Open | Brace::Close) => return,
+            Some(Brace::ArmClose) => {
+                // The arm's separator, which an arm `=> x` needs and `=> { x }` may leave out.
+                self.comma = true;
+                self.arm = true;
+                return;
+            }
+            None => {}
+        }
+        if std::mem::take(&mut self.arm) && text == "," {
+            return; // `=> { x },`: the arm's comma after the dropped braces.
+        }
         if self.comma && !matches!(text, ")" | "]" | "}" | ">") {
             self.h.update(b",\0");
         }
@@ -779,6 +796,50 @@ impl Norm {
             });
         self.out.push_str(text);
     }
+}
+
+/// A brace that the body hash leaves out.
+enum Brace {
+    Open,
+    /// The closing brace of a match arm's block, which stands for the arm's comma.
+    ArmClose,
+    Close,
+}
+
+/// For a brace of a block that holds only a tail expression and is a match arm's expression,
+/// as in `_ => { x }`, or a closure's body without a return type, as in `|v| { x }`: which
+/// brace it is. rustfmt adds and removes these braces with the line width. Blocks with a
+/// statement, an inner attribute, an attribute, a label or a modifier (`unsafe`, `async`,
+/// `const`, `try`) are not the same as their tail and keep their braces.
+fn bare_brace(t: &SyntaxToken) -> Option<Brace> {
+    use SyntaxKind::*;
+    let open = match t.kind() {
+        L_CURLY => true,
+        R_CURLY => false,
+        _ => return None,
+    };
+    let list = t.parent().filter(|p| p.kind() == STMT_LIST)?;
+    let block = list.parent().filter(|b| b.kind() == BLOCK_EXPR)?;
+    let owner = block.parent()?;
+    let arm = match owner.kind() {
+        MATCH_ARM => true,
+        CLOSURE_EXPR if !owner.children().any(|c| c.kind() == RET_TYPE) => false,
+        _ => return None,
+    };
+    let bare = block
+        .children_with_tokens()
+        .all(|el| el.kind() == STMT_LIST || el.kind().is_trivia());
+    let tail_only = list
+        .children_with_tokens()
+        .filter(|el| !el.kind().is_trivia() && !matches!(el.kind(), L_CURLY | R_CURLY))
+        .map(|el| el.into_node().filter(|n| ast::Expr::can_cast(n.kind())))
+        .collect::<Option<Vec<_>>>()
+        .is_some_and(|v| v.len() == 1);
+    (bare && tail_only).then_some(match (open, arm) {
+        (true, _) => Brace::Open,
+        (false, true) => Brace::ArmClose,
+        (false, false) => Brace::Close,
+    })
 }
 
 /// Whether a comma changes the meaning: the comma of a one-element tuple, `(x,)`, in an
