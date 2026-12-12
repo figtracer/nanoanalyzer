@@ -408,3 +408,26 @@ fn unnamed_consts_are_compared() {
     assert_eq!(changes("", "const _: u8 = 0;\n"), ["+_"]);
     assert_eq!(changes("const _: u8 = 0;\n", ""), ["-_"]);
 }
+
+#[test]
+fn impls_with_other_generic_arguments_pair_only_when_left_over() {
+    // The loose pass pairs `impl Foo<A>` with `impl Foo<B>` only when neither has an exact
+    // match left, and shows the old and new signature. This is how reth renames or drops a
+    // type parameter (BatchSeed<'_, 'de>, TowerServiceNoHttp<RpcMiddleware> -> <S>), so it stays.
+    let before = "impl Foo<A> {\n    fn x(&self) {}\n}\n";
+    let after = "impl Foo<B> {\n    fn x(&self) {}\n}\n";
+    assert_eq!(
+        changes(before, after),
+        ["~impl Foo<B> s=true b=false a=false"]
+    );
+
+    // When both impls stay, each pairs with itself, and an added one is an addition.
+    let before = "impl Foo<A> {\n    fn x(&self) {}\n}\nimpl Foo<B> {\n    fn x(&self) { 1 }\n}\n";
+    let after = format!("{before}impl Foo<C> {{\n    fn x(&self) {{}}\n}}\n");
+    assert_eq!(changes(before, &after), ["+impl Foo<C>", "+Foo<C>::x"]);
+    let after = before.replace("{ 1 }", "{ 2 }");
+    assert_eq!(
+        changes(before, &after),
+        ["~Foo<B>::x s=false b=true a=false"]
+    );
+}
