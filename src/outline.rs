@@ -608,7 +608,9 @@ fn head_start(node: &SyntaxNode) -> TextSize {
 /// [`Norm`], so rustfmt's trailing commas do not change the hash. The comma of a
 /// one-element tuple is kept: see [`comma_is_semantic`]. A match arm `=> { x }` whose block
 /// holds only a tail expression hashes as `=> x,` and a closure `|v| { x }` as `|v| x`,
-/// since rustfmt adds and removes those braces with the line width: see [`bare_brace`].
+/// since rustfmt adds and removes those braces with the line width: see [`bare_brace`]. The
+/// `;` after a `return`, `break` or `continue` that ends a block is left out: see
+/// [`final_jump_semicolon`].
 #[derive(Default)]
 struct TokenHasher {
     h: blake3::Hasher,
@@ -634,6 +636,9 @@ impl TokenHasher {
         }
         if std::mem::take(&mut self.arm) && text == "," {
             return; // `=> { x },`: the arm's comma after the dropped braces.
+        }
+        if final_jump_semicolon(t) {
+            return;
         }
         if self.comma && !matches!(text, ")" | "]" | "}" | ">") {
             self.h.update(b",\0");
@@ -832,7 +837,12 @@ fn bare_brace(t: &SyntaxToken) -> Option<Brace> {
     let tail_only = list
         .children_with_tokens()
         .filter(|el| !el.kind().is_trivia() && !matches!(el.kind(), L_CURLY | R_CURLY))
-        .map(|el| el.into_node().filter(|n| ast::Expr::can_cast(n.kind())))
+        .map(|el| {
+            el.into_node().filter(|n| {
+                ast::Expr::can_cast(n.kind())
+                    || n.last_token().is_some_and(|t| final_jump_semicolon(&t))
+            })
+        })
         .collect::<Option<Vec<_>>>()
         .is_some_and(|v| v.len() == 1);
     (bare && tail_only).then_some(match (open, arm) {
@@ -840,6 +850,30 @@ fn bare_brace(t: &SyntaxToken) -> Option<Brace> {
         (false, true) => Brace::ArmClose,
         (false, false) => Brace::Close,
     })
+}
+
+/// Whether `t` is the `;` after a `return`, `break` or `continue` that ends a block, as in
+/// `{ g(); return x; }`. The block's value is the same without it, and rustfmt's
+/// `trailing_semicolon` option adds or removes it.
+fn final_jump_semicolon(t: &SyntaxToken) -> bool {
+    use SyntaxKind::*;
+    if t.kind() != SEMICOLON {
+        return false;
+    }
+    let Some(stmt) = t.parent().filter(|p| p.kind() == EXPR_STMT) else {
+        return false;
+    };
+    let jump = stmt
+        .children()
+        .next()
+        .is_some_and(|e| matches!(e.kind(), RETURN_EXPR | BREAK_EXPR | CONTINUE_EXPR));
+    let last = stmt.parent().is_some_and(|p| p.kind() == STMT_LIST)
+        && std::iter::successors(stmt.next_sibling_or_token(), |el| {
+            el.next_sibling_or_token()
+        })
+        .find(|el| !el.kind().is_trivia())
+        .is_some_and(|el| el.kind() == R_CURLY);
+    jump && last
 }
 
 /// Whether a comma changes the meaning: the comma of a one-element tuple, `(x,)`, in an
