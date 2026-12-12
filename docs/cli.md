@@ -15,12 +15,13 @@ in `git log`, but object contents are read without them.
 | `index <rev>` | Root digest of the symbol tree. |
 | `outline <rev> <path>` | Items of one file with line, nesting, signature and first doc line. |
 | `symbols <rev> <query> [--limit N]` | Items whose name matches: exact, prefix, substring, then subsequence. Ignores case. |
-| `defs <rev> <name> [--from <path>]` | Items named `name` (it can be qualified, for example `net::Config`), ranked. A raw identifier matches with or without `r#`. If the `--from` file does not exist at `<rev>`, a warning goes to stderr and the ranking does not use it. Heuristic: see [design](design.md#limits). |
-| `refs <rev> <ident>` | Files whose identifier set contains `ident`, then each line where it is an identifier token. Syntactic candidates, not resolved. |
+| `defs <rev> <name> [--from <path>]` | Items, named fields and enum variants named `name` (it can be qualified, for example `net::Config`), ranked. Items inside function bodies count, with the function in their container. Within a rank, a field comes after the others when the name is qualified, and an item inside a body comes last. In a trait impl, both the type and the trait qualify, so `Default::default` finds `<Wrap as Default>::default`. `Self::name` finds associated items, first those of types the `--from` file implements. With `--from`, a name that the file imports with `use a::B as name` finds `B` where the import points. A raw identifier matches with or without `r#`. If the `--from` file does not exist at `<rev>`, a warning goes to stderr and the ranking does not use it. Heuristic: see [design](design.md#limits). |
+| `refs <rev> <ident>` | Files whose identifier set contains `ident`, then each line where it is an identifier token. Syntactic candidates, not resolved. A qualified `Type::name` keeps the paths through `Type` (or `Self` inside its items), method calls and field accesses, and the definitions that `defs Type::name` finds, and drops other paths, other definitions and bare uses. Bare uses stay for a field, a variant, an item of a module (a file or an inline `mod`) or an item inside a function body, and every path stays when `Type` is a trait or `crate`, `self` or `super`. |
 | `item-diff <from> <to>` | Items added (`+`), removed (`-`) and changed (`~`), file-level code, and `use` edges, grouped by file. See [item-diff output](#item-diff-output). |
 
 `--stats` prints the derivation work to stderr: blobs parsed and reused, symbol tree nodes built
-and reused. For `item-diff` it also prints how many nodes and outlines the diff read.
+and reused. For `item-diff` it also prints how many nodes and outlines the diff read. For the
+other queries it prints how many symbol tree nodes, outlines and source blobs the query read.
 
 `--format json` prints one JSON object on one line for `index`, `defs`, `refs` and `item-diff`.
 See [JSON output](#json-output). Other commands reject it.
@@ -83,11 +84,12 @@ New fields can appear without a new version.
 
 `stats` holds the derivation counters of the run: `blobs_parsed`, `blobs_reused`,
 `nodes_built` and `nodes_reused`. For `item-diff` it also holds `nodes_read` and
-`outlines_read`. They are the same numbers that `--stats` prints, and they do not depend on
+`outlines_read`. For `defs` and `refs` it also holds `nodes_read`, `outlines_read` and
+`blobs_read`: the symbol tree nodes, outlines and source blobs that the query read. They are the same numbers that `--stats` prints, and they do not depend on
 timing. For the same store contents and arguments, they are the same on every run.
 
 An item has `kind` (`fn`, `struct`, `enum`, `union`, `trait`, `impl`, `type`, `const`,
-`static`, `mod`, `macro_rules` or `macro`), `name`, `qualified_name` (`container::name`) and
+`static`, `mod`, `macro_rules` or `macro`; in `defs` also `field` or `variant`), `name`, `qualified_name` (`container::name`) and
 `container` (a list of segments). An impl's name starts with `impl`.
 
 `index`:
@@ -102,7 +104,7 @@ is the text that the text output shows in brackets.
 ```json
 {"version":1,"command":"defs","rev":"HEAD","name":"Config","from":null,
  "hits":[{"path":"src/a.rs","line":3,"kind":"struct","name":"Config","qualified_name":"Config",
-          "container":[],"signature":"pub struct Config","rank":4,"reason":"name"}],
+          "container":[],"signature":"pub struct Config","rank":7,"reason":"name"}],
  "stats":{...}}
 ```
 
@@ -140,7 +142,7 @@ Each change has `op` (`+`, `-` or `~`) and `kind`:
 
 The store is `$NANOANALYZER_STORE`, else `~/.nanoanalyzer/store`. An empty
 `NANOANALYZER_STORE` or `HOME` counts as unset. Records are files named by
-object id under `v<INDEX_VERSION>/{outline,symtree}/`. Each record is written to a temporary
+object id under `v<INDEX_VERSION>/{outline,symtree,names}/`. Each record is written to a temporary
 file and renamed into place, so concurrent writers are safe. Each record ends with the first
 8 bytes of the BLAKE3 hash of its content. A record that fails that check, such as one left
 empty by a crash, is derived again and replaced. `INDEX_VERSION` names the encoding,

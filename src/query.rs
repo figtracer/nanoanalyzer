@@ -7,9 +7,9 @@ use std::{
 };
 
 use crate::{
-    outline::{self, Item, Kind, Outline, TopLevel, UseEdge},
+    outline::{self, IdentUse, Item, Kind, Outline, TopLevel, UseEdge},
     source::{EntryKind, ObjectId, ObjectSource},
-    symtree::{Entry, Index, join},
+    symtree::{Entry, Index, join, name_hash},
 };
 
 #[derive(Clone, Debug)]
@@ -66,6 +66,9 @@ pub struct DefHit {
     /// Lower is better.
     pub rank: u8,
     pub reason: &'static str,
+    /// The item is a field or variant, or an associated item of a type or trait. False for an
+    /// item of a module or of a function body, which is used by its bare name.
+    pub member: bool,
 }
 
 /// Definitions named by `name`, which may be qualified (`a::b::Name`). With `from`, the `use`
@@ -78,29 +81,44 @@ pub fn defs<S: ObjectSource>(
     name: &str,
     from: Option<&str>,
 ) -> io::Result<Vec<DefHit>> {
-    let segs: Vec<&str> = name
-        .split("::")
-        .filter(|s| !s.is_empty())
-        .map(unraw)
+    // Qualifier segments name their type: `Wrap` for `Wrap<T>` and `<Wrap as Default>`, so
+    // the qualified names that `defs` prints work as queries.
+    let segs: Vec<&str> = split_path(name)
+        .into_iter()
+        .map(|s| unraw(segment_key(s)))
         .collect();
     let Some((&last, qualifier)) = segs.split_last() else {
         return Ok(Vec::new());
     };
+    // `Self::x` names an associated item of some type; with `from`, of a type that the file
+    // implements.
+    let self_path = qualifier.first() == Some(&"Self");
     let qualifier: Vec<&str> = qualifier
         .iter()
         .copied()
-        .filter(|s| !matches!(*s, "crate" | "self" | "super"))
+        .filter(|s| !matches!(*s, "crate" | "self" | "super" | "Self"))
         .collect();
 
     let mut targets = Vec::new();
+    // Names that the `from` file imports by a non-glob `use`, as the file sees them.
+    let mut imported: BTreeSet<String> = BTreeSet::new();
+    // Types and traits that the `from` file implements or declares items of.
+    let mut self_types: BTreeSet<String> = BTreeSet::new();
     let from_crate = from.map(|f| module_path(f).0);
     if let Some(from) = from
         && let Some(blob) = ix.find_file(tree, from)?
     {
         let (krate, module) = module_path(from);
-        for u in ix.outline(&blob)?.uses {
+        let outline = ix.outline(&blob)?;
+        for it in &outline.items {
+            self_types.extend(owner_types(it).map(str::to_string));
+        }
+        for u in outline.uses {
             let path: Vec<&str> = u.path.split("::").map(unraw).collect();
             let leaf = path.last().copied().unwrap_or_default();
+            if !u.glob {
+                imported.insert(u.alias.as_deref().map_or(leaf, unraw).to_string());
+            }
             if !u.glob && u.alias.as_deref().map_or(leaf, unraw) != last {
                 continue;
             }
@@ -113,6 +131,16 @@ pub fn defs<S: ObjectSource>(
                     base[..base.len().saturating_sub(1)].to_vec(),
                     &path[1..],
                 ),
+                // Since edition 2018 a path can start with a module that the file declares
+                // in the same scope, as in `mod net; use net::Config;`.
+                first
+                    if outline
+                        .mods
+                        .iter()
+                        .any(|m| m.container == u.container && unraw(&m.name) == first) =>
+                {
+                    (true, base, &path[..])
+                }
                 _ => (false, Vec::new(), &path[..]),
             };
             for s in rest {
@@ -135,23 +163,83 @@ pub fn defs<S: ObjectSource>(
         }
     }
 
+    // The name itself, and the original names that `use a::B as Name` imports.
+    let mut wanted: Vec<&str> = vec![last];
+    wanted.extend(targets.iter().map(|t| t.name.as_str()));
+    wanted.sort_unstable();
+    wanted.dedup();
+    let hashes: Vec<u64> = wanted.iter().map(|n| name_hash(n)).collect();
+
     let mut hits = Vec::new();
-    for (path, blob) in ix.files(tree)? {
+    for (path, blob) in ix.files_where(tree, |e| hashes.iter().any(|&h| e.defs.contains(h)))? {
         let (krate, module) = module_path(&path);
-        for item in ix.outline(&blob)?.items {
-            if unraw(&item.name) != last || matches!(item.kind, Kind::Use | Kind::Impl) {
+        let outline = ix.outline(&blob)?;
+        let defs = outline
+            .defs
+            .iter()
+            .filter(|d| wanted.contains(&unraw(&d.name)))
+            .map(|d| (d.to_item(), true));
+        let items = outline
+            .items
+            .iter()
+            .filter(|it| wanted.contains(&unraw(&it.name)))
+            .map(|it| (it.clone(), false));
+        let candidates: Vec<(Item, bool)> = items.chain(defs).collect();
+        for (item, inner) in candidates {
+            let item_name = unraw(&item.name);
+            if !wanted.contains(&item_name) || matches!(item.kind, Kind::Use | Kind::Impl) {
                 continue;
             }
+            let member = owner_types(&item).next().is_some()
+                && !in_module_or_body(&outline, &item.container);
+            // `Self::x` names an associated item, not an item of a module or a body.
+            if self_path && !member {
+                continue;
+            }
+            // Within a rank: an item of a trait impl after the trait's own item and inherent
+            // items, because it implements a name that the trait declares; a field after the
+            // others when the name is a path, because a path cannot name a field; and an item
+            // inside a body last, because only that body sees it.
+            let demote = match item.kind {
+                Kind::Field if self_path || !qualifier.is_empty() => 2,
+                Kind::Field | Kind::Variant => 0,
+                _ if inner => 3,
+                _ if item.container.last().is_some_and(|c| c.contains(" as ")) => 1,
+                _ => 0,
+            };
             let full: Vec<&str> = module
                 .iter()
                 .map(String::as_str)
                 .chain(item.container.iter().map(|s| unraw(segment_key(s))))
                 .collect();
-            if !qualifier.is_empty() && !full.ends_with(&qualifier) {
+            // In a trait impl, the trait also qualifies: `Default::default` finds
+            // `<Wrap as Default>::default`.
+            let by_trait = || {
+                let tr = item
+                    .container
+                    .last()
+                    .and_then(|c| c.strip_prefix('<')?.strip_suffix('>')?.split_once(" as "))
+                    .map(|(_, tr)| unraw(segment_key(tr.trim_start_matches('!'))));
+                tr.is_some_and(|tr| {
+                    let mut f = full.clone();
+                    f.pop();
+                    f.push(tr);
+                    f.ends_with(&qualifier)
+                })
+            };
+            if !qualifier.is_empty() && !full.ends_with(&qualifier) && !by_trait() {
                 continue;
             }
-            let by_use = targets.iter().find(|t| t.matches(&krate, &full, last));
-            let (rank, reason) = if from == Some(path.as_str()) {
+            let by_use = targets.iter().find(|t| t.matches(&krate, &full, item_name));
+            // An original name of a renaming import counts only where the import points.
+            if item_name != last && by_use.is_none() {
+                continue;
+            }
+            // A file that declares `mod x` and imports another `x`, as in
+            // `mod x; pub use x::x;`, uses the module only as a path prefix, so the import
+            // comes first.
+            let shadowed = imported.contains(last) && item.kind == Kind::Mod;
+            let (rank, reason) = if from == Some(path.as_str()) && !shadowed {
                 (0, "same file")
             } else if let Some(t) = by_use {
                 if t.krate.is_some() {
@@ -159,23 +247,40 @@ pub fn defs<S: ObjectSource>(
                 } else {
                     (2, "use from other crate")
                 }
+            } else if self_path && owner_types(&item).any(|t| self_types.contains(t)) {
+                (1, "Self type of from file")
             } else if !qualifier.is_empty() {
                 (2, "path suffix")
+            } else if targets
+                .iter()
+                .any(|t| t.matches_in_any_crate(&full, item_name))
+            {
+                (3, "use path in a crate of another name")
+            } else if owner_types(&item).any(|t| imported.contains(t)) {
+                (4, "member of an imported name")
+            } else if from == Some(path.as_str()) {
+                (5, "same file module, name imported")
             } else if from_crate.as_ref() == Some(&krate) {
-                (3, "same crate")
+                (6, "same crate")
             } else {
-                (4, "name")
+                (7, "name")
             };
-            hits.push(DefHit {
-                path: path.clone(),
-                item,
-                rank,
-                reason,
-            });
+            hits.push((
+                demote,
+                DefHit {
+                    path: path.clone(),
+                    item,
+                    rank,
+                    reason,
+                    member,
+                },
+            ));
         }
     }
-    hits.sort_by(|a, b| (a.rank, &a.path, a.item.line).cmp(&(b.rank, &b.path, b.item.line)));
-    Ok(hits)
+    hits.sort_by(|(da, a), (db, b)| {
+        (a.rank, da, &a.path, a.item.line).cmp(&(b.rank, db, &b.path, b.item.line))
+    });
+    Ok(hits.into_iter().map(|(_, h)| h).collect())
 }
 
 /// The definition one `use` edge of the `from` file points at.
@@ -215,6 +320,19 @@ impl UseTarget {
     }
 }
 
+impl UseTarget {
+    /// Another crate's path whose module path after the crate name is the candidate's module
+    /// path, from the crate root. The package name, which can differ from the crate dir name,
+    /// is not in the outlines, so the crate name is not checked.
+    fn matches_in_any_crate(&self, full: &[&str], name: &str) -> bool {
+        self.name == name
+            && self.krate.is_none()
+            && self.module.split_first().is_some_and(|(_, rest)| {
+                rest.len() == full.len() && rest.iter().zip(full).all(|(a, b)| a == b)
+            })
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct RefHit {
     pub path: String,
@@ -224,32 +342,81 @@ pub struct RefHit {
 
 /// Files whose identifier set contains `ident`, with the lines where it occurs as an
 /// identifier token. These are syntactic candidates: names are not resolved.
+///
+/// A qualified `ident` such as `Type::name` keeps fewer lines: a path whose segment before
+/// `name` is `Type`, or `Self` inside an item of `Type`; a method call or field access, which
+/// cannot be resolved; and the definitions that `defs Type::name` finds. Other paths, other
+/// `fn name` definitions and bare uses are dropped. Bare uses stay when `Type::name` is a field
+/// or variant (struct literals, patterns), an item of a module (imported, then used bare), or
+/// an item inside a function body (only used bare).
+/// Every path stays when `Type` is a trait, because `T::name` with `T: Type` looks like any
+/// other path, or when it is `crate`, `self` or `super`.
 pub fn refs<S: ObjectSource>(
     ix: &mut Index<S>,
     tree: &str,
     ident: &str,
 ) -> io::Result<Vec<RefHit>> {
-    let ident = unraw(ident);
+    let segs = split_path(ident);
+    let Some((&last, qualifier)) = segs.split_last() else {
+        return Ok(Vec::new());
+    };
+    let name = unraw(last);
+    let filter = match qualifier.last() {
+        Some(owner) => {
+            let defs = defs(ix, tree, ident, None)?;
+            let owner = unraw(segment_key(owner));
+            let keyword = matches!(owner, "crate" | "self" | "super");
+            let trait_owner = !keyword && query_defs_kind(ix, tree, owner, Kind::Trait)?;
+            Some(QualifiedFilter {
+                owner: owner.to_string(),
+                any_path: keyword || trait_owner,
+                // An item of a module is imported and used bare, and an item inside a body is
+                // only used bare; so are fields and variants in literals and patterns.
+                bare: defs
+                    .iter()
+                    .any(|d| matches!(d.item.kind, Kind::Field | Kind::Variant) || !d.member),
+                sites: defs.into_iter().map(|d| (d.path, d.item.line)).collect(),
+            })
+        }
+        None => None,
+    };
+    let h = name_hash(name);
     let mut files = Vec::new();
-    for (path, blob) in ix.files(tree)? {
-        if ix.outline(&blob)?.mentions(ident) {
-            files.push((path, blob));
+    for (path, blob) in ix.files_where(tree, |e| e.idents.contains(h))? {
+        let outline = ix.outline(&blob)?;
+        if outline.mentions(name) {
+            files.push((path, blob, outline));
         }
     }
     // The outlines can come from the store without their blobs being local, as when another
     // clone shares the store. A partial clone then fetches the blobs read below in one fetch.
     if ix.source.partial() {
-        let mut blobs: Vec<ObjectId> = files.iter().map(|(_, b)| b.clone()).collect();
+        let mut blobs: Vec<ObjectId> = files.iter().map(|(_, b, _)| b.clone()).collect();
         blobs.sort_unstable();
         blobs.dedup();
         ix.source.prefetch(tree, &blobs)?;
     }
     let mut hits = Vec::new();
-    for (path, blob) in files {
-        let bytes = ix.source.blob(&blob)?;
+    for (path, blob, outline) in files {
+        let bytes = ix.blob(&blob)?;
+        let lines = match &filter {
+            None => outline::ident_lines(&bytes, name),
+            Some(f) => {
+                let mut lines: Vec<u32> = outline::ident_uses(&bytes, name)
+                    .into_iter()
+                    .filter(|(line, offset, how)| f.keeps(&path, &outline, *line, *offset, how))
+                    .map(|(line, _, _)| line)
+                    .collect();
+                lines.dedup();
+                lines
+            }
+        };
+        if lines.is_empty() {
+            continue;
+        }
         let text = String::from_utf8_lossy(&bytes);
         let all: Vec<&str> = text.lines().collect();
-        let lines = outline::ident_lines(&bytes, ident)
+        let lines = lines
             .into_iter()
             .map(|l| {
                 (
@@ -261,6 +428,61 @@ pub fn refs<S: ObjectSource>(
         hits.push(RefHit { path, lines });
     }
     Ok(hits)
+}
+
+/// Which uses of `name` a qualified `refs Owner::name` keeps.
+struct QualifiedFilter {
+    /// The segment before the name, such as `Type` in `a::Type::name`.
+    owner: String,
+    /// The owner is a trait, so every path is kept: `T::name` with `T: Trait` cannot be told
+    /// from another type's `Other::name`.
+    any_path: bool,
+    /// The name is a field, a variant, an item of a module or an item inside a function body,
+    /// so bare uses are kept.
+    bare: bool,
+    /// `(path, line)` of each definition that `defs` finds for the qualified name.
+    sites: BTreeSet<(String, u32)>,
+}
+
+impl QualifiedFilter {
+    fn keeps(&self, path: &str, o: &Outline, line: u32, offset: u32, how: &IdentUse) -> bool {
+        // A definition's line is its first token after attributes; the name follows within
+        // two lines.
+        let site =
+            (line.saturating_sub(2)..=line).any(|l| self.sites.contains(&(path.to_string(), l)));
+        match how {
+            IdentUse::Path(seg) if seg == "Self" => {
+                self.owner == "Self" || enclosing_owners(o, offset).iter().any(|t| *t == self.owner)
+            }
+            IdentUse::Path(seg) => self.any_path || *seg == self.owner,
+            IdentUse::Member => true,
+            IdentUse::FnName => site,
+            IdentUse::Bare => site || self.bare,
+        }
+    }
+}
+
+/// Whether some item named `name` has kind `kind`.
+fn query_defs_kind<S: ObjectSource>(
+    ix: &mut Index<S>,
+    tree: &str,
+    name: &str,
+    kind: Kind,
+) -> io::Result<bool> {
+    Ok(defs(ix, tree, name, None)?
+        .iter()
+        .any(|d| d.item.kind == kind))
+}
+
+/// The owners (see [`owner_types`]) of the innermost item around `offset` that has one, such
+/// as the `impl` of a method.
+fn enclosing_owners(o: &Outline, offset: u32) -> Vec<&str> {
+    o.items
+        .iter()
+        .filter(|it| it.start <= offset && offset < it.end && owner_types(it).next().is_some())
+        .max_by_key(|it| it.start)
+        .map(|it| owner_types(it).collect())
+        .unwrap_or_default()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -746,6 +968,75 @@ fn segment_key(seg: &str) -> &str {
         .unwrap_or(seg);
     let ty = ty.split('<').next().unwrap_or(ty);
     ty.rsplit("::").next().unwrap_or(ty).trim()
+}
+
+/// The names that own an associated item, field or variant: `Foo` for `Foo<T>::x`, `Foo`
+/// and `Tr` for `<Foo as Tr<U>>::x`. A container does not say whether a segment is a type or
+/// an inline module, so a `fn` of `mod m { .. }` is owned by `m`.
+fn owner_types(item: &Item) -> impl Iterator<Item = &str> {
+    let owner = match item.kind {
+        Kind::Fn | Kind::Const | Kind::Type | Kind::Field | Kind::Variant => item.container.last(),
+        _ => None,
+    };
+    let (ty, tr) = match owner.map(String::as_str) {
+        Some(seg) => match seg.strip_prefix('<').and_then(|s| s.strip_suffix('>')) {
+            Some(inner) => match inner.split_once(" as ") {
+                Some((ty, tr)) => (Some(ty), Some(tr.trim_start_matches('!'))),
+                None => (Some(inner), None),
+            },
+            None => (Some(seg), None),
+        },
+        None => (None, None),
+    };
+    [ty, tr]
+        .into_iter()
+        .flatten()
+        .map(|s| unraw(segment_key(s)))
+}
+
+/// Whether `container` ends in a module or in the body of a `fn`, `const` or `static` of the
+/// outline, rather than in a type or trait. [`owner_types`] cannot tell them apart.
+fn in_module_or_body(o: &Outline, container: &[String]) -> bool {
+    let Some((last, prefix)) = container.split_last() else {
+        return true;
+    };
+    // The body of a `const _`.
+    last == "_"
+        || o.items
+            .iter()
+            .map(|it| (it.kind, &it.name, &it.container))
+            .chain(o.defs.iter().map(|d| (d.kind, &d.name, &d.container)))
+            .any(|(kind, name, c)| {
+                matches!(kind, Kind::Mod | Kind::Fn | Kind::Const | Kind::Static)
+                    && name == last
+                    && c.as_slice() == prefix
+            })
+}
+
+/// The segments of a path, split at `::` outside angle brackets, without empty ones:
+/// `<Foo as a::Tr>::x` is `<Foo as a::Tr>` and `x`.
+fn split_path(path: &str) -> Vec<&str> {
+    let mut segs = Vec::new();
+    let (mut depth, mut start) = (0usize, 0);
+    let b = path.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'<' => depth += 1,
+            b'>' if i == 0 || b[i - 1] != b'-' => depth = depth.saturating_sub(1),
+            b':' if depth == 0 && b.get(i + 1) == Some(&b':') => {
+                segs.push(path[start..i].trim());
+                i += 2;
+                start = i;
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    segs.push(path[start..].trim());
+    segs.retain(|s| !s.is_empty());
+    segs
 }
 
 /// An identifier without its raw `r#` prefix.

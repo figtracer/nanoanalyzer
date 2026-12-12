@@ -8,6 +8,7 @@ change when the scores move on purpose.
 | --- | --- | --- |
 | `bench/itemdiff/score.py` | `item-diff` on 35 commits of reth and stateless: precision, recall, op and change-type accuracy, diff cost | `bench/itemdiff/truth/<repo>-<sha>.tsv`, reviewed by hand |
 | `bench/queries/score.py` | `defs` hit@1 and hit@any, `refs` precision and recall, on 80 identifiers | `bench/queries/truth/<repo>.json`, frozen rust-analyzer answers |
+| `bench/queries/holdout/score.py` | `defs` hit@1 and hit@any on 45 use sites kept apart from the tuning sample | `bench/queries/holdout/<repo>.tsv`, resolved by hand |
 
 Both are Python 3 with the standard library only. They read `--format json` output (see
 [commands](cli.md#json-output)), never the text output.
@@ -134,6 +135,25 @@ python3 bench/queries/regen_truth.py --repo reth --checkout ../reth-at \
 Add the identifier to `sample-<repo>.tsv` first. The third column is a suffix of the
 rust-analyzer SCIP symbol that selects exactly one symbol. Then run `score.py --update` and
 commit the sample, the truth and the baseline together.
+
+### Holdout
+
+The ranking rules of `defs` were tuned on the 80 sample identifiers, so the sample alone can
+overstate them. `bench/queries/holdout/` holds 30 use sites of reth and 15 of stateless that
+no rule was tuned on: an identifier used in a file, and the definition it names. `draw.py`
+drew them with a fixed seed (the command is in the head of each truth file). Each use was then
+resolved by hand from the file's imports and the code, and the reasoning is on its line.
+Draws that name a local, a parameter, a generic or an external item were skipped; they are
+listed with the reason in the head of the file.
+
+```sh
+python3 bench/queries/holdout/score.py --reth ../reth --stateless ../stateless --check
+```
+
+The scorer runs `defs NAME --from FILE` and plain `defs NAME` for each use site, with the
+match rule of `score.py`. `--check` and `--update` work as in `score.py`, against
+`holdout/baseline.json`. Do not tune a rule on the holdout. If a change is tuned on it, draw
+a new holdout with another seed.
 
 ## Measurement rules
 

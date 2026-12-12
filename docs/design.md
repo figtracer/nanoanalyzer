@@ -79,14 +79,23 @@ inner attributes of an item list, so a doc edit on a field is not a body change.
 comma before a closing bracket is not hashed, so rustfmt's reflows are not changes. The outline
 also lists the `mod` declarations, the `use` edges (one per leaf of a use tree), the file-level
 code outside every item (each inner attribute, `extern crate`, macro call and extern block, with
-a label and a token hash), and the sorted set of identifiers in the file. The encoding is a
-versioned binary format.
+a label and a token hash), and the sorted set of identifiers in the file. For `defs`, it also
+lists the named fields, the enum variants and the items inside function bodies and other
+expressions, each with kind, name, container, line and signature. Their container is the struct,
+enum or variant, or the enclosing function. The encoding is a versioned binary format.
 
 A symbol tree node lists the `.rs` files and the subdirectories that contain `.rs` files, each
 with its object id and digest. A file's digest is the BLAKE3 hash of its encoded outline. A
 directory's digest is the hash of its encoded node. Nodes are stored by tree id, so derivation
 stops at the first subtree that is already in the store. `item-diff` walks both trees and skips
 every entry whose digest is the same on both sides.
+
+Each entry also carries two Bloom filters, about 12 bits per name: one over the names that
+`defs` can find under it (items, fields and variants), one over its identifiers. `defs` and
+`refs` descend only into entries whose filter contains the name, so a rare name reads a few
+nodes and outlines instead of all of them. To build a directory's filters, derivation needs
+the exact name sets of its subdirectories, so each node has a name record beside it (sorted
+64-bit name hashes, stored by tree id). Only derivation reads the name records.
 
 ## Limits
 
@@ -100,10 +109,12 @@ every entry whose digest is the same on both sides.
   symbol tree is derived. That is slow on a large repository and can meet the `git gc` race
   that blobless clones avoid (see above). Use a blobless or a full clone.
 - `defs` maps file paths to module paths by the `src/` layout. It uses the `use` edges of the
-  `--from` file: a `crate::`, `self::` or `super::` path must match the module path exactly, and
+  `--from` file: a `crate::`, `self::` or `super::` path, or one that starts with a module the file declares, must match the module path exactly, and
   another crate's path matches by suffix or by crate directory name. It does not follow
   re-exports, `#[path]`, `include!` or macros.
-- `refs` matches identifier tokens by name. Comments and strings do not match.
+- `refs` matches identifier tokens by name. Comments and strings do not match. A qualified
+  `Type::name` keeps paths through `Type`, method calls and the definitions; it cannot tell
+  which type a method call is on, and it drops paths through a type alias or a renamed import.
 - `item-diff` matches items by container, kind and name. Items that share all three, such as
   `#[cfg]` variants of one function, match by attributes and body first, then by order. Items
   left over then match with generic arguments removed from the key, so `impl Foo` and
@@ -114,11 +125,18 @@ every entry whose digest is the same on both sides.
   file is paired only with an added file, so code moved into a file that already existed shows
   as removed and added.
 - A trailing comma is not hashed, so `(x)` and `(x,)` give the same hash.
-- Items made by macros and items inside function bodies are not listed. A macro call inside a
+- Items made by macros are not listed. Items inside function bodies and other expressions, named
+  fields and enum variants are recorded for `defs` only: `outline` and `item-diff` do not list
+  them, because the enclosing item's hashes cover them. A macro call inside a
   `mod`, `impl` or `trait` is part of that item's body. "May now be macro-generated" is a hint
   from the same file only: a macro defined or called in another file does not set it.
-- Queries other than `item-diff` read every outline of the tree. Nodes do not yet carry
-  per-subtree summaries, such as a name index, that would let `symbols` or `refs` skip subtrees.
+- `defs` and `refs` skip the subtrees whose filters do not contain the name, but a common
+  name such as `new` is in most subtrees, so those queries still read most outlines. About
+  0.5% of the skipped checks are false positives, which cost a read but not a wrong answer.
+  `symbols` matches substrings, so it cannot use the filters and reads every outline.
+- The filters and the name records make a from-scratch store about a third larger (reth:
+  18 MB to 24 MB). A rebuilt directory node reads the outlines of its unchanged files and the
+  name records of its unchanged subdirectories, to rebuild its filters.
 
 ## Milestones
 
@@ -139,7 +157,6 @@ every entry whose digest is the same on both sides.
   records in a local directory.
 - The deterministic simulator check and the cache hit rate target of milestone 1. The tests
   check that two derivations from an empty store give byte-identical records.
-- Per-subtree summaries in symbol tree nodes, for queries that skip subtrees.
 - The semantic layer (milestone 2).
 
 ## Open questions

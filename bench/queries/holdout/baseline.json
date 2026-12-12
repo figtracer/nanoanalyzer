@@ -1,0 +1,18 @@
+{
+ "reth": {
+  "defs_from_hit1": 0.8,
+  "defs_from_hit_any": 1.0,
+  "defs_from_n": 30,
+  "defs_plain_hit1": 0.6333,
+  "defs_plain_hit_any": 1.0,
+  "defs_plain_n": 30
+ },
+ "stateless": {
+  "defs_from_hit1": 0.9333,
+  "defs_from_hit_any": 1.0,
+  "defs_from_n": 15,
+  "defs_plain_hit1": 0.8,
+  "defs_plain_hit_any": 1.0,
+  "defs_plain_n": 15
+ }
+}

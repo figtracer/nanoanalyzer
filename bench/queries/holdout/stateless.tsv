@@ -1,0 +1,34 @@
+# Holdout use sites for `defs NAME --from FILE` on stateless at b7c1466, kept apart from the
+# tuning sample. `draw.py` drew use sites with seed 20261212; each draw was resolved by hand
+# from the imports and the code, and the first 15 draws whose use resolves to a definition
+# in the repository were kept (draws 1 to 50). The draw command, from this
+# directory, was `python3 draw.py ../stateless b7c14668085547113a2715979fc20300d26cdb3f 20261212 50 ../sample-stateless.tsv`.
+# The other draws are listed here with the reason:
+#   2 Osaka: variant definition. 3 trie: local. 4 format: std. 7 encode: external (const_hex). 8
+#   Some: std. 9 ExecutionWitness: the file re-exports alloy_rpc_types_debug::ExecutionWitness,
+#   an external type. 10 fs: std. 12 Common: variant definition. 13 D: generic. 14
+#   PreStateRootMismatch: variant definition. 15 state_root: field of an external block header.
+#   17 entrypoint: external macro (pico_sdk). 20 validate_block_post_execution: external
+#   (reth_ethereum_consensus). 21 key: local. 22 hasher: parameter definition. 23 Bytes48:
+#   external. 26 err: closure parameter. 27 serde: external. 28 PayloadError: variant
+#   definition. 29 Entry: std. 30 signature: local. 31 chain_config: field definition. 33
+#   payload: local pattern. 34 block_number: parameter. 35 assert: std. 36 V: generic. 37 entry:
+#   local. 38 data: parameter. 39 child: local. 42 deserialize: external (bincode). 43
+#   entrypoint: external macro (sp1_zkvm). 45 children: pattern binding. 46
+#   stateless_input_bytes: field definition. 47 difficulty: field definition. 48 input: local.
+# name	from_file	use_line	def_path	def_line	reasoning
+SparseState	crates/stateless-validator-reth/src/guest.rs	61	crates/tries/src/zeth.rs	71	use tries::zeth::SparseState at line 14.
+Ssz	crates/stateless-validator-common/src/guest/error.rs	22	crates/stateless-validator-common/src/guest/error.rs	17	Self::Ssz in impl From<DecodeError> for Error; variant of enum Error in the same file.
+find_all_files_with_extension	testing/ef-tests/src/suite.rs	42	testing/ef-tests/src/suite.rs	59	fn declared in the same file.
+mpt	crates/zeth-mpt/src/lib.rs	28	crates/zeth-mpt/src/lib.rs	24	pub use mpt::{..}; the module is declared by mod mpt in the same file.
+validation	crates/stateless-validator-reth/src/guest/error.rs	4	crates/stateless/src/lib.rs	59	use stateless::validation::..; pub mod validation in the stateless crate root.
+stateless_validation_recovered	crates/stateless/src/lib.rs	52	crates/stateless/src/validation.rs	218	pub use validation::stateless_validation_recovered.
+Trie	crates/zeth-mpt/src/lib.rs	28	crates/zeth-mpt/src/mpt/mod.rs	45	pub use mpt::{CachedTrie, Trie, ..}; struct Trie in mpt/mod.rs.
+run_host_execution	testing/stateless-validator/tests/host_execution.rs	51	testing/stateless-validator/src/execution.rs	36	use stateless_validator_tests::execution::{.., run_host_execution}.
+StatelessPreStateRootCalculationFailed	crates/tries/src/default.rs	174	crates/tries/src/error.rs	20	StatelessTrieError::StatelessPreStateRootCalculationFailed; variant in tries/src/error.rs.
+StatelessInput	crates/stateless-validator-common/src/guest.rs	11	crates/stateless-validator-common/src/guest/input.rs	94	pub use input::StatelessInput; not crates/stateless StatelessInput.
+guest	bin/stateless-validator-reth/pico/src/main.rs	6	crates/stateless-validator-reth/src/lib.rs	7	use stateless_validator_reth::guest::entrypoint; pub mod guest in that crate root.
+block_failed	testing/ef-tests/src/cases/blockchain_test.rs	285	testing/ef-tests/src/result.rs	73	Error::block_failed; Error is the ef-tests result Error, whose impl declares block_failed.
+builder_deposit_requests	crates/stateless-validator-common/src/guest/input/new_payload_request.rs	454	crates/stateless-validator-common/src/guest/input/new_payload_request.rs	426	test helper fn in the same test module.
+general_state_test	testing/ef-tests/tests/tests.rs	75	testing/ef-tests/tests/tests.rs	7	macro_rules! declared in the same file.
+N	crates/zeth-mpt/src/mpt/rkyv.rs	155	crates/zeth-mpt/src/mpt/rkyv.rs	134	const N: usize = 512 in the same test module as round_trip.
