@@ -1,0 +1,44 @@
+name: proof
+on:
+  push:
+    branches: ['proof/**']
+permissions:
+  contents: read
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal -c rustfmt,clippy && rustc -vV && git --version && uname -a && ldd --version | head -1
+      - run: cargo fmt --all --check && cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+  matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        bin: [base, tip, new]
+        env: [none, 128M, 256M, 512M, 1024M, 2048M, '-s']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - run: rustup toolchain install stable --profile minimal && rustc -vV
+      - name: build the binary under test
+        run: |
+          case "${{ matrix.bin }}" in
+            base) rev=4ca5269 ;;
+            tip) rev=1ce581e ;;
+            new) rev=HEAD ;;
+          esac
+          git worktree add --detach "$RUNNER_TEMP/bin" "$rev"
+          git -C "$RUNNER_TEMP/bin" log -1 --format='%H %s'
+          cargo build --release --locked --manifest-path "$RUNNER_TEMP/bin/Cargo.toml" --target-dir "$RUNNER_TEMP/bt"
+          echo "MATRIX_BIN=$RUNNER_TEMP/bt/release/nanoanalyzer" >> "$GITHUB_ENV"
+      - run: cargo test --release --locked --test matrix --no-run
+      - name: matrix
+        env:
+          MATRIX_ENVS: ${{ matrix.env }}
+        run: timeout 6000 cargo test --release --locked --test matrix -- --ignored --nocapture
