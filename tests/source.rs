@@ -532,3 +532,25 @@ fn damaged_store_records_are_derived_again() {
         "    1  pub fn f4_1()\n"
     );
 }
+
+/// `NANOANALYZER_STORE=` (set but empty, as `NANOANALYZER_STORE=$UNSET_VAR` gives) put the
+/// store in the current directory, which is often the repository itself. Empty means unset.
+#[test]
+fn empty_store_variable_means_the_default_store() {
+    let dir = TempDir::new().unwrap();
+    let repo = dir.path().join("repo");
+    let home = dir.path().join("home");
+    fs::create_dir(&repo).unwrap();
+    fs::create_dir(&home).unwrap();
+    history(&repo);
+    let out = Command::new(env!("CARGO_BIN_EXE_nanoanalyzer"))
+        .args(["index", "HEAD"])
+        .current_dir(&repo)
+        .env("NANOANALYZER_STORE", "")
+        .env("HOME", &home)
+        .output()
+        .unwrap();
+    stdout(&out);
+    assert_eq!(git(&repo, &["status", "--short"]), "");
+    assert!(home.join(".nanoanalyzer/store").is_dir());
+}
