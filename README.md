@@ -81,7 +81,7 @@ output formats.
 | A renamed item, or an item moved to another file | Shown as removed plus added |
 | Items removed when macro calls or macro definitions are added | Marked "may now be macro-generated" |
 | `defs`: which item, field or variant a name refers to | Heuristic: `mod` and `use` edges, no re-exports or macros |
-| `refs`: where an identifier is used | Name matches only, not resolved |
+| `refs`: where an identifier is used | Name matches, not resolved; `Type::name` keeps paths through `Type` |
 | Types, trait impls, hover | Not yet: semantic layer |
 | Items inside function bodies | Found by `defs`, not listed by `outline` or `item-diff` |
 | Items made by macros | No |

@@ -92,7 +92,9 @@ the exact name sets of its subdirectories, so each node has a name record beside
   `--from` file: a `crate::`, `self::` or `super::` path, or one that starts with a module the file declares, must match the module path exactly, and
   another crate's path matches by suffix or by crate directory name. It does not follow
   re-exports, `#[path]`, `include!` or macros.
-- `refs` matches identifier tokens by name. Comments and strings do not match.
+- `refs` matches identifier tokens by name. Comments and strings do not match. A qualified
+  `Type::name` keeps paths through `Type`, method calls and the definitions; it cannot tell
+  which type a method call is on, and it drops paths through a type alias or a renamed import.
 - `item-diff` matches items by container, kind and name. Items that share all three, such as
   `#[cfg]` variants of one function, match by attributes and body first, then by order. Items
   left over then match with generic arguments removed from the key, so `impl Foo` and
