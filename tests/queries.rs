@@ -327,3 +327,15 @@ fn refs_reads_only_subtrees_that_mention_the_ident() {
         (6, 2, 2)
     );
 }
+
+#[test]
+fn defs_prefers_an_import_over_a_same_file_module_of_that_name() {
+    let repo = Repo::new(&[
+        ("src/lib.rs", "mod recover;\npub use recover::recover;\n"),
+        ("src/recover.rs", "pub fn recover() {}\n"),
+    ]);
+    assert_eq!(
+        repo.defs_text("recover", Some("src/lib.rs")),
+        ["src/recover.rs:1 fn recover", "src/lib.rs:1 mod recover"]
+    );
+}
