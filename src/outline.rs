@@ -524,7 +524,7 @@ impl Builder {
     }
 }
 
-/// Hashes a token sequence. A comma before a closing bracket is left out, as in
+/// Hashes a token sequence. A comma before a closing bracket or `>` is left out, as in
 /// [`Norm`], so rustfmt's trailing commas do not change the hash. The comma of a
 /// one-element tuple is kept: see [`comma_is_semantic`].
 #[derive(Default)]
@@ -538,7 +538,7 @@ impl TokenHasher {
     /// trailing comma, unless it is semantic.
     fn token(&mut self, t: &SyntaxToken) {
         let text = t.text();
-        if self.comma && !matches!(text, ")" | "]" | "}") {
+        if self.comma && !matches!(text, ")" | "]" | "}" | ">") {
             self.h.update(b",\0");
         }
         self.comma = text == "," && !comma_is_semantic(t);
@@ -651,8 +651,9 @@ fn normalize(node: &SyntaxNode) -> String {
 }
 
 /// Joins tokens so that one-line and rustfmt's multi-line layouts give the same text: a run of
-/// trivia becomes one space, except after an opening bracket and before a closing bracket or
-/// a comma, and a trailing comma before a closing bracket is dropped. The comma of a
+/// trivia becomes one space, except after an opening bracket or the `<` of a generic list and
+/// before a closing bracket or a comma, and a trailing comma before a closing bracket or the `>` of a generic list is
+/// dropped. The comma of a
 /// one-element tuple is kept: see [`comma_is_semantic`].
 #[derive(Default)]
 struct Norm {
@@ -661,6 +662,8 @@ struct Norm {
     space: bool,
     /// The last token is a semantic comma.
     kept: bool,
+    /// The last token opens a generic list.
+    angle: bool,
 }
 
 impl Norm {
@@ -671,14 +674,29 @@ impl Norm {
             return;
         }
         let closing = matches!(text, ")" | "]" | "}");
-        if closing && !self.kept && self.out.ends_with(',') {
+        // A `>` after a comma closes a generic list.
+        let trailing = !self.kept && self.out.ends_with(',') && (closing || text == ">");
+        if trailing {
             self.out.pop();
         }
-        if self.space && !closing && text != "," && !self.out.ends_with(['(', '[', '{']) {
+        if self.space
+            && !closing
+            && !trailing
+            && !self.angle
+            && text != ","
+            && !self.out.ends_with(['(', '[', '{'])
+        {
             self.out.push(' ');
         }
         self.space = false;
         self.kept = comma_is_semantic(t);
+        self.angle = text == "<"
+            && t.parent().is_some_and(|p| {
+                matches!(
+                    p.kind(),
+                    SyntaxKind::GENERIC_PARAM_LIST | SyntaxKind::GENERIC_ARG_LIST
+                )
+            });
         self.out.push_str(text);
     }
 }

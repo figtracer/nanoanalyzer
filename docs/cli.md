@@ -70,7 +70,8 @@ The lines under a header are:
 | `+ toplevel <label>  :line` | File-level code added outside every item. The label is the text of an inner attribute or `extern crate`, `name!` for a macro call, the header of an extern block, `inner doc comments` or `other tokens`. |
 | `- toplevel <label>  :line` / `~ toplevel <label>  :line` | File-level code removed or changed. |
 
-Comments, whitespace, trailing commas before a closing bracket, and the order of items do not
+Comments, whitespace, trailing commas before a closing bracket or the `>` of a generic list,
+and the order of items do not
 count as changes. The comma of a one-element tuple, `(x,)`, does count. The last line counts files and changes; file-level changes count as items.
 
 ## JSON output

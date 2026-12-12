@@ -62,7 +62,8 @@ impl, `<Type as Trait>` for a trait impl, and the trait for trait items. The sig
 header without its body, normalized so that one-line and multi-line layouts give the same text.
 The attribute hash also covers the attributes and doc comments of fields and variants, and the
 inner attributes of an item list, so a doc edit on a field is not a body change. A trailing
-comma before a closing bracket is not hashed, so rustfmt's reflows are not changes. The comma
+comma before a closing bracket or the `>` of a generic list is not hashed, so rustfmt's
+reflows are not changes. The comma
 of a one-element tuple, `(x,)`, is hashed, because it changes the meaning. The outline
 also lists the `mod` declarations, the `use` edges (one per leaf of a use tree), the file-level
 code outside every item (each inner attribute, `extern crate`, macro call and extern block, with
