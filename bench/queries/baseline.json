@@ -689,7 +689,7 @@
    },
    {
     "category": "reexport",
-    "from": 2,
+    "from": 1,
     "from_results": 2,
     "name": "recover_block",
     "plain": 2,
@@ -1049,7 +1049,7 @@
    }
   ],
   "totals": {
-   "defs_from_hit1": 0.7273,
+   "defs_from_hit1": 0.75,
    "defs_from_hit_any": 1.0,
    "defs_from_n": 44,
    "defs_plain_hit1": 0.6136,

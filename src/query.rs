@@ -93,6 +93,8 @@ pub fn defs<S: ObjectSource>(
         .collect();
 
     let mut targets = Vec::new();
+    // Names that the `from` file imports by a non-glob `use`, as the file sees them.
+    let mut imported: BTreeSet<String> = BTreeSet::new();
     let from_crate = from.map(|f| module_path(f).0);
     if let Some(from) = from
         && let Some(blob) = ix.find_file(tree, from)?
@@ -101,6 +103,9 @@ pub fn defs<S: ObjectSource>(
         for u in ix.outline(&blob)?.uses {
             let path: Vec<&str> = u.path.split("::").map(unraw).collect();
             let leaf = path.last().copied().unwrap_or_default();
+            if !u.glob {
+                imported.insert(u.alias.as_deref().map_or(leaf, unraw).to_string());
+            }
             if !u.glob && u.alias.as_deref().map_or(leaf, unraw) != last {
                 continue;
             }
@@ -168,7 +173,11 @@ pub fn defs<S: ObjectSource>(
                 continue;
             }
             let by_use = targets.iter().find(|t| t.matches(&krate, &full, last));
-            let (rank, reason) = if from == Some(path.as_str()) {
+            // A file that declares `mod x` and imports another `x`, as in
+            // `mod x; pub use x::x;`, uses the module only as a path prefix, so the import
+            // comes first.
+            let shadowed = imported.contains(last) && item.kind == Kind::Mod;
+            let (rank, reason) = if from == Some(path.as_str()) && !shadowed {
                 (0, "same file")
             } else if let Some(t) = by_use {
                 if t.krate.is_some() {
@@ -178,10 +187,12 @@ pub fn defs<S: ObjectSource>(
                 }
             } else if !qualifier.is_empty() {
                 (2, "path suffix")
+            } else if from == Some(path.as_str()) {
+                (3, "same file module, name imported")
             } else if from_crate.as_ref() == Some(&krate) {
-                (3, "same crate")
+                (4, "same crate")
             } else {
-                (4, "name")
+                (5, "name")
             };
             hits.push((
                 demote,
