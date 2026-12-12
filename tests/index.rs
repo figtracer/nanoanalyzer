@@ -959,3 +959,97 @@ fn cli_item_diff_and_outline() {
         "    1  pub fn a(x: u64)\n    2  pub fn b()\n"
     );
 }
+
+#[test]
+fn cli_json_output() {
+    let repo = Repo::new();
+    let store = TempDir::new().unwrap();
+    repo.write("src/lib.rs", "pub fn a(x: u32) {}\npub fn gone() {}\n");
+    repo.write("src/old.rs", "pub fn kept() {}\n");
+    repo.commit();
+    repo.write(
+        "src/lib.rs",
+        "#![allow(dead_code)]\nuse std::fmt;\npub fn a(x: u64) {}\npub fn b() {}\n\
+         fn c() { let s = \"q\\\"\\\\\"; b(); }\n",
+    );
+    repo.remove("src/old.rs");
+    repo.write("src/new.rs", "pub fn kept() {}\n");
+    repo.commit();
+
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_nanoanalyzer"))
+            .arg("-C")
+            .arg(repo.path())
+            .arg("--format")
+            .arg("json")
+            .args(args)
+            .env("NANOANALYZER_STORE", store.path())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    // The first run derives both trees from an empty store, so the counters are known.
+    assert_eq!(
+        run(&["item-diff", "HEAD~1", "HEAD"]),
+        concat!(
+            r#"{"version":1,"command":"item-diff","from":"HEAD~1","to":"HEAD","files":["#,
+            r#"{"path":"src/lib.rs","status":"modified","renamed_from":null,"kept":null,"changes":["#,
+            r#"{"op":"+","kind":"use","path":"std::fmt","alias":null,"glob":false,"container":[],"line":2},"#,
+            r#"{"op":"-","kind":"fn","name":"gone","qualified_name":"gone","container":[],"signature":"pub fn gone()","line":2,"may_be_macro_generated":false},"#,
+            r##"{"op":"+","kind":"toplevel","label":"#![allow(dead_code)]","line":1},"##,
+            r#"{"op":"+","kind":"fn","name":"b","qualified_name":"b","container":[],"signature":"pub fn b()","line":4},"#,
+            r#"{"op":"+","kind":"fn","name":"c","qualified_name":"c","container":[],"signature":"fn c()","line":5},"#,
+            r#"{"op":"~","kind":"fn","name":"a","qualified_name":"a","container":[],"old_qualified_name":"a","#,
+            r#""signature":"pub fn a(x: u64)","old_signature":"pub fn a(x: u32)","line":3,"changed":["signature"]}"#,
+            r#"],"use_edges":0},"#,
+            r#"{"path":"src/new.rs","status":"renamed","renamed_from":"src/old.rs","kept":null,"changes":[],"use_edges":0}],"#,
+            r#""totals":{"files":2,"added":3,"removed":1,"changed":1},"#,
+            r#""stats":{"blobs_parsed":3,"blobs_reused":1,"nodes_built":4,"nodes_reused":0,"nodes_read":4,"outlines_read":4}}"#,
+            "\n"
+        )
+    );
+    assert_eq!(
+        run(&["defs", "HEAD", "b", "--from", "src/lib.rs"]),
+        concat!(
+            r#"{"version":1,"command":"defs","rev":"HEAD","name":"b","from":"src/lib.rs","hits":["#,
+            r#"{"path":"src/lib.rs","line":4,"kind":"fn","name":"b","qualified_name":"b","container":[],"#,
+            r#""signature":"pub fn b()","rank":0,"reason":"same file"}],"#,
+            r#""stats":{"blobs_parsed":0,"blobs_reused":0,"nodes_built":0,"nodes_reused":1}}"#,
+            "\n"
+        )
+    );
+    // Line text is escaped.
+    assert_eq!(
+        run(&["refs", "HEAD", "b"]),
+        concat!(
+            r#"{"version":1,"command":"refs","rev":"HEAD","ident":"b","files":[{"path":"src/lib.rs","lines":["#,
+            r#"{"line":4,"text":"pub fn b() {}"},{"line":5,"text":"fn c() { let s = \"q\\\"\\\\\"; b(); }"}]}],"#,
+            r#""stats":{"blobs_parsed":0,"blobs_reused":0,"nodes_built":0,"nodes_reused":1}}"#,
+            "\n"
+        )
+    );
+    let index = run(&["index", "HEAD"]);
+    assert!(
+        index.starts_with(r#"{"version":1,"command":"index","rev":"HEAD","root":""#),
+        "{index}"
+    );
+
+    // Commands without JSON output reject the flag.
+    let out = Command::new(env!("CARGO_BIN_EXE_nanoanalyzer"))
+        .arg("-C")
+        .arg(repo.path())
+        .args(["--format", "json", "outline", "HEAD", "src/lib.rs"])
+        .env("NANOANALYZER_STORE", store.path())
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        "nanoanalyzer: --format json is not supported for outline\n"
+    );
+}

@@ -308,6 +308,23 @@ pub struct ItemDiff {
     pub outlines_read: u64,
 }
 
+impl ItemDiff {
+    /// `(added, removed, changed)`: item and file-level changes over all files. Use edges do
+    /// not count.
+    pub fn totals(&self) -> (usize, usize, usize) {
+        let mut n = (0, 0, 0);
+        for c in self.files.iter().flat_map(|f| &f.changes) {
+            match c {
+                Change::Added(_) | Change::TopLevelAdded(_) => n.0 += 1,
+                Change::Removed(_) | Change::TopLevelRemoved(_) => n.1 += 1,
+                Change::Changed { .. } | Change::TopLevelChanged { .. } => n.2 += 1,
+                Change::UseAdded(_) | Change::UseRemoved(_) => {}
+            }
+        }
+        n
+    }
+}
+
 /// A file that exists on one side of the diff only.
 struct Side {
     path: String,

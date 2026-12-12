@@ -6,13 +6,14 @@ use std::{
 
 use nanoanalyzer::{
     outline::{Item, Kind, UseEdge},
-    query::{self, Change, FileStatus},
+    query::{self, Change, FileStatus, ItemDiff},
     source::GitSource,
     store::Store,
-    symtree::{Index, hex},
+    symtree::{Index, Stats, hex},
 };
 
-const USAGE: &str = "usage: nanoanalyzer [-C <repo>] [--stats] <command> [args]
+const USAGE: &str =
+    "usage: nanoanalyzer [-C <repo>] [--stats] [--format text|json] <command> [args]
 
 commands:
   index <rev>                         derive the symbol tree, print its root digest
@@ -22,6 +23,7 @@ commands:
   refs <rev> <ident>                  files and lines that mention an identifier (syntactic)
   item-diff <from> <to>               items added, removed or changed, by file
 
+--format json prints one JSON object for index, defs, refs and item-diff.
 The store is $NANOANALYZER_STORE, else ~/.nanoanalyzer/store.";
 
 fn main() -> ExitCode {
@@ -39,6 +41,7 @@ fn main() -> ExitCode {
 fn run(mut args: Vec<String>) -> io::Result<ExitCode> {
     let mut repo = PathBuf::from(".");
     let mut stats = false;
+    let mut json = false;
     let mut limit = 100usize;
     let mut from_file = None;
     let mut rest = Vec::new();
@@ -52,6 +55,13 @@ fn run(mut args: Vec<String>) -> io::Result<ExitCode> {
                     .ok_or_else(|| usage_err("-C needs a path"))?
             }
             "--stats" => stats = true,
+            "--format" => {
+                json = match value().as_deref() {
+                    Some("json") => true,
+                    Some("text") => false,
+                    _ => return Err(usage_err("--format needs `text` or `json`")),
+                }
+            }
             "--limit" => {
                 limit = value()
                     .and_then(|v| v.parse().ok())
@@ -79,6 +89,11 @@ fn run(mut args: Vec<String>) -> io::Result<ExitCode> {
         eprintln!("{USAGE}");
         return Ok(ExitCode::from(2));
     }
+    if json && !matches!(cmd, "index" | "defs" | "refs" | "item-diff") {
+        return Err(usage_err(&format!(
+            "--format json is not supported for {cmd}"
+        )));
+    }
 
     let source = GitSource::open(&repo)?;
     let tree = source.resolve_tree(cmd_args[0])?;
@@ -87,6 +102,13 @@ fn run(mut args: Vec<String>) -> io::Result<ExitCode> {
     let mut out = io::stdout().lock();
 
     match cmd {
+        "index" if json => writeln!(
+            out,
+            "{{\"version\":{JSON_VERSION},\"command\":\"index\",\"rev\":{},\"root\":\"{}\",\"stats\":{}}}",
+            js(cmd_args[0]),
+            hex(&root),
+            stats_json(&ix.stats, None)
+        )?,
         "index" => writeln!(out, "{}", hex(&root))?,
         "outline" => {
             let path = cmd_args[1];
@@ -124,29 +146,84 @@ fn run(mut args: Vec<String>) -> io::Result<ExitCode> {
                 );
             }
             let hits = query::defs(&mut ix, &tree, cmd_args[1], from_file.as_deref())?;
-            writeln!(
-                out,
-                "# heuristic: exact-name matches ranked by file, use edges and path"
-            )?;
-            for h in &hits {
+            if json {
+                let hits: Vec<String> = hits
+                    .iter()
+                    .map(|h| {
+                        format!(
+                            "{{\"path\":{},\"line\":{},{},\"signature\":{},\"rank\":{},\"reason\":{}}}",
+                            js(&h.path),
+                            h.item.line,
+                            item_json(&h.item),
+                            js(&h.item.signature),
+                            h.rank,
+                            js(h.reason)
+                        )
+                    })
+                    .collect();
                 writeln!(
                     out,
-                    "{}:{}  {}  [{}]",
-                    h.path,
-                    h.item.line,
-                    describe(&h.item),
-                    h.reason
+                    "{{\"version\":{JSON_VERSION},\"command\":\"defs\",\"rev\":{},\"name\":{},\"from\":{},\"hits\":[{}],\"stats\":{}}}",
+                    js(cmd_args[0]),
+                    js(cmd_args[1]),
+                    from_file.as_deref().map_or("null".into(), js),
+                    hits.join(","),
+                    stats_json(&ix.stats, None)
                 )?;
+            } else {
+                writeln!(
+                    out,
+                    "# heuristic: exact-name matches ranked by file, use edges and path"
+                )?;
+                for h in &hits {
+                    writeln!(
+                        out,
+                        "{}:{}  {}  [{}]",
+                        h.path,
+                        h.item.line,
+                        describe(&h.item),
+                        h.reason
+                    )?;
+                }
             }
         }
         "refs" => {
-            writeln!(
-                out,
-                "# syntactic candidates: identifier matches, names not resolved"
-            )?;
-            for h in query::refs(&mut ix, &tree, cmd_args[1])? {
-                for (line, text) in &h.lines {
-                    writeln!(out, "{}:{line}: {text}", h.path)?;
+            let hits = query::refs(&mut ix, &tree, cmd_args[1])?;
+            if json {
+                let files: Vec<String> = hits
+                    .iter()
+                    .map(|h| {
+                        let lines: Vec<String> = h
+                            .lines
+                            .iter()
+                            .map(|(line, text)| {
+                                format!("{{\"line\":{line},\"text\":{}}}", js(text))
+                            })
+                            .collect();
+                        format!(
+                            "{{\"path\":{},\"lines\":[{}]}}",
+                            js(&h.path),
+                            lines.join(",")
+                        )
+                    })
+                    .collect();
+                writeln!(
+                    out,
+                    "{{\"version\":{JSON_VERSION},\"command\":\"refs\",\"rev\":{},\"ident\":{},\"files\":[{}],\"stats\":{}}}",
+                    js(cmd_args[0]),
+                    js(cmd_args[1]),
+                    files.join(","),
+                    stats_json(&ix.stats, None)
+                )?;
+            } else {
+                writeln!(
+                    out,
+                    "# syntactic candidates: identifier matches, names not resolved"
+                )?;
+                for h in &hits {
+                    for (line, text) in &h.lines {
+                        writeln!(out, "{}:{line}: {text}", h.path)?;
+                    }
                 }
             }
         }
@@ -154,84 +231,11 @@ fn run(mut args: Vec<String>) -> io::Result<ExitCode> {
             let to = ix.source.resolve_tree(cmd_args[1])?;
             ix.derive(&to)?;
             let diff = query::item_diff(&mut ix, &tree, &to)?;
-            let (mut added, mut removed, mut changed) = (0, 0, 0);
-            for f in &diff.files {
-                match &f.status {
-                    FileStatus::Renamed { from, kept: None } => {
-                        writeln!(out, "{from} -> {} (renamed)", f.path)?
-                    }
-                    FileStatus::Renamed {
-                        from,
-                        kept: Some(kept),
-                    } => writeln!(out, "{from} -> {} (renamed, {kept}% items kept)", f.path)?,
-                    s => writeln!(out, "{} ({})", f.path, format!("{s:?}").to_lowercase())?,
-                }
-                for c in &f.changes {
-                    match c {
-                        Change::Added(it) => {
-                            added += 1;
-                            writeln!(out, "  + {}", describe(it))?;
-                        }
-                        Change::Removed(it) => {
-                            removed += 1;
-                            write!(out, "  - {}", describe(it))?;
-                            if f.macros_changed {
-                                write!(out, "  (may now be macro-generated)")?;
-                            }
-                            writeln!(out)?;
-                        }
-                        Change::Changed {
-                            old,
-                            new,
-                            signature,
-                            body,
-                            attrs,
-                        } => {
-                            changed += 1;
-                            let what: Vec<&str> = [
-                                (*signature, "signature"),
-                                (*body, "body"),
-                                (*attrs, "attrs"),
-                            ]
-                            .into_iter()
-                            .filter_map(|(on, s)| on.then_some(s))
-                            .collect();
-                            write!(out, "  ~ {} [{}]", label(new), what.join(", "))?;
-                            if *signature {
-                                write!(out, "  `{}` -> `{}`", old.signature, new.signature)?;
-                            }
-                            writeln!(out, "  :{}", new.line)?;
-                        }
-                        Change::UseAdded(u) => writeln!(out, "  + use {}", use_text(u))?,
-                        Change::UseRemoved(u) => writeln!(out, "  - use {}", use_text(u))?,
-                        Change::TopLevelAdded(t) => {
-                            added += 1;
-                            writeln!(out, "  + toplevel {}  :{}", t.label, t.line)?;
-                        }
-                        Change::TopLevelRemoved(t) => {
-                            removed += 1;
-                            writeln!(out, "  - toplevel {}  :{}", t.label, t.line)?;
-                        }
-                        Change::TopLevelChanged { new, .. } => {
-                            changed += 1;
-                            writeln!(out, "  ~ toplevel {}  :{}", new.label, new.line)?;
-                        }
-                    }
-                }
-                if f.uses > 0 {
-                    let sign = if f.status == FileStatus::Removed {
-                        '-'
-                    } else {
-                        '+'
-                    };
-                    writeln!(out, "  {sign} {} use edges", f.uses)?;
-                }
+            if json {
+                write_item_diff_json(&mut out, cmd_args[0], cmd_args[1], &diff, &ix.stats)?;
+            } else {
+                write_item_diff_text(&mut out, &diff)?;
             }
-            writeln!(
-                out,
-                "# {} files: {added} added, {removed} removed, {changed} changed items",
-                diff.files.len()
-            )?;
             if stats {
                 eprintln!(
                     "diff: nodes read {}, outlines read {}",
@@ -249,6 +253,236 @@ fn run(mut args: Vec<String>) -> io::Result<ExitCode> {
         );
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Version of the JSON output schema. A change that removes or renames a field, or changes a
+/// value's meaning, increments it.
+const JSON_VERSION: u32 = 1;
+
+fn write_item_diff_text(out: &mut impl Write, diff: &ItemDiff) -> io::Result<()> {
+    for f in &diff.files {
+        match &f.status {
+            FileStatus::Renamed { from, kept: None } => {
+                writeln!(out, "{from} -> {} (renamed)", f.path)?
+            }
+            FileStatus::Renamed {
+                from,
+                kept: Some(kept),
+            } => writeln!(out, "{from} -> {} (renamed, {kept}% items kept)", f.path)?,
+            s => writeln!(out, "{} ({})", f.path, status_str(s))?,
+        }
+        for c in &f.changes {
+            match c {
+                Change::Added(it) => writeln!(out, "  + {}", describe(it))?,
+                Change::Removed(it) => {
+                    write!(out, "  - {}", describe(it))?;
+                    if f.macros_changed {
+                        write!(out, "  (may now be macro-generated)")?;
+                    }
+                    writeln!(out)?;
+                }
+                Change::Changed { old, new, .. } => {
+                    write!(out, "  ~ {} [{}]", label(new), changed_parts(c).join(", "))?;
+                    if old.signature != new.signature {
+                        write!(out, "  `{}` -> `{}`", old.signature, new.signature)?;
+                    }
+                    writeln!(out, "  :{}", new.line)?;
+                }
+                Change::UseAdded(u) => writeln!(out, "  + use {}", use_text(u))?,
+                Change::UseRemoved(u) => writeln!(out, "  - use {}", use_text(u))?,
+                Change::TopLevelAdded(t) => writeln!(out, "  + toplevel {}  :{}", t.label, t.line)?,
+                Change::TopLevelRemoved(t) => {
+                    writeln!(out, "  - toplevel {}  :{}", t.label, t.line)?
+                }
+                Change::TopLevelChanged { new, .. } => {
+                    writeln!(out, "  ~ toplevel {}  :{}", new.label, new.line)?
+                }
+            }
+        }
+        if f.uses > 0 {
+            let sign = if f.status == FileStatus::Removed {
+                '-'
+            } else {
+                '+'
+            };
+            writeln!(out, "  {sign} {} use edges", f.uses)?;
+        }
+    }
+    let (added, removed, changed) = diff.totals();
+    writeln!(
+        out,
+        "# {} files: {added} added, {removed} removed, {changed} changed items",
+        diff.files.len()
+    )
+}
+
+fn write_item_diff_json(
+    out: &mut impl Write,
+    from: &str,
+    to: &str,
+    diff: &ItemDiff,
+    stats: &Stats,
+) -> io::Result<()> {
+    let files: Vec<String> = diff
+        .files
+        .iter()
+        .map(|f| {
+            let (renamed_from, kept) = match &f.status {
+                FileStatus::Renamed { from, kept } => {
+                    (js(from), kept.map_or("null".into(), |k| k.to_string()))
+                }
+                _ => ("null".into(), "null".into()),
+            };
+            let changes: Vec<String> = f
+                .changes
+                .iter()
+                .map(|c| match c {
+                    Change::Added(it) => format!(
+                        "{{\"op\":\"+\",{},\"signature\":{},\"line\":{}}}",
+                        item_json(it),
+                        js(&it.signature),
+                        it.line
+                    ),
+                    Change::Removed(it) => format!(
+                        "{{\"op\":\"-\",{},\"signature\":{},\"line\":{},\"may_be_macro_generated\":{}}}",
+                        item_json(it),
+                        js(&it.signature),
+                        it.line,
+                        f.macros_changed
+                    ),
+                    Change::Changed { old, new, .. } => format!(
+                        "{{\"op\":\"~\",{},\"old_qualified_name\":{},\"signature\":{},\"old_signature\":{},\"line\":{},\"changed\":{}}}",
+                        item_json(new),
+                        js(&old.qualified_name()),
+                        js(&new.signature),
+                        js(&old.signature),
+                        new.line,
+                        js_list(changed_parts(c))
+                    ),
+                    Change::UseAdded(u) | Change::UseRemoved(u) => format!(
+                        "{{\"op\":\"{}\",\"kind\":\"use\",\"path\":{},\"alias\":{},\"glob\":{},\"container\":{},\"line\":{}}}",
+                        if matches!(c, Change::UseAdded(_)) { '+' } else { '-' },
+                        js(&u.path),
+                        u.alias.as_deref().map_or("null".into(), js),
+                        u.glob,
+                        js_list(&u.container),
+                        u.line
+                    ),
+                    Change::TopLevelAdded(t)
+                    | Change::TopLevelRemoved(t)
+                    | Change::TopLevelChanged { new: t, .. } => format!(
+                        "{{\"op\":\"{}\",\"kind\":\"toplevel\",\"label\":{},\"line\":{}}}",
+                        match c {
+                            Change::TopLevelAdded(_) => '+',
+                            Change::TopLevelRemoved(_) => '-',
+                            _ => '~',
+                        },
+                        js(&t.label),
+                        t.line
+                    ),
+                })
+                .collect();
+            format!(
+                "{{\"path\":{},\"status\":\"{}\",\"renamed_from\":{renamed_from},\"kept\":{kept},\"changes\":[{}],\"use_edges\":{}}}",
+                js(&f.path),
+                status_str(&f.status),
+                changes.join(","),
+                f.uses
+            )
+        })
+        .collect();
+    let (added, removed, changed) = diff.totals();
+    writeln!(
+        out,
+        "{{\"version\":{JSON_VERSION},\"command\":\"item-diff\",\"from\":{},\"to\":{},\"files\":[{}],\
+         \"totals\":{{\"files\":{},\"added\":{added},\"removed\":{removed},\"changed\":{changed}}},\"stats\":{}}}",
+        js(from),
+        js(to),
+        files.join(","),
+        diff.files.len(),
+        stats_json(stats, Some(diff))
+    )
+}
+
+fn status_str(s: &FileStatus) -> &'static str {
+    match s {
+        FileStatus::Added => "added",
+        FileStatus::Removed => "removed",
+        FileStatus::Modified => "modified",
+        FileStatus::Renamed { .. } => "renamed",
+    }
+}
+
+/// The parts of a changed item that differ: `signature`, `body` and `attrs`, in that order.
+fn changed_parts(c: &Change) -> Vec<&'static str> {
+    let Change::Changed {
+        signature,
+        body,
+        attrs,
+        ..
+    } = c
+    else {
+        return Vec::new();
+    };
+    [
+        (*signature, "signature"),
+        (*body, "body"),
+        (*attrs, "attrs"),
+    ]
+    .into_iter()
+    .filter_map(|(on, s)| on.then_some(s))
+    .collect()
+}
+
+/// The `kind`, `name`, `qualified_name` and `container` members of an item, without braces.
+fn item_json(it: &Item) -> String {
+    format!(
+        "\"kind\":\"{}\",\"name\":{},\"qualified_name\":{},\"container\":{}",
+        it.kind.as_str(),
+        js(&it.name),
+        js(&it.qualified_name()),
+        js_list(&it.container)
+    )
+}
+
+/// The derivation counters, plus the diff counters when there is a diff.
+fn stats_json(s: &Stats, diff: Option<&ItemDiff>) -> String {
+    let mut out = format!(
+        "{{\"blobs_parsed\":{},\"blobs_reused\":{},\"nodes_built\":{},\"nodes_reused\":{}",
+        s.blobs_parsed, s.blobs_reused, s.nodes_built, s.nodes_reused
+    );
+    if let Some(d) = diff {
+        out.push_str(&format!(
+            ",\"nodes_read\":{},\"outlines_read\":{}",
+            d.nodes_read, d.outlines_read
+        ));
+    }
+    out.push('}');
+    out
+}
+
+fn js_list<S: AsRef<str>>(v: impl IntoIterator<Item = S>) -> String {
+    let items: Vec<String> = v.into_iter().map(|s| js(s.as_ref())).collect();
+    format!("[{}]", items.join(","))
+}
+
+/// A JSON string literal.
+fn js(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if u32::from(c) < 0x20 => out.push_str(&format!("\\u{:04x}", u32::from(c))),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 fn describe(it: &Item) -> String {
