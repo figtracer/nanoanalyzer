@@ -229,3 +229,63 @@ fn partial_clone_with_unreachable_remote_fails_clearly() {
         "{err}"
     );
 }
+
+/// A shim for `git` whose `cat-file --batch` exits after `answers` requests (0 or 1), as if
+/// the child had crashed. Other git commands run unchanged. Returns the `PATH` to use.
+fn dying_cat_file(dir: &Path, answers: usize) -> String {
+    let real = Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .unwrap();
+    let real = String::from_utf8(real.stdout).unwrap().trim().to_string();
+    let bin = dir.join(format!("bin{answers}"));
+    fs::create_dir_all(&bin).unwrap();
+    let shim = bin.join("git");
+    script(
+        &shim,
+        &format!(
+            "#!/bin/sh\n\
+             case \" $* \" in\n\
+             *' cat-file --batch '*) {answer} exit 0;;\n\
+             esac\n\
+             exec '{real}' \"$@\"\n",
+            answer = if answers == 1 {
+                format!("read -r line; exec 0<&-; printf '%s\\n' \"$line\" | '{real}' \"$@\";")
+            } else {
+                "exec 0<&-;".to_string()
+            }
+        ),
+    );
+    format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    )
+}
+
+/// When `git cat-file` exits after an answer, the next request fails with a broken pipe. The
+/// CLI treated every broken pipe as a closed stdout and exited 0 with no output, so a caller
+/// saw an empty, successful answer. When it exits before an answer, the error was
+/// `object <id>: ` with an empty header.
+#[test]
+fn cat_file_exit_mid_run_is_an_error() {
+    let dir = TempDir::new().unwrap();
+    let repo = dir.path().join("repo");
+    fs::create_dir(&repo).unwrap();
+    history(&repo);
+    for answers in [1, 0] {
+        let path = dying_cat_file(dir.path(), answers);
+        let store = TempDir::new().unwrap();
+        let out = cli(&repo, store.path(), &[("PATH", &path)], &["index", "HEAD"]);
+        assert!(
+            !out.status.success(),
+            "answers {answers}: exit 0 with stdout {:?}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.starts_with("nanoanalyzer: git cat-file exited"),
+            "answers {answers}: {err}"
+        );
+    }
+}
