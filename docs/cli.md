@@ -18,7 +18,8 @@ the store are read and parsed.
 | `item-diff <from> <to>` | Items added (`+`), removed (`-`) and changed (`~`), file-level code, and `use` edges, grouped by file. See [item-diff output](#item-diff-output). |
 
 `--stats` prints the derivation work to stderr: blobs parsed and reused, symbol tree nodes built
-and reused. For `item-diff` it also prints how many nodes and outlines the diff read.
+and reused. For `item-diff` it also prints how many nodes and outlines the diff read. For the
+other queries it prints how many symbol tree nodes, outlines and source blobs the query read.
 
 `--format json` prints one JSON object on one line for `index`, `defs`, `refs` and `item-diff`.
 See [JSON output](#json-output). Other commands reject it.
@@ -81,7 +82,8 @@ New fields can appear without a new version.
 
 `stats` holds the derivation counters of the run: `blobs_parsed`, `blobs_reused`,
 `nodes_built` and `nodes_reused`. For `item-diff` it also holds `nodes_read` and
-`outlines_read`. They are the same numbers that `--stats` prints, and they do not depend on
+`outlines_read`. For `defs` and `refs` it also holds `nodes_read`, `outlines_read` and
+`blobs_read`: the symbol tree nodes, outlines and source blobs that the query read. They are the same numbers that `--stats` prints, and they do not depend on
 timing. For the same store contents and arguments, they are the same on every run.
 
 An item has `kind` (`fn`, `struct`, `enum`, `union`, `trait`, `impl`, `type`, `const`,

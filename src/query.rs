@@ -256,7 +256,7 @@ pub fn refs<S: ObjectSource>(
         if !ix.outline(&blob)?.mentions(ident) {
             continue;
         }
-        let bytes = ix.source.blob(&blob)?;
+        let bytes = ix.blob(&blob)?;
         let text = String::from_utf8_lossy(&bytes);
         let all: Vec<&str> = text.lines().collect();
         let lines = outline::ident_lines(&bytes, ident)

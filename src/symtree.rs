@@ -78,10 +78,20 @@ pub struct Stats {
     pub nodes_reused: u64,
 }
 
+/// Records read by queries through one [`Index`]: symbol tree nodes, outlines and source
+/// blobs. Derivation does not count here.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Reads {
+    pub nodes: u64,
+    pub outlines: u64,
+    pub blobs: u64,
+}
+
 pub struct Index<S> {
     pub source: S,
     pub store: Store,
     pub stats: Stats,
+    pub reads: Reads,
 }
 
 impl<S: ObjectSource> Index<S> {
@@ -90,6 +100,7 @@ impl<S: ObjectSource> Index<S> {
             source,
             store,
             stats: Stats::default(),
+            reads: Reads::default(),
         }
     }
 
@@ -141,6 +152,7 @@ impl<S: ObjectSource> Index<S> {
     }
 
     pub fn node(&mut self, tree: &str) -> io::Result<Node> {
+        self.reads.nodes += 1;
         if let Some(bytes) = self.store.get(Space::Symtree, tree)? {
             return Node::decode(&bytes);
         }
@@ -153,6 +165,7 @@ impl<S: ObjectSource> Index<S> {
     }
 
     pub fn outline(&mut self, blob: &str) -> io::Result<Outline> {
+        self.reads.outlines += 1;
         if self.store.get(Space::Outline, blob)?.is_none() {
             self.derive_blob(blob)?;
         }
@@ -184,6 +197,12 @@ impl<S: ObjectSource> Index<S> {
             }
         }
         Ok(())
+    }
+
+    /// The source bytes of a blob, counted in [`Reads::blobs`].
+    pub fn blob(&mut self, blob: &str) -> io::Result<Vec<u8>> {
+        self.reads.blobs += 1;
+        self.source.blob(blob)
     }
 
     /// Blob id of the indexed `.rs` file at `path`, if there is one.

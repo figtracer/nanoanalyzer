@@ -9,7 +9,7 @@ use nanoanalyzer::{
     query::{self, Change, FileStatus, ItemDiff},
     source::GitSource,
     store::Store,
-    symtree::{Index, Stats, hex},
+    symtree::{Index, Reads, Stats, hex},
 };
 
 const USAGE: &str =
@@ -168,7 +168,7 @@ fn run(mut args: Vec<String>) -> io::Result<ExitCode> {
                     js(cmd_args[1]),
                     from_file.as_deref().map_or("null".into(), js),
                     hits.join(","),
-                    stats_json(&ix.stats, None)
+                    query_stats_json(&ix.stats, &ix.reads)
                 )?;
             } else {
                 writeln!(
@@ -213,7 +213,7 @@ fn run(mut args: Vec<String>) -> io::Result<ExitCode> {
                     js(cmd_args[0]),
                     js(cmd_args[1]),
                     files.join(","),
-                    stats_json(&ix.stats, None)
+                    query_stats_json(&ix.stats, &ix.reads)
                 )?;
             } else {
                 writeln!(
@@ -244,6 +244,13 @@ fn run(mut args: Vec<String>) -> io::Result<ExitCode> {
             }
         }
         _ => unreachable!("arity checked"),
+    }
+    if stats && cmd != "item-diff" && cmd != "index" {
+        let r = ix.reads;
+        eprintln!(
+            "query: nodes read {}, outlines read {}, blobs read {}",
+            r.nodes, r.outlines, r.blobs
+        );
     }
     if stats {
         let s = ix.stats;
@@ -458,6 +465,17 @@ fn stats_json(s: &Stats, diff: Option<&ItemDiff>) -> String {
         ));
     }
     out.push('}');
+    out
+}
+
+/// The derivation counters plus the query's reads, for `defs` and `refs`.
+fn query_stats_json(s: &Stats, r: &Reads) -> String {
+    let mut out = stats_json(s, None);
+    out.pop();
+    out.push_str(&format!(
+        ",\"nodes_read\":{},\"outlines_read\":{},\"blobs_read\":{}}}",
+        r.nodes, r.outlines, r.blobs
+    ));
     out
 }
 
