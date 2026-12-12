@@ -1009,3 +1009,58 @@ fn damaged_outlines_under_stored_nodes_are_prefetched_for_queries() {
         assert!(p.fetches() <= 1, "{args:?}: {} fetches", p.fetches());
     }
 }
+
+/// The prefetch for damaged outlines asks `git rev-list --missing=print` which blobs are
+/// missing, and walks every tree it has derived to answer. `item-diff` and the queries
+/// prefetch all the outlines they will read at once, and then read each one, and each read of
+/// a missing outline asked again for its own blob. So a command walked the whole tree once per
+/// damaged outline: 1 + 10 walks for an `item-diff` of five changed files, and quadratic work
+/// on a large repository. Each command should walk the trees once.
+#[test]
+fn damaged_outlines_are_listed_as_missing_once_per_command() {
+    let mut wrong = Vec::new();
+    for (args, walks) in [
+        (&["item-diff", "HEAD~3", "HEAD~2"][..], 1),
+        (&["symbols", "HEAD~2", "f"], 1),
+        (&["defs", "HEAD~2", "f2_3"], 1),
+        (&["outline", "HEAD~2", "lib3.rs"], 1),
+        // `refs` also prefetches the blobs it reads lines from, with one more walk.
+        (&["refs", "HEAD~2", "f2_3"], 2),
+    ] {
+        let p = Partial::new();
+        let store = TempDir::new().unwrap();
+        // Another clone with every blob fills the shared store.
+        let want = stdout(&cli(&p.full, store.path(), &[], args));
+        let mut dirs = vec![store.path().to_path_buf()];
+        let mut damaged = 0;
+        while let Some(d) = dirs.pop() {
+            for e in fs::read_dir(d).unwrap() {
+                let path = e.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.components().any(|c| c.as_os_str() == "outline") {
+                    fs::write(&path, b"").unwrap();
+                    damaged += 1;
+                }
+            }
+        }
+        assert!(damaged >= 5, "{args:?}: {damaged}");
+        let trace = store.path().join("trace.log");
+        let got = stdout(&cli(
+            &p.clone,
+            store.path(),
+            &[("GIT_TRACE", trace.to_str().unwrap())],
+            args,
+        ));
+        assert_eq!(got, want, "{args:?}");
+        let runs = fs::read_to_string(&trace)
+            .unwrap()
+            .lines()
+            .filter(|l| l.contains("git rev-list"))
+            .count();
+        if runs != walks {
+            wrong.push(format!("{args:?}: {runs} tree walks, want {walks}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
