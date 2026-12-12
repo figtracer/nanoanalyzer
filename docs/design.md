@@ -59,8 +59,10 @@ first read. Before a derivation, nanoanalyzer lists the `.rs` blobs it will pars
 from the promisor remote, without automatic maintenance. Left to `git cat-file`, git fetches
 each blob on its own, and each fetch can start a detached `git gc`. A fetch that runs during
 that gc fails, because the new commit-graph names commits that the fetch's stale pack list does
-not have. Files other than `.rs` files are never fetched. If the remote cannot be reached, the
-command fails and names the remote.
+not have. The prefetch does not read the commit-graph, so a `git gc` that another process runs
+at the same time does not break it. `refs` prefetches the files it reads the same way, because
+their outlines can come from a store shared with another clone. Files other than `.rs` files
+are never fetched. If the remote cannot be reached, the command fails and names the remote.
 
 The parser is `ra_ap_syntax` 0.0.370 (rust-analyzer's parser), pinned exactly. Every file is
 parsed as edition 2024, because the edition is a crate-level fact and an outline must depend on
