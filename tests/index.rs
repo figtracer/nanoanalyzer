@@ -1281,3 +1281,50 @@ fn commands_run_under_an_address_space_limit() {
     }
     assert!(failed.is_empty(), "{failed:#?}");
 }
+
+/// `index HEAD` with a fresh store under `ulimit -v <kb>`.
+#[cfg(target_os = "linux")]
+fn index_under_limit(repo: &Repo, kb: &str) -> std::process::Output {
+    let store = TempDir::new().unwrap();
+    Command::new("sh")
+        .arg("-c")
+        .arg(r#"ulimit -v "$0" && exec "$@""#)
+        .arg(kb)
+        .arg(env!("CARGO_BIN_EXE_nanoanalyzer"))
+        .arg("-C")
+        .arg(repo.path())
+        .args(["index", "HEAD"])
+        .env("NANOANALYZER_STORE", store.path())
+        .output()
+        .unwrap()
+}
+
+/// Under `ulimit -v`, `main` took 1 GB stacks for the command thread and the tree thread as
+/// soon as both fit, with no room kept for the heap. Just above that limit, the command
+/// thread's first allocations did not fit and the command aborted with `memory allocation of
+/// N bytes failed`, where f11addb, with one 1 GB stack, ran from about 1.1 GB. Every limit from
+/// 1.9 to 2.5 GB, in 10 MB steps, must give the digest of an unlimited run.
+#[cfg(target_os = "linux")]
+#[test]
+fn commands_keep_room_for_the_heap_under_an_address_space_limit() {
+    let repo = Repo::new();
+    let many: String = (0..20_000)
+        .map(|i| format!("pub fn z{i}() {{}}\n"))
+        .collect();
+    repo.write("src/z.rs", &many);
+    repo.commit();
+    let want = index_under_limit(&repo, "unlimited");
+    assert!(want.status.success());
+    let mut failed = Vec::new();
+    for kb in (190..=250).map(|i| i * 10_000) {
+        let out = index_under_limit(&repo, &kb.to_string());
+        if !out.status.success() || out.stdout != want.stdout {
+            failed.push(format!(
+                "ulimit -v {kb}: {:?}: {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
