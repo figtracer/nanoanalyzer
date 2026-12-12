@@ -54,10 +54,11 @@ impl Store {
     }
 
     pub fn get(&self, space: Space, id: &str) -> io::Result<Option<Vec<u8>>> {
-        match fs::read(self.path(space, id)) {
+        let path = self.path(space, id);
+        match fs::read(&path) {
             Ok(b) => Ok(Some(b)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e),
+            Err(e) => Err(at(&path)(e)),
         }
     }
 
@@ -69,15 +70,22 @@ impl Store {
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let path = self.path(space, id);
         let dir = path.parent().expect("store path has a parent");
-        fs::create_dir_all(dir)?;
+        fs::create_dir_all(dir).map_err(at(dir))?;
         let tmp = dir.join(format!(
             ".tmp-{}-{}",
             std::process::id(),
             SEQ.fetch_add(1, Ordering::Relaxed)
         ));
-        fs::write(&tmp, bytes)?;
-        fs::rename(&tmp, &path).inspect_err(|_| {
-            let _ = fs::remove_file(&tmp);
-        })
+        fs::write(&tmp, bytes)
+            .map_err(at(&tmp))
+            .and_then(|()| fs::rename(&tmp, &path).map_err(at(&path)))
+            .inspect_err(|_| {
+                let _ = fs::remove_file(&tmp);
+            })
     }
+}
+
+/// Adds the path to an I/O error, keeping its kind.
+fn at(path: &Path) -> impl FnOnce(io::Error) -> io::Error + '_ {
+    move |e| io::Error::new(e.kind(), format!("{}: {e}", path.display()))
 }
