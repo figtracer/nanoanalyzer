@@ -675,3 +675,17 @@ fn refs_of_a_body_item_keep_bare_uses() {
         ["src/lib.rs:2", "src/lib.rs:5"]
     );
 }
+
+#[test]
+fn defs_of_a_self_path_skip_items_of_inline_modules() {
+    // `Self::new` names an associated item. A `fn new` of `mod inner` is not one, though its
+    // container looks like a type's.
+    let repo = Repo::new(&[(
+        "src/lib.rs",
+        "pub struct A;\nimpl A {\n    pub fn new() -> Self { A }\n}\nmod inner {\n    pub fn new() {}\n}\nfn outer() {\n    fn new() {}\n}\n",
+    )]);
+    assert_eq!(
+        repo.defs_text("Self::new", None),
+        ["src/lib.rs:3 fn A::new"]
+    );
+}
