@@ -1,9 +1,12 @@
 //! `item-diff` edge cases: what counts as a change and what does not.
 
+use std::{fs, process::Command};
+
 use nanoanalyzer::{
     outline,
     query::{self, Change},
 };
+use tempfile::TempDir;
 
 /// The changes between two versions of one file, in the compact form `+name`, `-name`,
 /// `~name s=.. b=.. a=..`, `+use path`, `~toplevel label`.
@@ -134,5 +137,122 @@ fn items_generated_by_a_local_macro_are_not_removed() {
             "~V1 s=false b=false a=true",
             "~V3 s=false b=false a=true",
         ]
+    );
+}
+
+/// Commits `before`, then `after` in a new repository, and returns the text output of
+/// `item-diff HEAD~1 HEAD`.
+fn cli_diff(before: &[(&str, &str)], after: &[(&str, &str)]) -> String {
+    let repo = TempDir::new().unwrap();
+    let store = TempDir::new().unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(repo.path())
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-q", "-b", "main"]);
+    for (i, files) in [before, after].into_iter().enumerate() {
+        if i > 0 {
+            git(&["rm", "-rq", "."]);
+        }
+        for (path, text) in files {
+            let p = repo.path().join(path);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, text).unwrap();
+        }
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "c"]);
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_nanoanalyzer"))
+        .arg("-C")
+        .arg(repo.path())
+        .args(["item-diff", "HEAD~1", "HEAD"])
+        .env("NANOANALYZER_STORE", store.path())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn items_moved_to_another_file_are_moves() {
+    // Into a file that already existed, one with new docs.
+    let diff = cli_diff(
+        &[
+            (
+                "src/a.rs",
+                "pub fn keep() {}\npub fn moved(x: u32) -> u32 { x + 1 }\n\
+                 impl Foo {\n    pub fn m(&self) -> u8 { 7 }\n}\n",
+            ),
+            ("src/b.rs", "pub fn other() {}\n"),
+        ],
+        &[
+            ("src/a.rs", "pub fn keep() {}\n"),
+            (
+                "src/b.rs",
+                "pub fn other() {}\n/// Docs.\npub fn moved(x: u32) -> u32 { x + 1 }\n\
+                 impl Foo {\n    pub fn m(&self) -> u8 { 7 }\n}\n",
+            ),
+        ],
+    );
+    assert_eq!(
+        diff,
+        "src/b.rs (modified)\n  \
+         > fn moved [attrs]  from src/a.rs  :3\n  \
+         > impl Foo  from src/a.rs  :4\n  \
+         > fn Foo::m  from src/a.rs  :5\n\
+         # 1 files: 0 added, 0 removed, 0 changed, 3 moved items\n"
+    );
+
+    // Into a new file other than the one a split file is paired with.
+    let diff = cli_diff(
+        &[(
+            "tests/it/eth.rs",
+            "use std::fmt;\nuse std::io;\n\
+             pub fn a() {}\npub fn b() {}\npub fn c() -> u32 { 1 }\npub fn d() -> u8 { 4 }\n",
+        )],
+        &[
+            (
+                "tests/it/eth/wire.rs",
+                "use std::fmt;\nuse super::helpers;\n\
+                 pub fn a() {}\npub fn b() {}\npub fn c() -> u32 { 2 }\n",
+            ),
+            (
+                "tests/it/eth/nodes.rs",
+                "use std::sync::Arc;\nuse std::fmt;\npub fn d() -> u8 { 4 }\npub fn e() {}\n",
+            ),
+        ],
+    );
+    assert_eq!(
+        diff,
+        "tests/it/eth/nodes.rs (added)\n  \
+         > fn d  from tests/it/eth.rs  :3\n  \
+         + fn e  pub fn e()\n  \
+         + 2 use edges\n\
+         tests/it/eth.rs -> tests/it/eth/wire.rs (renamed, 75% items kept)\n  \
+         - use std::io\n  \
+         + use super::helpers\n  \
+         ~ fn c [body]  :5\n\
+         # 2 files: 1 added, 0 removed, 1 changed, 1 moved items\n"
     );
 }
