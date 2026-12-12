@@ -76,3 +76,63 @@ fn trailing_comma_in_generic_lists_is_not_a_change() {
                  type T = HashMap<\n    Aaaa,\n    Bbbb,\n>;\n";
     assert_eq!(changes(one, multi), Vec::<String>::new());
 }
+
+/// Reduced from stateless edc6685645, where four payload structs became calls of a local
+/// `macro_rules!` that generates them with the same fields.
+const PAYLOADS: &str = "#[derive(Debug, Clone)]\n#[ssz(progressive_container)]\n\
+     pub struct V1 {\n    pub parent_hash: Hash32,\n    pub transactions: Transactions,\n}\n\n\
+     #[derive(Debug, Clone)]\n#[ssz(progressive_container)]\n\
+     pub struct V3 {\n    pub parent_hash: Hash32,\n    pub transactions: Transactions,\n    \
+     pub withdrawals: Withdrawals,\n    pub blob_gas_used: u64,\n}\n";
+
+const PAYLOAD_MACRO: &str = "// Keep payloads flat.\nmacro_rules! execution_payload {\n    \
+     ($name:ident { $($field:ident: $ty:ty),* $(,)? }) => {\n        \
+     #[derive(Debug, Clone)]\n        #[ssz(progressive_container)]\n        \
+     pub struct $name {\n            pub parent_hash: Hash32,\n            \
+     pub transactions: Transactions,\n            $(pub $field: $ty,)*\n        }\n    };\n}\n\n\
+     execution_payload!(V1 {});\n\n\
+     execution_payload!(V3 {\n    withdrawals: Withdrawals,\n    blob_gas_used: u64,\n});\n";
+
+#[test]
+fn items_generated_by_a_local_macro_are_not_removed() {
+    assert_eq!(
+        changes(PAYLOADS, PAYLOAD_MACRO),
+        [
+            "+execution_payload",
+            "+toplevel execution_payload!",
+            "+toplevel execution_payload!",
+        ]
+    );
+
+    // A generated item that differs from the item it replaces is a change of that item.
+    let narrower = PAYLOAD_MACRO.replace("blob_gas_used: u64,\n})", "blob_gas_used: u32,\n})");
+    assert_eq!(
+        changes(PAYLOADS, &narrower),
+        [
+            "+execution_payload",
+            "+toplevel execution_payload!",
+            "+toplevel execution_payload!",
+            "~V3 s=false b=true a=false",
+        ]
+    );
+
+    // So is a call whose arguments change, and the call itself is a file-level change.
+    assert_eq!(
+        changes(PAYLOAD_MACRO, &narrower),
+        ["~V3 s=false b=true a=false", "~toplevel execution_payload!"]
+    );
+
+    // A change to the macro's template changes every item it generates.
+    let documented = PAYLOAD_MACRO.replace(
+        "        pub struct $name",
+        "        /// A payload.\n        pub struct $name",
+    );
+    assert_eq!(
+        changes(PAYLOAD_MACRO, &documented),
+        [
+            "~execution_payload s=false b=true a=false",
+            "~V1 s=false b=false a=true",
+            "~V3 s=false b=false a=true",
+        ]
+    );
+}
