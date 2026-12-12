@@ -468,3 +468,67 @@ fn store_errors_name_the_path() {
     );
     assert!(err.contains("Permission denied"), "{err}");
 }
+
+/// Records are renamed into place without an fsync, so a crash can leave an empty or cut
+/// record. Such a record failed every later command that read it, in every repository that
+/// shares the store, with "truncated record" and no path. A damaged record must be derived
+/// again.
+#[test]
+fn damaged_store_records_are_derived_again() {
+    let dir = TempDir::new().unwrap();
+    let repo = dir.path().join("repo");
+    fs::create_dir(&repo).unwrap();
+    history(&repo);
+    let store = TempDir::new().unwrap();
+    let want = stdout(&cli(
+        &repo,
+        store.path(),
+        &[],
+        &["item-diff", "HEAD~1", "HEAD"],
+    ));
+    let mut records = Vec::new();
+    let mut dirs = vec![store.path().to_path_buf()];
+    while let Some(d) = dirs.pop() {
+        for e in fs::read_dir(d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                dirs.push(p);
+            } else {
+                records.push(p);
+            }
+        }
+    }
+    records.sort();
+    assert!(records.len() > 4);
+    for (i, r) in records.iter().enumerate() {
+        let bytes = fs::read(r).unwrap();
+        // Empty some records and cut others in half.
+        fs::write(
+            r,
+            if i % 2 == 0 {
+                &[][..]
+            } else {
+                &bytes[..bytes.len() / 2]
+            },
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        stdout(&cli(
+            &repo,
+            store.path(),
+            &[],
+            &["item-diff", "HEAD~1", "HEAD"]
+        )),
+        want
+    );
+    assert_eq!(
+        stdout(&cli(
+            &repo,
+            store.path(),
+            &[],
+            &["outline", "HEAD", "lib1.rs"]
+        )),
+        "    1  pub fn f4_1()\n"
+    );
+}
