@@ -1,7 +1,7 @@
 # Commands
 
 ```text
-nanoanalyzer [-C <repo>] [--stats] <command> [args]
+nanoanalyzer [-C <repo>] [--stats] [--format text|json] <command> [args]
 ```
 
 `<rev>` is any git revision of the repository in `-C` (default: the current directory). Each
@@ -19,6 +19,9 @@ the store are read and parsed.
 
 `--stats` prints the derivation work to stderr: blobs parsed and reused, symbol tree nodes built
 and reused. For `item-diff` it also prints how many nodes and outlines the diff read.
+
+`--format json` prints one JSON object on one line for `index`, `defs`, `refs` and `item-diff`.
+See [JSON output](#json-output). Other commands reject it.
 
 ## Examples
 
@@ -69,6 +72,67 @@ The lines under a header are:
 
 Comments, whitespace, trailing commas before a closing bracket, and the order of items do not
 count as changes. The last line counts files and changes; file-level changes count as items.
+
+## JSON output
+
+Every object has `version` (the schema version, now 1), `command`, the arguments, and `stats`.
+A change that removes or renames a field, or changes what a value means, increments `version`.
+New fields can appear without a new version.
+
+`stats` holds the derivation counters of the run: `blobs_parsed`, `blobs_reused`,
+`nodes_built` and `nodes_reused`. For `item-diff` it also holds `nodes_read` and
+`outlines_read`. They are the same numbers that `--stats` prints, and they do not depend on
+timing. For the same store contents and arguments, they are the same on every run.
+
+An item has `kind` (`fn`, `struct`, `enum`, `union`, `trait`, `impl`, `type`, `const`,
+`static`, `mod`, `macro_rules` or `macro`), `name`, `qualified_name` (`container::name`) and
+`container` (a list of segments). An impl's name starts with `impl`.
+
+`index`:
+
+```json
+{"version":1,"command":"index","rev":"HEAD","root":"<hex digest>","stats":{...}}
+```
+
+`defs`: `from` is the `--from` path or `null`. `rank` is lower for better hits, and `reason`
+is the text that the text output shows in brackets.
+
+```json
+{"version":1,"command":"defs","rev":"HEAD","name":"Config","from":null,
+ "hits":[{"path":"src/a.rs","line":3,"kind":"struct","name":"Config","qualified_name":"Config",
+          "container":[],"signature":"pub struct Config","rank":4,"reason":"name"}],
+ "stats":{...}}
+```
+
+`refs`: one entry per file, with each line where the identifier is a token.
+
+```json
+{"version":1,"command":"refs","rev":"HEAD","ident":"Config",
+ "files":[{"path":"src/a.rs","lines":[{"line":3,"text":"pub struct Config {"}]}],"stats":{...}}
+```
+
+`item-diff`: `files` and `changes` are in the order of the text output. `status` is `added`,
+`removed`, `modified` or `renamed`. For a renamed file, `renamed_from` is the old path and
+`kept` is the share of kept item names in percent, or `null` for the same content. Both are
+`null` for other files. `use_edges` counts the `use` edges of an added or removed file. `totals`
+counts like the last line of the text output.
+
+```json
+{"version":1,"command":"item-diff","from":"HEAD~1","to":"HEAD",
+ "files":[{"path":"src/lib.rs","status":"modified","renamed_from":null,"kept":null,
+           "changes":[...],"use_edges":0}],
+ "totals":{"files":1,"added":1,"removed":0,"changed":1},"stats":{...}}
+```
+
+Each change has `op` (`+`, `-` or `~`) and `kind`:
+
+| `kind` | Other fields |
+| --- | --- |
+| an item kind, `op` `+` | the item fields, `signature`, `line` |
+| an item kind, `op` `-` | the item fields, `signature`, `line` (old file), `may_be_macro_generated` |
+| an item kind, `op` `~` | the item fields of the new item, `old_qualified_name`, `signature`, `old_signature`, `line`, `changed` (a subset of `["signature","body","attrs"]`, in that order) |
+| `use` | `path`, `alias` (or `null`), `glob`, `container`, `line` |
+| `toplevel` | `label`, `line` (new file, old file for `-`) |
 
 ## Store
 

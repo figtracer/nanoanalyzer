@@ -4,7 +4,7 @@
 
 **Rust code intelligence for agent swarms, derived from content-addressed trees.**
 
-[Quick start](#quick-start) | [Results](docs/results.md) | [Commands](docs/cli.md) | [Design](docs/design.md)
+[Quick start](#quick-start) | [Results](docs/results.md) | [Commands](docs/cli.md) | [Design](docs/design.md) | [Benchmarking](docs/benchmarking.md)
 
 </div>
 
@@ -90,7 +90,9 @@ and what is open.
 
 ## Documentation
 
-[Commands and store](docs/cli.md), [results](docs/results.md) and [design](docs/design.md).
+[Commands and store](docs/cli.md), [results](docs/results.md), [design](docs/design.md) and
+[benchmarking](docs/benchmarking.md): the frozen-truth scorers for `item-diff`, `defs` and
+`refs`, and the rules for measuring changes.
 
 ## License
 

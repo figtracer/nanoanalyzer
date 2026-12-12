@@ -76,6 +76,9 @@ every entry whose digest is the same on both sides.
 
 ## Limits
 
+- Blobless clones (`--filter=blob:none`) can fail: when git fetches a missing blob on demand
+  from inside the long-lived `git cat-file --batch`, the fetch can abort with a commit-graph
+  error, while `git cat-file` run alone fetches the same blob. Use a full clone for now.
 - `defs` maps file paths to module paths by the `src/` layout. It uses the `use` edges of the
   `--from` file: a `crate::`, `self::` or `super::` path must match the module path exactly, and
   another crate's path matches by suffix or by crate directory name. It does not follow
