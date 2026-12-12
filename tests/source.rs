@@ -398,3 +398,27 @@ fn non_utf8_names_stay_distinct() {
         "    1  pub fn a()\n"
     );
 }
+
+/// Arguments were read with `std::env::args`, which panics on an argument that is not UTF-8.
+/// A path argument that is not UTF-8 now names the file the way the index spells it.
+#[test]
+fn non_utf8_arguments_do_not_panic() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+    let dir = TempDir::new().unwrap();
+    let repo = dir.path();
+    git(repo, &["init", "-q", "-b", "main"]);
+    let c = commit_raw(repo, &[(b"n\xff.rs", "pub fn a() {}\n")], None);
+    let store = TempDir::new().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_nanoanalyzer"))
+        .arg("-C")
+        .arg(repo)
+        .args([
+            OsStr::new("outline"),
+            OsStr::new(&c),
+            OsStr::from_bytes(b"n\xff.rs"),
+        ])
+        .env("NANOANALYZER_STORE", store.path())
+        .output()
+        .unwrap();
+    assert_eq!(stdout(&out), "    1  pub fn a()\n");
+}
