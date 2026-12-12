@@ -257,3 +257,73 @@ fn item_diff_does_not_list_fields_or_body_items() {
         .collect();
     assert_eq!(names, ["A", "f"]);
 }
+
+/// Five crates of three files each. `Rare` is defined in crate `c` and used in crate `d`.
+fn workspace() -> Repo {
+    let mut files = Vec::new();
+    for c in ["a", "b", "c", "d", "e"] {
+        files.push((
+            format!("crates/{c}/src/lib.rs"),
+            format!("pub mod x;\npub mod y;\npub fn {c}_root() {{}}\n"),
+        ));
+        files.push((
+            format!("crates/{c}/src/x.rs"),
+            format!("pub struct {c}X;\n"),
+        ));
+        files.push((
+            format!("crates/{c}/src/y.rs"),
+            format!("pub struct {c}Y;\n"),
+        ));
+    }
+    files[7].1 = "pub struct Rare { pub depth: u8 }\n".to_string();
+    files[9].1 =
+        "pub mod x;\npub mod y;\nfn d_root() { let _ = c::x::Rare { depth: 1 }; }\n".to_string();
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), t.as_str()))
+        .collect();
+    Repo::new(&files)
+}
+
+#[test]
+fn defs_reads_only_subtrees_that_define_the_name() {
+    let repo = workspace();
+    let tree = repo.tree();
+    let mut ix = repo.index();
+    let hits = query::defs(&mut ix, &tree, "Rare", None).unwrap();
+    assert_eq!(
+        hits.iter().map(hit_text).collect::<Vec<_>>(),
+        ["crates/c/src/x.rs:1 struct Rare"]
+    );
+    // The root, `crates`, `crates/c` and `crates/c/src`; one outline.
+    assert_eq!((ix.reads.nodes, ix.reads.outlines), (4, 1));
+
+    // A field counts as a definition.
+    let mut ix = repo.index();
+    assert_eq!(query::defs(&mut ix, &tree, "depth", None).unwrap().len(), 1);
+    assert_eq!((ix.reads.nodes, ix.reads.outlines), (4, 1));
+
+    // A name that is nowhere reads the root only.
+    let mut ix = repo.index();
+    assert!(
+        query::defs(&mut ix, &tree, "Nowhere", None)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!((ix.reads.nodes, ix.reads.outlines), (1, 0));
+}
+
+#[test]
+fn refs_reads_only_subtrees_that_mention_the_ident() {
+    let repo = workspace();
+    let tree = repo.tree();
+    let mut ix = repo.index();
+    let hits = query::refs(&mut ix, &tree, "Rare").unwrap();
+    let paths: Vec<&str> = hits.iter().map(|h| h.path.as_str()).collect();
+    assert_eq!(paths, ["crates/c/src/x.rs", "crates/d/src/lib.rs"]);
+    // The root, `crates`, and the two crates with their `src`.
+    assert_eq!(
+        (ix.reads.nodes, ix.reads.outlines, ix.reads.blobs),
+        (6, 2, 2)
+    );
+}
