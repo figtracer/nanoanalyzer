@@ -1344,3 +1344,25 @@ fn a_generic_parameter_of_a_definition_is_not_the_callers() {
     want.extend(["dispatch k::Tr::m"; 2]);
     assert_eq!(calls(&w, "m"), want);
 }
+
+#[test]
+fn a_trait_method_with_another_self_may_come_before_the_inherent_one() {
+    // rustc looks at the receiver by value, then by `&`, then by `&mut`, and at each step at
+    // the inherent methods first. `a.m()` on a value is `Tr::m(self)`, not `A::m(&self)`;
+    // `b.n()` is `Tr::n(&self)`, not `A::n(&mut self)`; `r.r()` on a `&R` is the method of
+    // the impl for `&R`, not `R::r(self)`.
+    let w = typed(
+        "pub trait Tr { fn m(self); fn n(&self); fn same(&self); }\n\
+         impl Tr for A { fn m(self) {} fn n(&self) {} fn same(&self) {} }\n\
+         impl A { pub fn m(&self) {} pub fn n(&mut self) {} pub fn same(&self) {} }\n\
+         pub struct R;\npub trait ByRef { fn r(self); }\nimpl ByRef for &R { fn r(self) {} }\n\
+         impl R { pub fn r(self) {} }\n\
+         fn f(a: A, mut b: A, c: A, r: &R) { a.m(); b.n(); c.same(); r.r(); }\n",
+    );
+    let unknown = "unknown: several definitions";
+    assert_eq!(calls(&w, "m"), [unknown]);
+    assert_eq!(calls(&w, "n"), [unknown]);
+    assert_eq!(calls(&w, "r"), [unknown]);
+    // The same `self`: the two are found at the same step, and the inherent one is taken.
+    assert_eq!(calls(&w, "same"), ["k::A::same"]);
+}
