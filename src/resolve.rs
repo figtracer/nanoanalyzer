@@ -739,6 +739,26 @@ impl<'w> Resolver<'w> {
             None => Step::Unknown(Reason::NotFound),
         };
         steps.resize(n, tail);
+        // `Buf<LEN>`: a name in a generic argument is a type first, then a const.
+        if site.kind == SiteKind::Type && n == 1 && !site.import && tail == Step::External {
+            let mut value = Vec::new();
+            let (place, within, path) = (place, site.within, site.path);
+            let found = self.walk(
+                place,
+                within,
+                facts,
+                path,
+                Ns::Value,
+                false,
+                &mut guard,
+                &mut value,
+            );
+            if let Some(Step::Def(id, m)) = found
+                && self.facts(id.file).defs[id.def as usize].kind == Kind::Const
+            {
+                steps[0] = Step::Def(id, m);
+            }
+        }
         // An item of a type or trait of another crate may be one of an impl in the
         // repository, as `Bytes::from` or `Debug::fmt`: unknown, if a trait item has the name.
         let segs = facts.segs(site.path);
