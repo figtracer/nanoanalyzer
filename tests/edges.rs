@@ -1570,3 +1570,18 @@ fn a_reference_has_the_standard_traits_of_what_it_points_to() {
     );
     assert_eq!(calls(&w, "count"), ["unknown: method call", "k::J::count"]);
 }
+
+#[test]
+fn an_impl_for_a_reference_is_not_one_for_the_type() {
+    // rustc: `A.get()` finds no `get` at `A`, `&A` or `&mut A`: `Tr::get(&self)` of the
+    // impl for `&A` takes `&&A`. It takes `T::get` through `Deref`. `A.put()` is the method
+    // of the impl for `&A`, which takes `&A`.
+    let w = typed(
+        "pub trait Tr { fn get(&self) -> u8 { 0 } fn put(self) where Self: Sized {} }\n\
+         impl Tr for &A {}\nimpl T { pub fn get(&self) -> u8 { 0 } }\n\
+         impl std::ops::Deref for A { type Target = T; fn deref(&self) -> &T { &T(A) } }\n\
+         fn f() { A.get(); A.put(); }\n",
+    );
+    assert_eq!(calls(&w, "get"), ["unknown: several definitions"]);
+    assert_eq!(calls(&w, "put"), ["k::Tr::put"]);
+}
