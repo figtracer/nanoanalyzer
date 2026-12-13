@@ -1676,3 +1676,36 @@ fn a_macro_whose_transcriber_rustc_rejects_is_not_expanded() {
         assert_eq!(generated(&src), ["One"], "{body}");
     }
 }
+
+#[test]
+fn metavariable_names_are_compared_as_rustc_compares_names() {
+    // rustc reads `$r#x` as `$x`: rustc 1.98 defines `One` and `Three` for these in editions
+    // 2015 to 2024. The expander compared the names as written and left `$x` in the expansion.
+    for (matcher, body) in [("$r#x:ident", "$x"), ("$x:ident", "$r#x")] {
+        let src = format!(
+            "macro_rules! m {{\n    ({matcher}) => {{ pub struct One; pub struct {body}; }};\n}}\n\
+             m!(Three);\n"
+        );
+        assert_eq!(generated(&src), ["One", "Three"], "{matcher} {body}");
+    }
+    // rustc compares the names in Unicode normal form C, which the expander does not compute.
+    // Here rustc 1.98 rejects the definition: the binding is named twice (`é` and `e` with a
+    // combining accent; `K` and the Kelvin sign). The expander listed `One`.
+    for matcher in [
+        "$\u{e9}:ident $e\u{301}:ident",
+        "$K:ident $\u{212a}:ident",
+    ] {
+        let src =
+            format!("macro_rules! m {{\n    ({matcher}) => {{ pub struct One; }};\n}}\nm!(a b);\n");
+        assert_eq!(generated(&src), Vec::<String>::new(), "{matcher}");
+    }
+    // Here rustc puts `a` in place of the name in the other form. The expander left the name
+    // there and listed `ONE` with a body that rustc never generates.
+    let src = "macro_rules! m {\n    ($\u{e9}:ident) => { pub const ONE: &str = \
+               stringify!($e\u{301}); };\n}\nm!(a);\n";
+    assert_eq!(generated(src), Vec::<String>::new());
+    // One name that is not ASCII, in one form, is expanded.
+    let src = "macro_rules! m {\n    ($\u{e9}:ident) => { pub struct One; pub struct $\u{e9}; };\n}\n\
+               m!(Three);\n";
+    assert_eq!(generated(src), ["One", "Three"]);
+}
