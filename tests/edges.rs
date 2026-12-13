@@ -597,6 +597,37 @@ fn a_method_with_a_twin_in_the_braces_of_another_macro_call_is_unknown() {
 }
 
 #[test]
+fn a_trait_method_on_a_reference_to_a_reference_is_unknown() {
+    // stateless: `NodeRef::Cached(rlp_node) => rlp_node.encode(out)` with a field `&RlpNode`
+    // matched through `&self` calls `<&RlpNode as Encodable>::encode`, an impl of another
+    // crate for `&T`, not the impl for `RlpNode`.
+    let w = typed(
+        "pub trait Enc { fn enc(&self); fn take(self); }\n\
+         impl Enc for A { fn enc(&self) {} fn take(self) {} }\n\
+         pub enum N<'a> { Cached(&'a A), Own(A) }\n\
+         fn f(n: &N, a: A, r: &A, rr: &&A, v: Vec<&A>) {\n\
+           match n { N::Cached(x) => x.enc(), N::Own(y) => y.enc() }\n\
+           a.enc(); r.enc(); rr.enc(); r.take(); a.take();\n\
+           for z in &v { z.enc(); z.go(); }\n  v.first().unwrap().enc();\n}\n",
+    );
+    let unknown = "unknown: method call".to_string();
+    let enc = calls(&w, "enc");
+    let hit = enc[2].clone();
+    assert!(hit.starts_with("k::A::enc"), "{hit}");
+    // `x`, `rr`, `z` and the first of `v` are `&&A`.
+    assert_eq!(
+        enc,
+        [&unknown, &hit, &hit, &hit, &unknown, &unknown, &unknown].map(String::clone)
+    );
+    // A method that takes `self` is the one of `&A`, if a trait of another crate has it.
+    let take = calls(&w, "take");
+    assert_eq!(take[0], unknown);
+    assert!(take[1].starts_with("k::A::take"), "{}", take[1]);
+    // An inherent method is found through any number of references.
+    assert_eq!(calls(&w, "go").last().expect("a call"), "k::A::go");
+}
+
+#[test]
 fn callers_lists_a_function_that_is_named_as_a_value() {
     let w = Repo::krate(&[(
         "lib.rs",
