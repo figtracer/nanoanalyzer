@@ -1827,9 +1827,15 @@ impl<'w> Resolver<'w> {
         // matches of each take `self`, a bit for each [`SelfKind`].
         let mut found: [(Option<Step>, usize); 2] = [(None, 0), (None, 0)];
         let mut selves = [0u8; 2];
+        // Whether a match takes a reference to a reference of the type: no step gives it.
+        let mut beyond = false;
         for row in self.impls_of(ty) {
             let facts = self.facts(row.file);
             let owner = &facts.owners[row.owner as usize];
+            // A path names the items of the type, not those of a reference to it.
+            if owner.by_ref && method.is_none() {
+                continue;
+            }
             let own = facts
                 .sym(name)
                 .map_or(&[][..], |sym| facts.defs_named(row.owner, owner.scope, sym));
@@ -1869,13 +1875,17 @@ impl<'w> Resolver<'w> {
                 };
                 let slot = &mut found[usize::from(row.has_trait)];
                 *slot = (Some(step), slot.1 + 1);
-                selves[usize::from(row.has_trait)] |= 1 << df.self_kind(d) as u8;
+                let takes = through(owner.by_ref, df.self_kind(d));
+                beyond |= owner.by_ref && takes == SelfKind::Other;
+                selves[usize::from(row.has_trait)] |= 1 << takes as u8;
                 narrow |= owner.narrow;
             }
         }
         // The type at the use may have other arguments: then it has the item of another
         // impl, or of what it dereferences to.
-        if narrow && (found[0].1 + found[1].1 > 1 || self.deref_impls(ty).next().is_some()) {
+        if beyond
+            || narrow && (found[0].1 + found[1].1 > 1 || self.deref_impls(ty).next().is_some())
+        {
             return Some(Step::Unknown(Reason::Ambiguous));
         }
         // rustc tries the receiver by value, by `&`, then by `&mut`, and at each step the
@@ -2398,7 +2408,11 @@ impl<'w> Resolver<'w> {
                 .owners
                 .get(def.owner as usize)
                 .is_some_and(|o| o.has_trait);
-        let within = match facts.self_kind(def) {
+        let by_ref = facts
+            .owners
+            .get(def.owner as usize)
+            .is_some_and(|o| o.kind == OwnerKind::Impl && o.by_ref);
+        let within = match through(by_ref, facts.self_kind(def)) {
             SelfKind::Ref | SelfKind::Mut => 1,
             SelfKind::Value | SelfKind::Other => 0,
         };
@@ -2864,6 +2878,16 @@ impl<'w> Resolver<'w> {
             }
             _ => Type::UNKNOWN,
         }
+    }
+}
+
+/// How a method of an impl takes the type of the impl, `Type`: `self` of an impl for `&Type`
+/// takes it by reference, and `&self` of it takes `&&Type`, which is [`SelfKind::Other`].
+fn through(by_ref: bool, kind: SelfKind) -> SelfKind {
+    match (by_ref, kind) {
+        (false, kind) => kind,
+        (true, SelfKind::Value) => SelfKind::Ref,
+        (true, _) => SelfKind::Other,
     }
 }
 

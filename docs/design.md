@@ -176,7 +176,9 @@ What resolves:
   `Arc` or `Pin` of it: the pointer has the trait too. The method is the
   inherent one, then the one of a trait impl of the type (or the default of its trait),
   then the one of the `Deref`
-  target, as rustc looks. A method of a trait impl is unknown if its trait may be out of
+  target, as rustc looks. An impl for `&Type` gives `Type` its methods that take `self`, as
+  methods by reference, and is no answer for one that takes `&self`. A method of a trait
+  impl is unknown if its trait may be out of
   scope at the call while the type has another method of the name;
 - a receiver with bounds (`T: Trait`, a `where` clause, `impl Trait`, `dyn Trait`): a
   dispatch to the one bound trait or supertrait that declares the method, with the impls in
