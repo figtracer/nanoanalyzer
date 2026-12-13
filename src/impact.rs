@@ -251,7 +251,14 @@ impl Range {
     pub fn load<S: ObjectSource>(self, ix: &mut Index<S>) -> io::Result<Sides> {
         let diff = query::item_diff(ix, &self.from, &self.to)?;
         let mut paths = Vec::new();
-        changed_paths(&mut ix.source, Some(&self.from), Some(&self.to), "", 0, &mut paths)?;
+        changed_paths(
+            &mut ix.source,
+            Some(&self.from),
+            Some(&self.to),
+            "",
+            0,
+            &mut paths,
+        )?;
         Ok(Sides {
             diff,
             paths,
@@ -302,7 +309,10 @@ fn changed_paths<S: ObjectSource>(
                 new: is(y, EntryKind::Blob),
             });
         }
-        let trees = [x, y].map(|e| e.filter(|e| e.kind == EntryKind::Tree).map(|e| e.id.clone()));
+        let trees = [x, y].map(|e| {
+            e.filter(|e| e.kind == EntryKind::Tree)
+                .map(|e| e.id.clone())
+        });
         if trees.iter().any(Option::is_some) {
             let [old, new] = &trees;
             let below = deeper(depth)?;
@@ -477,7 +487,11 @@ impl Side {
             let u = &m.units[local as usize];
             match u.kind {
                 UnitKind::Impl => {
-                    let at = if u.self_at == NONE { u.trait_at } else { u.self_at };
+                    let at = if u.self_at == NONE {
+                        u.trait_at
+                    } else {
+                        u.self_at
+                    };
                     let named = m.toks.iter().find(|t| t.at == at).map(|t| m.name(t.name));
                     parts.push(named.unwrap_or("impl").to_string());
                 }
@@ -605,10 +619,36 @@ fn closure(pairs: &[(u64, u64)], start: u64) -> Vec<u64> {
 
 /// The trait methods that operators call: a site of one has no token of its name.
 const OPERATORS: [&str; 30] = [
-    "neg", "not", "eq", "ne", "lt", "le", "gt", "ge", "add", "sub", "mul", "div", "rem",
-    "bitand", "bitor", "bitxor", "shl", "shr", "add_assign", "sub_assign", "mul_assign",
-    "div_assign", "rem_assign", "bitand_assign", "bitor_assign", "bitxor_assign", "shl_assign",
-    "shr_assign", "index", "index_mut",
+    "neg",
+    "not",
+    "eq",
+    "ne",
+    "lt",
+    "le",
+    "gt",
+    "ge",
+    "add",
+    "sub",
+    "mul",
+    "div",
+    "rem",
+    "bitand",
+    "bitor",
+    "bitxor",
+    "shl",
+    "shr",
+    "add_assign",
+    "sub_assign",
+    "mul_assign",
+    "div_assign",
+    "rem_assign",
+    "bitand_assign",
+    "bitor_assign",
+    "bitxor_assign",
+    "shl_assign",
+    "shr_assign",
+    "index",
+    "index_mut",
 ];
 
 /// The walk of one side: the caches that it fills as it goes.
@@ -809,10 +849,7 @@ impl<'a> Walk<'a> {
                     Target::Unit(u) => found.push(u),
                     Target::Wild(_) | Target::WildIn(_) | Target::WildPat => {
                         let name = id_hash(m.name(tok.name));
-                        found.extend(
-                            side.definers_of(name)
-                                .filter(|&d| self.admits(*t, d, true)),
-                        );
+                        found.extend(side.definers_of(name).filter(|&d| self.admits(*t, d, true)));
                     }
                 }
             }
@@ -946,7 +983,11 @@ impl<'a> Walk<'a> {
         match u.kind {
             // The items of an impl or a trait use its header: the type, the bounds.
             UnitKind::Impl | UnitKind::Trait => {
-                let kids = m.units.iter().enumerate().filter(|(_, k)| k.parent == local);
+                let kids = m
+                    .units
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, k)| k.parent == local);
                 out.extend(kids.map(|(i, _)| (side.global(file, i as u32), Step::Inside, true)));
             }
             // A macro call may implement a trait for what its tokens name, or register it.
@@ -1024,7 +1065,9 @@ impl Sides {
             let old = (&sides.old, old_path, &mut old_seeds);
             let new = (&sides.new, f.path.as_str(), &mut new_seeds);
             for (side, path, seeds) in [old, new] {
-                let Some(file) = side.file(path) else { continue };
+                let Some(file) = side.file(path) else {
+                    continue;
+                };
                 if whole {
                     let all = 0..side.marks(file).units.len() as u32;
                     seeds.extend(all.map(|u| Seed {
@@ -1116,9 +1159,15 @@ impl Sides {
                     }
                     (Widen::NoCrate(p.path.clone()), side.reach_of(&p.path))
                 } else if name == "Cargo.toml" {
-                    (Widen::Manifest(p.path.clone()), side.manifest_reach(&p.path))
+                    (
+                        Widen::Manifest(p.path.clone()),
+                        side.manifest_reach(&p.path),
+                    )
                 } else if config
-                    || matches!(name, "Cargo.lock" | "rust-toolchain" | "rust-toolchain.toml")
+                    || matches!(
+                        name,
+                        "Cargo.lock" | "rust-toolchain" | "rust-toolchain.toml"
+                    )
                 {
                     (Widen::Manifest(p.path.clone()), Reach::All)
                 } else {
@@ -1199,7 +1248,10 @@ impl Side {
     fn cfg_item(&self, path: &str, it: &Item) -> Option<Reach> {
         let file = self.file(path)?;
         let m = self.marks(file);
-        let unit = m.units.iter().find(|u| u.start == it.start && u.end == it.end)?;
+        let unit = m
+            .units
+            .iter()
+            .find(|u| u.start == it.start && u.end == it.end)?;
         (unit.flags & marks::CFG != 0).then(|| self.reach_of(path))
     }
 
@@ -1739,7 +1791,8 @@ impl Cone {
         // One pick per test, a certain one before a possible one; a whole target and a
         // module before the tests that they hold.
         picks.sort_by(|a, b| {
-            (&a.package, &a.bin, &a.what, !a.certain).cmp(&(&b.package, &b.bin, &b.what, !b.certain))
+            (&a.package, &a.bin, &a.what, !a.certain)
+                .cmp(&(&b.package, &b.bin, &b.what, !b.certain))
         });
         picks.dedup_by(|b, a| (&a.package, &a.bin, &a.what) == (&b.package, &b.bin, &b.what));
         let mut kept: Vec<Pick> = Vec::new();

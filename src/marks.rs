@@ -504,7 +504,10 @@ fn attr_of(path: &str) -> Attr {
     let first = segs.next().unwrap_or("");
     let last = path.rsplit("::").next().unwrap_or(path);
     // A tool attribute: `clippy::x`, `rustfmt::skip`.
-    if matches!(first, "clippy" | "rustfmt" | "rustdoc" | "miri" | "diagnostic") {
+    if matches!(
+        first,
+        "clippy" | "rustfmt" | "rustdoc" | "miri" | "diagnostic"
+    ) {
         return Attr::Inert;
     }
     match last {
@@ -512,8 +515,14 @@ fn attr_of(path: &str) -> Attr {
         "doc" => Attr::Doc,
         "bench" => Attr::Bench,
         "test" | "should_panic" | "ignore" => Attr::Test,
-        "ctor" | "dtor" | "global_allocator" | "panic_handler" | "alloc_error_handler" | "used"
-        | "link_section" | "start" => Attr::Startup,
+        "ctor"
+        | "dtor"
+        | "global_allocator"
+        | "panic_handler"
+        | "alloc_error_handler"
+        | "used"
+        | "link_section"
+        | "start" => Attr::Startup,
         "no_mangle" | "export_name" => Attr::NoMangle,
         _ if INERT.contains(&last) => Attr::Inert,
         _ if NOT_TESTS.contains(&last) => Attr::Macro,
@@ -681,8 +690,12 @@ impl Build {
         let start: u32 = node.text_range().start().into();
         if matches!(
             node.kind(),
-            K::BLOCK_EXPR | K::ASSOC_ITEM_LIST | K::ITEM_LIST | K::RECORD_FIELD_LIST
-                | K::TUPLE_FIELD_LIST | K::VARIANT_LIST
+            K::BLOCK_EXPR
+                | K::ASSOC_ITEM_LIST
+                | K::ITEM_LIST
+                | K::RECORD_FIELD_LIST
+                | K::TUPLE_FIELD_LIST
+                | K::VARIANT_LIST
         ) && let Some(open) = self.open.last()
             && node.parent().as_ref() == Some(&open.node)
         {
@@ -713,7 +726,10 @@ impl Build {
             self_at: NONE,
             trait_at: NONE,
         };
-        if node.parent().is_some_and(|p| p.kind() == K::EXTERN_ITEM_LIST) {
+        if node
+            .parent()
+            .is_some_and(|p| p.kind() == K::EXTERN_ITEM_LIST)
+        {
             unit.flags |= FOREIGN;
         }
         if let Some(imp) = ast::Impl::cast(node.clone()) {
@@ -810,7 +826,11 @@ impl Build {
             m => m,
         };
         let Some(path) = meta.path() else { return };
-        let path = path.syntax().text().to_string().replace(char::is_whitespace, "");
+        let path = path
+            .syntax()
+            .text()
+            .to_string()
+            .replace(char::is_whitespace, "");
         let kind = attr_of(&path);
         *strings |= matches!(kind, Attr::Macro | Attr::Unknown);
         if !own {

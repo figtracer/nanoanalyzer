@@ -1535,7 +1535,10 @@ fn new_paths(s: &Selection) -> Vec<String> {
 }
 
 fn impact_stats(s: &Selection, ix: &Index<GitSource>, json: bool) -> String {
-    let [(old, old_seeds, old_reached, _), (new, new_seeds, new_reached, _)] = impact_sides(s);
+    let [
+        (old, old_seeds, old_reached, _),
+        (new, new_seeds, new_reached, _),
+    ] = impact_sides(s);
     let count = |r: &impact::Reached| r.level.iter().filter(|l| **l != Level::No).count();
     let c = [old_reached.counters, new_reached.counters];
     let sum = |f: fn(&impact::Counters) -> u64| f(&c[0]) + f(&c[1]);
@@ -1584,7 +1587,11 @@ fn write_impact_text(out: &mut impl Write, from: &str, to: &str, s: &Selection) 
     let mut lines = Vec::new();
     let (mut certain, mut possible) = (0, 0);
     for (side, seeds, reached, tag) in sides {
-        let before = if tag == "old" { "  (before the change)" } else { "" };
+        let before = if tag == "old" {
+            "  (before the change)"
+        } else {
+            ""
+        };
         for seed in seeds.iter().filter(|x| !seen(side, x.unit, tag)) {
             let why = seed.why.as_str();
             changed.push(format!("  {}  {why}{before}", unit_text(side, seed.unit)));
@@ -1670,7 +1677,10 @@ fn write_impact_json(
                 js(seed.why.as_str())
             ));
         }
-        for unit in reached_units(reached, seeds).into_iter().filter(|&u| !seen(u)) {
+        for unit in reached_units(reached, seeds)
+            .into_iter()
+            .filter(|&u| !seen(u))
+        {
             let certain = reached.level[unit as usize] == Level::Certain;
             reach.push(format!(
                 "{{{},\"certain\":{certain},\"side\":\"{tag}\",\"next\":{},\"step\":{}}}",
@@ -1709,9 +1719,16 @@ fn write_tests_text(out: &mut impl Write, from: &str, to: &str, s: &Selection) -
         s.picks.len(),
         s.picks.len() - certain,
         s.whole.len(),
-        if s.all.is_some() { ", every package" } else { "" }
+        if s.all.is_some() {
+            ", every package"
+        } else {
+            ""
+        }
     )?;
-    for group in s.picks.chunk_by(|a, b| (&a.package, &a.bin) == (&b.package, &b.bin)) {
+    for group in s
+        .picks
+        .chunk_by(|a, b| (&a.package, &a.bin) == (&b.package, &b.bin))
+    {
         writeln!(out, "{}  {}", group[0].package, group[0].bin.text())?;
         for p in group {
             let level = if p.certain { "certain " } else { "possible" };

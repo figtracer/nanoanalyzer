@@ -47,7 +47,11 @@ impl Repo {
             .args(args)
             .output()
             .unwrap();
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         String::from_utf8(out.stdout).unwrap()
     }
 
@@ -64,7 +68,11 @@ fn run_in(dir: &Path, store: &Path, args: &[&str]) -> String {
         .env("NANOANALYZER_STORE", store)
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     String::from_utf8(out.stdout).unwrap()
 }
 
@@ -72,10 +80,7 @@ fn run_in(dir: &Path, store: &Path, args: &[&str]) -> String {
 fn cargo_lines(repo: &Repo) -> Vec<String> {
     let out = repo.run(&["tests", "HEAD~1..HEAD"]);
     let run = out.split("\nrun:\n").nth(1).expect("a run section");
-    run.lines()
-        .skip(1)
-        .map(|l| l.trim().to_string())
-        .collect()
+    run.lines().skip(1).map(|l| l.trim().to_string()).collect()
 }
 
 /// A crate with two functions and a test of each.
@@ -100,7 +105,10 @@ fn a_body_change_selects_the_tests_that_call_it_and_no_other() {
     let out = repo.run(&["tests", "HEAD~1..HEAD"]);
     assert!(out.contains("certain   tests::uses_a"), "{out}");
     assert!(!out.contains("uses_b"), "{out}");
-    assert_eq!(cargo_lines(&repo), ["cargo test -p k --lib -- 'tests::uses_a'"]);
+    assert_eq!(
+        cargo_lines(&repo),
+        ["cargo test -p k --lib -- 'tests::uses_a'"]
+    );
 }
 
 #[test]
@@ -134,20 +142,30 @@ fn an_integration_test_that_calls_the_library_is_selected() {
     let repo = Repo::new(&[
         ("Cargo.toml", MANIFEST),
         ("src/lib.rs", "pub fn a() -> u32 { 1 }\npub fn b() {}\n"),
-        ("tests/it.rs", "#[test]\nfn calls_a() { assert_eq!(k::a(), 1); }\n"),
+        (
+            "tests/it.rs",
+            "#[test]\nfn calls_a() { assert_eq!(k::a(), 1); }\n",
+        ),
         ("tests/other.rs", "#[test]\nfn calls_b() { k::b(); }\n"),
     ]);
     repo.commit(&[("src/lib.rs", "pub fn a() -> u32 { 2 }\npub fn b() {}\n")]);
-    assert_eq!(cargo_lines(&repo), ["cargo test -p k --test it -- 'calls_a'"]);
+    assert_eq!(
+        cargo_lines(&repo),
+        ["cargo test -p k --test it -- 'calls_a'"]
+    );
 }
 
 #[test]
 fn a_doc_test_of_a_changed_item_is_selected() {
-    let lib = "/// ```\n/// assert_eq!(k::a(), 1);\n/// ```\npub fn a() -> u32 { 1 }\npub fn b() {}\n";
+    let lib =
+        "/// ```\n/// assert_eq!(k::a(), 1);\n/// ```\npub fn a() -> u32 { 1 }\npub fn b() {}\n";
     let repo = Repo::new(&[("Cargo.toml", MANIFEST), ("src/lib.rs", lib)]);
     repo.commit(&[("src/lib.rs", &lib.replace("{ 1 }", "{ 2 }"))]);
     let lines = cargo_lines(&repo);
-    assert!(lines.iter().any(|l| l.starts_with("cargo test -p k --doc")), "{lines:?}");
+    assert!(
+        lines.iter().any(|l| l.starts_with("cargo test -p k --doc")),
+        "{lines:?}"
+    );
 }
 
 #[test]
@@ -175,11 +193,18 @@ fn manifests_build_scripts_and_data_files_select_whole_packages() {
     let pkg = |n: &str, dep: &str| {
         format!("[package]\nname = \"{n}\"\nedition = \"2021\"\n[dependencies]\n{dep}")
     };
-    let (a, b, c) = (pkg("a", ""), pkg("b", "a = { path = \"../a\" }\n"), pkg("c", ""));
+    let (a, b, c) = (
+        pkg("a", ""),
+        pkg("b", "a = { path = \"../a\" }\n"),
+        pkg("c", ""),
+    );
     let files = [
         ("Cargo.toml", two),
         ("a/Cargo.toml", a.as_str()),
-        ("a/src/lib.rs", "pub fn x() -> &'static str { include_str!(\"x.txt\") }\n"),
+        (
+            "a/src/lib.rs",
+            "pub fn x() -> &'static str { include_str!(\"x.txt\") }\n",
+        ),
         ("a/src/x.txt", "one"),
         ("a/build.rs", "fn main() {}\n"),
         ("b/Cargo.toml", b.as_str()),
@@ -195,7 +220,12 @@ fn manifests_build_scripts_and_data_files_select_whole_packages() {
         let repo = Repo::new(&files);
         repo.commit(&[(change.0, &change.1)]);
         let lines = cargo_lines(&repo);
-        assert_eq!(lines, ["cargo test -p a", "cargo test -p b"], "{}", change.0);
+        assert_eq!(
+            lines,
+            ["cargo test -p a", "cargo test -p b"],
+            "{}",
+            change.0
+        );
     }
     // A workspace manifest or the lockfile selects everything.
     let repo = Repo::new(&files);
@@ -236,13 +266,18 @@ fn json_has_the_filters() {
     assert!(out.contains("\"nextest\":\"(package(=k) & (kind(=lib) | kind(=proc-macro)) & (test(=tests::uses_a) | test(/^tests::uses_a::/)))\""), "{out}");
 }
 
-
 /// The filters of the `cargo test --doc` commands that `tests` prints.
 fn doc_filters(repo: &Repo) -> Vec<String> {
     let lines = cargo_lines(repo);
-    let doc = lines.iter().find(|l| l.contains(" --doc")).expect("a doc command");
+    let doc = lines
+        .iter()
+        .find(|l| l.contains(" --doc"))
+        .expect("a doc command");
     let filters = doc.split(" -- ").nth(1).unwrap_or("");
-    filters.split_whitespace().map(|f| f.trim_matches('\'').to_string()).collect()
+    filters
+        .split_whitespace()
+        .map(|f| f.trim_matches('\'').to_string())
+        .collect()
 }
 
 #[test]
@@ -266,6 +301,9 @@ pub mod m {
     let names = ["src/lib.rs - a (line 2)", "src/lib.rs - m::S (line 7)"];
     let filters = doc_filters(&repo);
     for name in names {
-        assert!(filters.iter().any(|f| name.contains(f.as_str())), "{name}: {filters:?}");
+        assert!(
+            filters.iter().any(|f| name.contains(f.as_str())),
+            "{name}: {filters:?}"
+        );
     }
 }
