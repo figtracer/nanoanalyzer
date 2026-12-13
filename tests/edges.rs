@@ -1495,3 +1495,23 @@ fn a_blanket_impl_with_bounds_that_the_type_lacks_leaves_its_method() {
     assert_eq!(calls(&w, "c"), ["k::A::c"]);
     assert_eq!(calls(&w, "n"), ["k::A::n", "unknown: method call"]);
 }
+
+#[test]
+fn a_macro_statement_may_bind_the_names_that_it_is_given() {
+    // rustc: `mk!(free)` expands to `let free = || A;`, so `free()` calls the closure;
+    // `rebind!(x)` to `let x = B { .. };`, so `x.go()` has no method of `A`. A name that
+    // the macro is not given stays: the macro's own `let` is hygienic.
+    let w = typed(
+        "macro_rules! mk { ($n:ident) => { let $n = || A; } }\n\
+         macro_rules! rebind { ($n:ident) => { let $n = B { a: A }; } }\n\
+         fn f() { mk!(free); free(); let x = A; rebind!(x); x.go(); let y = A; y.go(); }\n",
+    );
+    assert_eq!(
+        calls(&w, "free"),
+        [
+            "unknown: macro arguments",
+            "unknown: generic parameter or local"
+        ]
+    );
+    assert_eq!(calls(&w, "go"), ["unknown: method call", "k::A::go"]);
+}
