@@ -1,0 +1,64 @@
+name: proof
+on:
+  push:
+    branches: ['proof/**']
+permissions:
+  contents: read
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal -c rustfmt,clippy && rustc -vV && git --version && uname -a && ldd --version | head -1
+      - run: cargo fmt --all --check && cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+  repro:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {rev: '6b46ba1', file: itemdiff, test: a_call_uses_the_macro_that_rustc_resolves_by_name, want: fail}
+          - {rev: 'beec212', file: itemdiff, test: a_repetition_operator_is_never_a_separator, want: fail}
+          - {rev: '83a082d', file: itemdiff, test: a_macro_whose_definition_rustc_rejects_is_not_expanded, want: fail}
+          - {rev: '92f47b7', file: index, test: a_macro_that_redefines_and_calls_itself_does_not_stop_the_command, want: fail}
+          - {rev: 'HEAD', file: itemdiff, test: a_call_uses_the_macro_that_rustc_resolves_by_name, want: pass}
+          - {rev: 'HEAD', file: itemdiff, test: a_repetition_operator_is_never_a_separator, want: pass}
+          - {rev: 'HEAD', file: itemdiff, test: a_macro_whose_definition_rustc_rejects_is_not_expanded, want: pass}
+          - {rev: 'HEAD', file: index, test: a_macro_that_redefines_and_calls_itself_does_not_stop_the_command, want: pass}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - run: rustup toolchain install stable --profile minimal && rustc -vV
+      - name: ${{ matrix.test }} at ${{ matrix.rev }}
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/t" "${{ matrix.rev }}"
+          git -C "$RUNNER_TEMP/t" log -1 --format='%H %s'
+          cd "$RUNNER_TEMP/t"
+          set +e
+          cargo test --locked --test ${{ matrix.file }} ${{ matrix.test }} 2>&1 | grep -E 'panicked|left:|right:|^test |test result|overflowed'
+          code=${PIPESTATUS[0]}
+          echo "cargo test exit $code"
+          case "${{ matrix.want }}" in
+            pass) test $code = 0 ;;
+            *) test $code != 0 ;;
+          esac
+  matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        env: [none, 128M, 256M, 512M, 1024M, 2048M, '-s']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal && rustc -vV
+      - name: matrix
+        env:
+          MATRIX_ENVS: ${{ matrix.env }}
+        run: |
+          timeout 3000 cargo test --release --locked --test matrix -- --ignored --nocapture 2>&1 | grep -E '^.+ / .+: |test result|panicked'
+          exit ${PIPESTATUS[0]}
