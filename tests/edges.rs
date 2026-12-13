@@ -772,6 +772,25 @@ fn deref_aliases_async_and_what_stays_unknown() {
 }
 
 #[test]
+fn a_method_that_a_macro_may_declare_is_not_external() {
+    // tokio declares `AsyncBufReadExt` in the braces of `cfg_io_util!`: `rd.lines()` on a
+    // `&[u8]` is its method.
+    let w = typed(
+        "macro_rules! cfg_x { ($($i:item)*) => { $($i)* } }\n\
+         cfg_x! { pub trait Ext { fn lines(self); } impl Ext for &[u8] { fn lines(self) {} } }\n\
+         cfg_x! { impl P { fn go(&self) {} } }\n\
+         pub struct P(A);\n\
+         impl std::ops::Deref for P { type Target = A; fn deref(&self) -> &A { &self.0 } }\n\
+         fn f(rd: &[u8], p: P) { rd.lines(); rd.len(); p.go(); p.me(); }\n",
+    );
+    assert_eq!(calls(&w, "lines"), ["unknown: method call"]);
+    assert_eq!(calls(&w, "len"), ["external"]);
+    // `P` may have `go` from the macro's impl: it is not taken from `A`.
+    assert_eq!(calls(&w, "go"), ["unknown: method call"]);
+    assert_eq!(calls(&w, "me"), ["k::A::me"]);
+}
+
+#[test]
 fn callers_and_callees() {
     let w = Repo::krate(&[(
         "lib.rs",
