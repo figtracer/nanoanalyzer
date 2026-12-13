@@ -1,0 +1,101 @@
+name: proof
+on:
+  push:
+    branches: ['proof/**']
+permissions:
+  contents: read
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal -c rustfmt,clippy && rustc -vV && git --version && uname -a && ldd --version | head -1
+      - run: cargo fmt --all --check && cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+  repro:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {rev: fa484ef, test: visibility_and_attribute_changes_of_a_use_are_changes, want: fail}
+          - {rev: c1d8e1b, test: generic_arguments_of_a_cast_or_a_qualified_path_do_not_end_an_expr_or_a_pat, want: fail}
+          - {rev: 9e54233, test: items_named_gen_in_edition_2021_code_are_compared, want: fail}
+          - {rev: HEAD, test: visibility_and_attribute_changes_of_a_use_are_changes, want: pass}
+          - {rev: HEAD, test: generic_arguments_of_a_cast_or_a_qualified_path_do_not_end_an_expr_or_a_pat, want: pass}
+          - {rev: HEAD, test: items_named_gen_in_edition_2021_code_are_compared, want: pass}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - run: rustup toolchain install stable --profile minimal && rustc -vV
+      - name: ${{ matrix.test }} at ${{ matrix.rev }}
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/t" "${{ matrix.rev }}"
+          git -C "$RUNNER_TEMP/t" log -1 --format='%H %s'
+          cd "$RUNNER_TEMP/t"
+          set +e
+          cargo test --locked --test itemdiff ${{ matrix.test }} 2>&1 | grep -E 'panicked|left:|right:|^test |test result'
+          code=${PIPESTATUS[0]}
+          echo "cargo test exit $code"
+          case "${{ matrix.want }}" in
+            pass) test $code = 0 ;;
+            *) test $code != 0 ;;
+          esac
+  matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        env: [none, 128M, 256M, 512M, 1024M, 2048M, '-s']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal && rustc -vV
+      - name: matrix
+        env:
+          MATRIX_ENVS: ${{ matrix.env }}
+        run: |
+          timeout 3000 cargo test --release --locked --test matrix -- --ignored --nocapture 2>&1 | grep -E '^.+ / .+: |test result|panicked'
+          exit ${PIPESTATUS[0]}
+  watch:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - run: rustup toolchain install stable --profile minimal && rustc -vV && uname -a && (command -v strace || (sudo apt-get update -q && sudo apt-get install -y -q strace)) && sudo git config --system --add safe.directory '*'
+      - name: build new, base (f474d95) and min-stack (watch thread at stack_size(1))
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/base" f474d95
+          git worktree add --detach "$RUNNER_TEMP/min" HEAD
+          sed -i 's/stack_size(64 << 10)/stack_size(1)/' "$RUNNER_TEMP/min/src/worker.rs"
+          git -C "$RUNNER_TEMP/min" diff --stat
+          grep -n 'stack_size(1)' "$RUNNER_TEMP/min/src/worker.rs"
+          cargo build --release --locked
+          cargo build --release --locked --manifest-path "$RUNNER_TEMP/base/Cargo.toml" --target-dir "$RUNNER_TEMP/tb"
+          cargo build --release --locked --manifest-path "$RUNNER_TEMP/min/Cargo.toml" --target-dir "$RUNNER_TEMP/tm"
+      - name: the r9-na-1 test, new and min-stack, 3 runs each
+        run: |
+          for d in "$PWD" "$RUNNER_TEMP/min"; do
+            for i in 1 2 3; do
+              (cd "$d" && cargo test --locked --test index a_parse_process_ends_soon 2>&1 | grep -E 'panicked|ran |test result'; echo "$d run $i: cargo test exit ${PIPESTATUS[0]}")
+            done
+          done
+      - run: bash proof/watch.sh "$PWD/target/release/nanoanalyzer" "$RUNNER_TEMP/tb/release/nanoanalyzer" "$RUNNER_TEMP/tm/release/nanoanalyzer" "$PWD"
+  oom:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal && rustc -vV
+      - run: cargo build --release --locked
+      - run: git clone -q --depth 2 https://github.com/paradigmxyz/reth "$RUNNER_TEMP/reth" && git -C "$RUNNER_TEMP/reth" log -1 --format='%H %s'
+      - run: bash proof/oom.sh "$PWD/target/release/nanoanalyzer" "$RUNNER_TEMP/reth"
