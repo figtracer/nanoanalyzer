@@ -44,6 +44,7 @@ def run(cmd, env=None, cwd=None):
         err = err[:m.start()] + err[m.end():]
     if p.returncode != 0:
         rec["stderr"] = err[-1500:]
+        rec["stdout"] = p.stdout.decode(errors="replace")[:500]
     return rec, p.stdout, err
 
 
@@ -77,6 +78,7 @@ def summary(recs):
     bad = [r for r in recs if r["status"] != 0]
     if bad:
         out["stderr"] = bad[0].get("stderr", "")
+        out["stdout"] = bad[0].get("stdout", "")
     return out
 
 
