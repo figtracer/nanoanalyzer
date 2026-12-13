@@ -1613,3 +1613,28 @@ fn a_separated_repetition_takes_an_empty_first_iteration() {
         assert_eq!(generated(&src), names, "({rule}) m!({call})");
     }
 }
+
+#[test]
+fn a_matcher_with_a_token_that_the_editions_lex_apart_is_not_matched() {
+    // `c"x"` is one token from edition 2021 and the name `c` and a string before; `'r#a` is one
+    // raw lifetime from edition 2021 and `'r`, `#` and `a` before. So rustc 1.98 takes the
+    // first rule for each call below in editions 2015 and 2018 and the second one in 2021 and
+    // 2024 (`k#a` does not compile there). The edition is unknown; the expander listed `Two`.
+    for (rule, call) in [
+        ("c\"x\"", "c \"x\""),
+        ("'r#a", "'r # a"),
+        ("k#a", "k # a"),
+        ("[$x:ident c\"x\"]", "[a c \"x\"]"),
+        ("$(c\"x\")*", "c \"x\" c \"x\""),
+    ] {
+        let src = format!(
+            "macro_rules! m {{\n    ({rule}) => {{ pub struct One; }};\n    \
+             ($($t:tt)*) => {{ pub struct Two; }};\n}}\nm!({call});\n"
+        );
+        assert_eq!(generated(&src), Vec::<String>::new(), "({rule}) m!({call})");
+    }
+    // A call that takes an earlier rule does not read that matcher.
+    let src = "macro_rules! m {\n    (a) => { pub struct One; };\n    \
+               (c\"x\") => { pub struct Two; };\n}\nm!(a);\n";
+    assert_eq!(generated(src), ["One"]);
+}
