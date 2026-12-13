@@ -1449,7 +1449,7 @@ fn a_blanket_impl_of_the_repository_may_come_first() {
     );
     assert_eq!(calls(&w, "go"), vec!["unknown: method call"; 2]);
     assert_eq!(calls(&w, "w"), ["unknown: method call"]);
-    assert_eq!(calls(&w, "hit"), ["unknown: method call"]);
+    assert_eq!(calls(&w, "hit"), ["k::Tr::hit"]);
 }
 
 #[test]
@@ -1541,4 +1541,17 @@ fn a_macro_of_the_repository_named_like_a_standard_one_is_not_read_as_it() {
          fn f() { assert!(free()); println!(\"{:?}\", free()); }\n",
     );
     assert_eq!(calls(&w, "free"), ["unknown: macro arguments", "k::free"]);
+}
+
+#[test]
+fn a_default_method_of_a_trait_impl_is_a_method_of_the_type() {
+    // rustc: `impl Tr for A {}` gives `A` the default `Tr::go(self)`, found by value before
+    // the inherent `A::go(&self)`; `b.hit()` runs the default `Tr::hit`.
+    let w = typed(
+        "pub trait Tr { fn go(self) where Self: Sized {} fn hit(&self) {} }\n\
+         impl Tr for A {}\nimpl Tr for B {}\n\
+         fn f(a: A, b: B) { a.go(); b.hit(); }\n",
+    );
+    assert_eq!(calls(&w, "go"), ["unknown: method call"]);
+    assert_eq!(calls(&w, "hit"), ["k::Tr::hit"]);
 }
