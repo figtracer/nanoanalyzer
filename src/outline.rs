@@ -18,8 +18,11 @@ const MAGIC: &[u8; 4] = b"NAOL";
 const FORMAT: u8 = 5;
 
 /// Every file is parsed with one fixed edition, because the edition is a crate-level fact that
-/// the bytes of a blob do not carry.
-const EDITION: Edition = Edition::Edition2024;
+/// the bytes of a blob do not carry. Edition 2021, since the parser reads stable code of 2024
+/// the same: the two differ only in `gen`, a keyword from 2024 on (for blocks that are not
+/// stable) and a name before, and in `#"`, which 2024 reserves. Parsed as 2024, an item that
+/// 2021 code names `gen`, such as `mod gen` or `fn gen`, is lost.
+pub const EDITION: Edition = Edition::Edition2021;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Kind {

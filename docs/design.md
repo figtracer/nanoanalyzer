@@ -69,8 +69,11 @@ fetched this way, so reading each outline afterwards does not ask git again. Fil
 are never fetched. If the remote cannot be reached, the command fails and names the remote.
 
 The parser is `ra_ap_syntax` 0.0.370 (rust-analyzer's parser), pinned exactly. Every file is
-parsed as edition 2024, because the edition is a crate-level fact and an outline must depend on
-the blob bytes only.
+parsed as edition 2021, because the edition is a crate-level fact and an outline must depend on
+the blob bytes only. For stable code the parser reads 2021 and 2024 the same: the two differ
+in `gen`, a keyword from 2024 on (for `gen` blocks, which are not stable) and a name before,
+and in the `#"` that 2024 reserves. Parsed as 2024, items that 2021 code names `gen`, such as
+syn's `mod gen` and rand's `Rng::gen`, were lost.
 
 An outline holds, for each item (`fn`, `struct`, `enum`, `union`, `trait`, `impl`, `type`,
 `const`, `static`, `mod`, `macro_rules`, `macro`, `use`): kind, name, container path, byte span,

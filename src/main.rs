@@ -119,7 +119,7 @@ fn main() -> ExitCode {
         // file has taken it.
         drop(ra_ap_syntax::SourceFile::parse(
             "",
-            ra_ap_syntax::Edition::Edition2024,
+            nanoanalyzer::outline::EDITION,
         ));
         return match worker::serve() {
             Ok(()) => ExitCode::SUCCESS,

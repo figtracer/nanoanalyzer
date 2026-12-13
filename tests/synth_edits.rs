@@ -13,8 +13,7 @@ use nanoanalyzer::{
     query::{self, Change},
 };
 use ra_ap_syntax::{
-    AstNode, Edition, NodeOrToken, SourceFile, SyntaxKind, SyntaxKind::*, SyntaxNode, SyntaxToken,
-    ast,
+    AstNode, NodeOrToken, SourceFile, SyntaxKind, SyntaxKind::*, SyntaxNode, SyntaxToken, ast,
 };
 
 const SEEDS: &[(&str, &str)] = &[
@@ -186,7 +185,7 @@ fn changed(it: &Item, s: bool, b: bool, a: bool) -> Vec<String> {
 
 /// Builds the cases of one seed.
 fn cases(src: &str, rng: &mut Rng, k: usize) -> Vec<Case> {
-    let file = SourceFile::parse(src, Edition::Edition2024).tree();
+    let file = SourceFile::parse(src, nanoanalyzer::outline::EDITION).tree();
     let root = file.syntax().clone();
     let o = outline::parse(src.as_bytes()).unwrap();
     let macros = local_macros(&root);
@@ -1221,12 +1220,14 @@ fn synthetic_edits_give_the_right_changes() {
     let mut counts: BTreeMap<String, (usize, usize)> = BTreeMap::new();
     for (name, src) in SEEDS {
         let base = outline::parse(src.as_bytes()).unwrap();
-        let base_errors = SourceFile::parse(src, Edition::Edition2024).errors().len();
+        let base_errors = SourceFile::parse(src, nanoanalyzer::outline::EDITION)
+            .errors()
+            .len();
         for case in cases(src, &mut rng, k) {
             let edited = apply(src, &case.splices);
             let entry = counts.entry(case.what.clone()).or_default();
             // An edit that breaks the syntax tests nothing.
-            if SourceFile::parse(&edited, Edition::Edition2024)
+            if SourceFile::parse(&edited, nanoanalyzer::outline::EDITION)
                 .errors()
                 .len()
                 > base_errors
