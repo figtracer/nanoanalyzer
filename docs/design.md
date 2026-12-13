@@ -268,6 +268,28 @@ Limits of `swarm`:
   same name.
 - The diff of each branch is computed on each run; nothing is stored per branch.
 
+## impact and tests
+
+`impact` and `tests` (`src/impact.rs`) go through five states, each a type: `Range` (two
+trees), `Sides` (the item-diff, the changed paths, both revisions loaded), `Scoped` (the
+changed units of each side, and the changes that select whole packages), `Cone` (for each
+unit, its level and its step to a change) and `Selection`.
+
+A revision is loaded as the resolver's world plus a `marks/<blob id>` record per file
+(`src/marks.rs`), a pure function of the bytes like the outline and the facts: the file's
+units (items, impls, macro definitions, item-position macro calls, documentation tests) in
+file order, and every identifier that may name something, sorted by `(name, offset)`. The
+facts say what a token resolves to; the marks say that a token is there, also where the
+facts have no site (macro tokens, attribute strings, doc tests). A token with no exact
+answer is a use of every unit of its name, through `use .. as` aliases. So the walk misses
+an edge only where no chain of names leads from a test to a change.
+
+The walk is a breadth-first search over global unit indices: flat `Vec`s of levels, next
+units and steps, the uses of each name looked up once and kept in a sorted `Vec`, and the
+sites of a file by offset, built on first use. A unit is expanded at most twice: when it is
+first reached, and when a certain chain reaches a unit that was possible. Both sides are
+walked, so a test that used a removed item is selected by its old place if it still exists.
+
 ## Limits
 
 - A file or directory name that is not UTF-8 is shown with `\xNN` for each byte that is not
@@ -480,6 +502,16 @@ cell may abort, crash, panic or hang; each takes less than 60 s in a release bui
 --ignored`), except the crashing parser: no input is known to crash it, so the tests of
 `tests/index.rs` forge the bound with a hook of test builds (`NANOANALYZER_TEST_FORGE_NESTING`).
 macOS does not enforce `ulimit -v`, so that column runs on Linux only.
+
+- `tests` is static. It is not sound where code reaches a change through a name that no
+  token holds: a procedural macro's output (selected as a whole package only when the
+  change is in the macro's package), `include!` of generated code, a test that reads a file
+  by a computed path that names no part of the file's path, and a build script that reads
+  files of other packages. `bench/impact/mutate.py` checks it against real test failures.
+- `Cargo.lock` and the workspace manifest select every package: the versions of registry
+  crates are not mapped to their users.
+- `impact` lists items, not crates: a change that only a whole-package rule covers shows no
+  reached items.
 
 ## Milestones
 

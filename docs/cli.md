@@ -25,6 +25,8 @@ in `git log`, but object contents are read without them.
 | `defs <rev> <name> --at <path>:<line>[:<col>]` | What the name resolves to at that place. |
 | `edges <rev>` | Every site with its resolution, one tab-separated line each: `path:line:col`, kind, name, outcome, the target's place, the target's path or the reason. For the scorer. |
 | `item-diff <from> <to>` | Items added (`+`), removed (`-`) and changed (`~`), file-level code, and `use` edges, grouped by file. See [item-diff output](#item-diff-output). |
+| `impact <from>..<to>` | The items that changed, and every item that can reach one, with its first step there, certain or possible. See [impact and tests](#impact-and-tests). |
+| `tests <from>..<to>` | The tests that can reach a changed item, whole packages for changes that items do not show, a nextest filter and `cargo test` commands. |
 | `swarm <base> [<ref>...] [--refs <pattern>]` | For each branch, the item-diff from its merge base with `<base>`; the items that two branches change; collisions; a merge order. `--refs` takes a `git for-each-ref` pattern, such as `'refs/heads/agent/*'`, and can repeat. See [swarm output](#swarm-output). |
 
 `--stats` prints the derivation work to stderr: blobs parsed and reused, symbol tree nodes built
@@ -48,7 +50,7 @@ For the same store contents and arguments, every number is the same on every run
 the parse processes: a cold derivation parses in one process per CPU, at most 8.
 
 `--format json` prints one JSON object on one line for `index`, `defs`, `refs`, `callers`,
-`callees`, `item-diff` and `swarm`.
+`callees`, `item-diff`, `swarm`, `impact` and `tests`.
 See [JSON output](#json-output). Other commands reject it.
 
 On an error, a command prints one line that starts with `nanoanalyzer: ` to stderr and exits
@@ -156,6 +158,56 @@ outside macro arguments. The comma
 of a one-element tuple, `(x,)`, does count. The last line counts files and changes; file-level changes count as items, and moved
 items are counted when there are any. A modified file whose only changes moved to other files
 is not listed.
+
+## impact and tests
+
+`impact` and `tests` take `<from>..<to>`, `<from> <to>`, `<a>...<b>` (from the merge base),
+or `<from>` alone, which compares it with the working tree (tracked and untracked files that
+are not ignored; the index and refs do not change).
+
+```text
+$ nanoanalyzer tests HEAD~1..HEAD
+# tests HEAD~1..HEAD: 1 selected (1 certain, 0 possible), 0 whole packages
+k  lib
+  certain   tests::uses_a  src/lib.rs:9
+      k::tests::uses_a -> k::a
+run:
+  cargo nextest run -E '(package(=k) & (kind(=lib) | kind(=proc-macro)) & (test(=tests::uses_a) | test(/^tests::uses_a::/)))'
+  cargo test -p k --lib -- 'tests::uses_a'
+```
+
+The walk starts at the items that the item-diff changed, on both revisions, and goes
+backward:
+
+| Step | Level |
+| --- | --- |
+| A token that the resolver binds to the item. | certain |
+| A token with no exact answer that has the item's name: an unknown site, a method with an unknown receiver, a name in macro tokens, an attribute string or a doc test. | possible |
+| An item of a trait impl, from the types and traits that the impl header names. | possible |
+| A macro call whose tokens name the item: it may generate code that uses it. | possible |
+| An item of an impl or trait, from the impl or trait. | certain |
+
+An item is certain when every step on its way is certain. Tests are `#[test]`, `#[bench]` and
+any attribute macro that is not known to make no test (`#[tokio::test]`, `#[rstest]`), a
+macro call that may declare tests (by its tokens or its definition), each `main` of an
+integration test or bench without the harness, and documentation tests. A `main` of a binary
+that is reached selects the package's integration tests.
+
+Whole packages, with their dependents, are selected for what items do not show: a
+`Cargo.toml` of a package, a build script or procedural macro that a change reaches, a
+`#[cfg]` item whose attributes changed, file-level code, code that runs without being named
+(`#[ctor]`, `#[global_allocator]`), a macro that may declare items under names it does not
+write (`paste!`, a macro of another crate), a `.rs` file in no crate, and a file that is not
+Rust code but whose name or directory a `.rs` file mentions (`include_str!`, test data). The
+workspace manifest, `Cargo.lock`, `.cargo/`, `.config/` and the toolchain file select every
+package. A changed file that no `.rs` file names (`README.md`, `.github/`) selects nothing,
+except a hidden file such as `.env`. Only members of the root workspace are selected.
+
+`impact --format json` has `changed` and `reached` (`item`, `kind`, `path`, `line`,
+`certain`, `side`, `next`, `step`), `all` and `whole`. `tests --format json` has `tests`
+(`package`, `target`, `select`: `all`, `under` or `test`, `name`, `certain`, `place`,
+`reason`), `all`, `whole`, `nextest` and `cargo`. `--stats` prints the walk's counters: names
+looked up, tokens, sites, edges, and the marks and facts records parsed and reused.
 
 ## swarm output
 
