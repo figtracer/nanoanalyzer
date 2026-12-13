@@ -1659,6 +1659,18 @@ impl<'w> Resolver<'w> {
             || std::iter::once(scope).chain(hosted.iter().filter(accepted).map(|t| t.scope));
         let mut bound: Option<Step> = None;
         if let Some(sym) = facts.sym(name) {
+            // The braces of a call that is not read as items name it: the macro may declare
+            // it there, as the `cfg` twin of an item that is read.
+            let unread = hosted
+                .iter()
+                .filter(|t| laid.rejected(module.file, t.scope));
+            let twin = |t: &Template| {
+                !facts.defs_named(NONE, t.scope, sym).is_empty()
+                    || !facts.uses_named(t.scope, sym).is_empty()
+            };
+            if unread.into_iter().any(twin) {
+                return Found::Is(Step::Unknown(Reason::Macro));
+            }
             for scope in members() {
                 let defs = facts.defs_named(NONE, scope, sym);
                 let first = facts.def_index(defs);
@@ -1693,8 +1705,10 @@ impl<'w> Resolver<'w> {
                     }
                 }
             }
+            // An item hides no import of the braces of another call: the two are `cfg` twins.
+            let imports = bound.is_none() || !hosted.is_empty();
             for scope in members() {
-                if bound.is_none() {
+                if imports {
                     let uses = facts.uses_named(scope, sym);
                     let first =
                         (uses.as_ptr() as usize - facts.uses.as_ptr() as usize) / size_of::<Use>();
