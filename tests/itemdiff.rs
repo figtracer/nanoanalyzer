@@ -1274,6 +1274,24 @@ fn a_vis_fragment_takes_only_the_restrictions_rustc_takes() {
 }
 
 #[test]
+fn a_call_with_a_c_string_is_not_expanded() {
+    // From edition 2021, `c"s"` is one literal; before, it is the name `c` and a string. With
+    // rustc 1.98 each call below takes `Two` in editions 2015 and 2018 and `One` in 2021 and
+    // 2024. The edition is unknown, so none is expanded.
+    for (rule, call) in [
+        ("$x:tt", "c\"s\""),
+        ("$x:literal", "c\"s\""),
+        ("[$x:tt]", "[c\"s\"]"),
+    ] {
+        let src = format!(
+            "macro_rules! m {{\n    ({rule}) => {{ pub struct One; }};\n    \
+             ($($t:tt)*) => {{ pub struct Two; }};\n}}\nm!({call});\n"
+        );
+        assert_eq!(generated(&src), Vec::<String>::new(), "m!({call})");
+    }
+}
+
+#[test]
 fn local_macro_calls_take_the_rule_rustc_takes_in_every_edition() {
     // Each call in the corpus was compiled with rustc 1.98 in editions 2015, 2018, 2021 and
     // 2024. The expander does not know the edition, so a call it expands must define what rustc
@@ -1310,5 +1328,5 @@ fn local_macro_calls_take_the_rule_rustc_takes_in_every_edition() {
         }
     }
     assert_eq!(wrong, Vec::<String>::new());
-    assert_eq!((expanded, declined), (7250, 1582));
+    assert_eq!((expanded, declined), (7250, 1600));
 }

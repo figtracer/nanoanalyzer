@@ -6974,6 +6974,7 @@ B_expr	One One One One	1
 B_expr	One One One One	1.5
 B_expr	One One One One	"s"
 B_expr	One One One One	b"s"
+B_expr	Two Two One One	c"s"
 B_expr	One One One One	r"s"
 B_expr	One One One One	'c'
 B_expr	One One One One	b'c'
@@ -7075,6 +7076,7 @@ B_expr_2021	One One One One	1
 B_expr_2021	One One One One	1.5
 B_expr_2021	One One One One	"s"
 B_expr_2021	One One One One	b"s"
+B_expr_2021	Two Two One One	c"s"
 B_expr_2021	One One One One	r"s"
 B_expr_2021	One One One One	'c'
 B_expr_2021	One One One One	b'c'
@@ -7186,6 +7188,7 @@ B_ty	Two Two Two Two	1
 B_ty	Two Two Two Two	1.5
 B_ty	Two Two Two Two	"s"
 B_ty	Two Two Two Two	b"s"
+B_ty	Two Two Two Two	c"s"
 B_ty	Two Two Two Two	r"s"
 B_ty	Two Two Two Two	'c'
 B_ty	Two Two Two Two	b'c'
@@ -7264,6 +7267,7 @@ B_path	Two Two Two Two	1
 B_path	Two Two Two Two	1.5
 B_path	Two Two Two Two	"s"
 B_path	Two Two Two Two	b"s"
+B_path	Two Two Two Two	c"s"
 B_path	Two Two Two Two	r"s"
 B_path	Two Two Two Two	'c'
 B_path	Two Two Two Two	b'c'
@@ -7377,6 +7381,7 @@ B_pat	One One One One	1
 B_pat	One One One One	1.5
 B_pat	One One One One	"s"
 B_pat	One One One One	b"s"
+B_pat	Two Two One One	c"s"
 B_pat	One One One One	r"s"
 B_pat	One One One One	'c'
 B_pat	One One One One	b'c'
@@ -7454,6 +7459,7 @@ B_pat_param	One One One One	1
 B_pat_param	One One One One	1.5
 B_pat_param	One One One One	"s"
 B_pat_param	One One One One	b"s"
+B_pat_param	Two Two One One	c"s"
 B_pat_param	One One One One	r"s"
 B_pat_param	One One One One	'c'
 B_pat_param	One One One One	b'c'
@@ -7500,6 +7506,7 @@ B_stmt	One One One One	1
 B_stmt	One One One One	1.5
 B_stmt	One One One One	"s"
 B_stmt	One One One One	b"s"
+B_stmt	Two Two One One	c"s"
 B_stmt	One One One One	r"s"
 B_stmt	One One One One	'c'
 B_stmt	One One One One	b'c'
@@ -7734,6 +7741,8 @@ B_ident	Two Two Two Two	"s"
 C_ident	Two Two Two Two	"s" x
 B_ident	Two Two Two Two	b"s"
 C_ident	Two Two Two Two	b"s" x
+B_ident	Two Two Two Two	c"s"
+C_ident	One One Two Two	c"s" x
 B_ident	Two Two Two Two	r"s"
 C_ident	Two Two Two Two	r"s" x
 B_ident	Two Two Two Two	'c'
@@ -7980,6 +7989,8 @@ B_literal	One One One One	"s"
 C_literal	One One One One	"s" x
 B_literal	One One One One	b"s"
 C_literal	One One One One	b"s" x
+B_literal	Two Two One One	c"s"
+C_literal	Two Two One One	c"s" x
 B_literal	One One One One	r"s"
 C_literal	One One One One	r"s" x
 B_literal	One One One One	'c'
@@ -8228,6 +8239,8 @@ B_lifetime	Two Two Two Two	"s"
 C_lifetime	Two Two Two Two	"s" x
 B_lifetime	Two Two Two Two	b"s"
 C_lifetime	Two Two Two Two	b"s" x
+B_lifetime	Two Two Two Two	c"s"
+C_lifetime	Two Two Two Two	c"s" x
 B_lifetime	Two Two Two Two	r"s"
 C_lifetime	Two Two Two Two	r"s" x
 B_lifetime	Two Two Two Two	'c'
@@ -8476,6 +8489,8 @@ B_block	Two Two Two Two	"s"
 C_block	Two Two Two Two	"s" x
 B_block	Two Two Two Two	b"s"
 C_block	Two Two Two Two	b"s" x
+B_block	Two Two Two Two	c"s"
+C_block	Two Two Two Two	c"s" x
 B_block	Two Two Two Two	r"s"
 C_block	Two Two Two Two	r"s" x
 B_block	Two Two Two Two	'c'
@@ -8612,6 +8627,7 @@ B_vis	Two Two Two Two	1
 B_vis	Two Two Two Two	1.5
 B_vis	Two Two Two Two	"s"
 B_vis	Two Two Two Two	b"s"
+B_vis	Two Two Two Two	c"s"
 B_vis	Two Two Two Two	r"s"
 B_vis	Two Two Two Two	'c'
 B_vis	Two Two Two Two	b'c'
@@ -8848,6 +8864,8 @@ B_tt	One One One One	"s"
 C_tt	One One One One	"s" x
 B_tt	One One One One	b"s"
 C_tt	One One One One	b"s" x
+B_tt	Two Two One One	c"s"
+C_tt	One One One One	c"s" x
 B_tt	One One One One	r"s"
 C_tt	One One One One	r"s" x
 B_tt	One One One One	'c'
