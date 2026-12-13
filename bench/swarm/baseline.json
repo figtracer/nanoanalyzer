@@ -1,0 +1,3122 @@
+{
+ "counts": {
+  "clean_pairs": 755,
+  "clean_pairs_flagged": 465,
+  "clean_pairs_flagged_with_file": 531,
+  "conflict_files": 285,
+  "conflict_files_flagged": 284,
+  "conflict_pairs": 173,
+  "conflict_pairs_flagged": 172,
+  "conflict_pairs_flagged_with_file": 173,
+  "pairs": 928,
+  "semantic_pairs": 233
+ },
+ "misses": [
+  "27438 27436 crates/engine/tree/tests/e2e-testsuite/main.rs (pair not flagged)"
+ ],
+ "pairs": {
+  "20277 24097": [
+   "same_container",
+   "same_item"
+  ],
+  "22352 25428": [
+   "same_file"
+  ],
+  "23230 22352": [
+   "same_file"
+  ],
+  "24097 26846": [
+   "same_container"
+  ],
+  "24097 26923": [
+   "same_container",
+   "semantic"
+  ],
+  "24097 27109": [
+   "same_container",
+   "semantic"
+  ],
+  "24502 24671": [
+   "same_item"
+  ],
+  "24564 24097": [
+   "same_container",
+   "same_item"
+  ],
+  "24670 24671": [
+   "same_container",
+   "same_file",
+   "same_item"
+  ],
+  "24705 24724": [
+   "same_item",
+   "same_use"
+  ],
+  "24781 22352": [],
+  "24803 24097": [
+   "same_container",
+   "same_item"
+  ],
+  "24848 24995": [],
+  "24898 24899": [
+   "same_file",
+   "same_item"
+  ],
+  "24899 24905": [
+   "same_item"
+  ],
+  "24907 24906": [
+   "same_container",
+   "same_file"
+  ],
+  "24995 22352": [],
+  "25002 27378": [
+   "same_item",
+   "semantic"
+  ],
+  "25002 28068": [
+   "same_container",
+   "same_use",
+   "semantic"
+  ],
+  "25002 28078": [
+   "semantic"
+  ],
+  "25002 28080": [
+   "same_use",
+   "semantic"
+  ],
+  "25002 28105": [
+   "same_use",
+   "semantic"
+  ],
+  "25070 23230": [
+   "same_use"
+  ],
+  "25086 25087": [],
+  "25087 25088": [],
+  "25095 25087": [],
+  "25095 25088": [
+   "same_container",
+   "same_item",
+   "semantic"
+  ],
+  "25095 25096": [
+   "same_container"
+  ],
+  "25095 25097": [
+   "same_container"
+  ],
+  "25096 25087": [],
+  "25096 25088": [
+   "same_container"
+  ],
+  "25097 25087": [],
+  "25097 25088": [
+   "same_container"
+  ],
+  "25097 25096": [
+   "same_container"
+  ],
+  "25165 24097": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "25169 24097": [],
+  "25238 25258": [
+   "same_container"
+  ],
+  "25258 25412": [
+   "same_container"
+  ],
+  "25268 22352": [],
+  "25303 25304": [
+   "same_file",
+   "same_item",
+   "semantic"
+  ],
+  "25316 25035": [],
+  "25411 22352": [],
+  "25428 25454": [
+   "same_item"
+  ],
+  "25428 25595": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "semantic"
+  ],
+  "25453 25428": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "25453 25454": [
+   "same_container"
+  ],
+  "25453 25460": [],
+  "25454 25738": [
+   "same_container",
+   "same_file",
+   "semantic"
+  ],
+  "25460 25428": [
+   "same_container"
+  ],
+  "25462 25460": [
+   "same_container"
+  ],
+  "25476 24097": [
+   "same_item"
+  ],
+  "25476 26394": [
+   "same_container"
+  ],
+  "25481 25476": [
+   "same_container",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "25541 25428": [
+   "same_item"
+  ],
+  "25541 25454": [],
+  "25582 25404": [
+   "same_item"
+  ],
+  "25589 25463": [
+   "same_container",
+   "semantic"
+  ],
+  "25595 25002": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "semantic"
+  ],
+  "25600 25002": [],
+  "25607 25610": [
+   "same_container",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "25608 25610": [
+   "same_container"
+  ],
+  "25612 25002": [
+   "same_container",
+   "same_item",
+   "semantic"
+  ],
+  "25641 24097": [
+   "same_file",
+   "same_item",
+   "semantic"
+  ],
+  "25647 24097": [],
+  "25647 25476": [],
+  "25662 25646": [
+   "same_container",
+   "same_item",
+   "semantic"
+  ],
+  "25752 25774": [
+   "same_item"
+  ],
+  "25774 26049": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "25783 25911": [
+   "same_container",
+   "same_use",
+   "semantic"
+  ],
+  "25787 25783": [
+   "same_file",
+   "same_item"
+  ],
+  "25911 24097": [
+   "same_use"
+  ],
+  "25916 25002": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "25916 25463": [],
+  "25916 25476": [
+   "same_use"
+  ],
+  "25916 25750": [],
+  "25916 25911": [
+   "same_container",
+   "same_use"
+  ],
+  "26012 26049": [
+   "same_container",
+   "same_item"
+  ],
+  "26022 25002": [
+   "same_file",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "26022 25738": [
+   "same_container",
+   "same_file",
+   "same_use"
+  ],
+  "26031 25774": [
+   "same_file",
+   "same_use"
+  ],
+  "26031 26032": [
+   "same_container"
+  ],
+  "26069 26012": [],
+  "26070 26069": [
+   "same_container",
+   "same_file",
+   "same_use",
+   "semantic"
+  ],
+  "26108 25476": [
+   "same_item",
+   "same_use"
+  ],
+  "26113 25463": [
+   "same_container"
+  ],
+  "26122 26125": [
+   "same_container",
+   "same_file",
+   "same_item"
+  ],
+  "26123 26049": [
+   "same_container",
+   "same_file",
+   "same_item"
+  ],
+  "26123 26125": [
+   "same_item"
+  ],
+  "26125 26049": [
+   "same_item"
+  ],
+  "26249 25463": [],
+  "26249 26250": [
+   "same_item"
+  ],
+  "26250 25463": [],
+  "26254 26406": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "26255 25463": [
+   "same_container",
+   "semantic"
+  ],
+  "26304 25463": [],
+  "26324 25463": [],
+  "26327 26329": [
+   "same_container",
+   "same_item"
+  ],
+  "26329 25952": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "26329 26330": [
+   "same_container",
+   "same_item",
+   "semantic"
+  ],
+  "26329 26332": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "26330 25002": [
+   "same_container",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "26330 26376": [
+   "same_item",
+   "semantic"
+  ],
+  "26332 26330": [
+   "same_item",
+   "semantic"
+  ],
+  "26339 25463": [
+   "same_use"
+  ],
+  "26343 25463": [
+   "same_container"
+  ],
+  "26345 25463": [
+   "same_container",
+   "same_item",
+   "semantic"
+  ],
+  "26353 26330": [],
+  "26355 25952": [
+   "same_item"
+  ],
+  "26355 26330": [
+   "same_item",
+   "semantic"
+  ],
+  "26356 25952": [
+   "same_container"
+  ],
+  "26357 26421": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "semantic"
+  ],
+  "26358 25952": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "26358 26330": [
+   "same_container",
+   "same_item",
+   "semantic"
+  ],
+  "26367 25002": [
+   "same_container"
+  ],
+  "26368 25463": [],
+  "26370 26339": [
+   "same_item"
+  ],
+  "26376 25002": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "26376 25952": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "semantic"
+  ],
+  "26378 25002": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "26378 25463": [],
+  "26378 26254": [],
+  "26378 26485": [
+   "same_container",
+   "same_item",
+   "semantic"
+  ],
+  "26388 26254": [
+   "same_file"
+  ],
+  "26393 26394": [
+   "semantic"
+  ],
+  "26394 26254": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "26394 26406": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "26403 25952": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "semantic"
+  ],
+  "26421 26433": [
+   "same_container",
+   "same_item",
+   "semantic"
+  ],
+  "26421 26439": [
+   "same_container"
+  ],
+  "26431 26433": [
+   "same_container",
+   "same_use"
+  ],
+  "26433 25002": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "26433 26521": [
+   "same_container"
+  ],
+  "26439 26254": [
+   "same_file"
+  ],
+  "26439 26378": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "semantic"
+  ],
+  "26439 26394": [
+   "same_file"
+  ],
+  "26439 26406": [
+   "same_file"
+  ],
+  "26439 26433": [
+   "same_container",
+   "same_file",
+   "same_use",
+   "semantic"
+  ],
+  "26441 26438": [
+   "same_item"
+  ],
+  "26448 25463": [],
+  "26458 26406": [],
+  "26458 26421": [
+   "same_container",
+   "same_file",
+   "same_item"
+  ],
+  "26458 26433": [
+   "same_container"
+  ],
+  "26458 26439": [
+   "same_container",
+   "same_item",
+   "semantic"
+  ],
+  "26459 26462": [
+   "same_container"
+  ],
+  "26462 26378": [
+   "same_container",
+   "same_file",
+   "same_item"
+  ],
+  "26462 26439": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "semantic"
+  ],
+  "26463 26433": [],
+  "26479 25002": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "semantic"
+  ],
+  "26479 26433": [
+   "same_container"
+  ],
+  "26484 25002": [
+   "same_container",
+   "semantic"
+  ],
+  "26485 25002": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "26486 26471": [],
+  "26490 25463": [
+   "same_container",
+   "same_item"
+  ],
+  "26494 25463": [],
+  "26494 26254": [],
+  "26505 25463": [],
+  "26506 26254": [],
+  "26506 26508": [
+   "same_file"
+  ],
+  "26513 25463": [],
+  "26513 26254": [],
+  "26518 26524": [
+   "same_container",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "26519 26254": [
+   "same_file"
+  ],
+  "26519 26394": [
+   "same_file",
+   "same_item",
+   "same_use"
+  ],
+  "26519 26406": [
+   "same_file",
+   "same_item",
+   "same_use"
+  ],
+  "26522 24097": [
+   "same_use"
+  ],
+  "26522 26254": [],
+  "26522 26521": [
+   "same_container",
+   "same_file",
+   "same_use",
+   "semantic"
+  ],
+  "26522 26524": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "26524 26580": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "26524 26582": [
+   "same_container",
+   "same_file",
+   "same_use"
+  ],
+  "26526 26521": [
+   "same_item"
+  ],
+  "26533 26524": [
+   "same_container"
+  ],
+  "26535 26533": [
+   "same_container",
+   "same_item",
+   "semantic"
+  ],
+  "26543 26571": [],
+  "26545 26524": [],
+  "26546 26394": [
+   "same_container"
+  ],
+  "26550 26491": [
+   "same_container",
+   "same_item",
+   "semantic"
+  ],
+  "26559 26524": [
+   "same_container",
+   "same_file",
+   "same_use"
+  ],
+  "26559 26567": [
+   "same_container",
+   "same_file"
+  ],
+  "26567 26524": [
+   "same_container"
+  ],
+  "26569 26394": [
+   "same_container"
+  ],
+  "26571 26524": [
+   "same_container",
+   "same_use"
+  ],
+  "26571 26580": [
+   "same_use"
+  ],
+  "26572 26524": [
+   "same_container"
+  ],
+  "26587 25476": [
+   "same_container",
+   "same_file",
+   "same_use"
+  ],
+  "26591 26580": [
+   "same_item",
+   "same_use"
+  ],
+  "26595 25476": [
+   "same_use"
+  ],
+  "26595 26580": [
+   "same_use"
+  ],
+  "26599 24097": [
+   "same_container"
+  ],
+  "26611 26612": [
+   "same_item",
+   "semantic"
+  ],
+  "26614 26582": [
+   "same_container"
+  ],
+  "26616 26721": [],
+  "26616 26823": [
+   "same_container",
+   "same_file",
+   "same_use"
+  ],
+  "26616 26842": [],
+  "26616 26843": [],
+  "26616 26889": [
+   "same_container"
+  ],
+  "26646 26647": [
+   "same_container",
+   "same_item"
+  ],
+  "26650 26394": [
+   "same_container"
+  ],
+  "26660 26688": [],
+  "26668 24097": [
+   "same_container",
+   "same_item"
+  ],
+  "26671 26660": [
+   "same_item"
+  ],
+  "26673 26670": [
+   "same_use"
+  ],
+  "26677 26679": [
+   "same_container"
+  ],
+  "26682 26394": [],
+  "26684 26254": [
+   "same_file",
+   "same_item",
+   "semantic"
+  ],
+  "26684 26394": [
+   "same_file",
+   "same_item",
+   "semantic"
+  ],
+  "26686 26680": [
+   "same_file"
+  ],
+  "26688 26694": [],
+  "26691 26394": [
+   "same_container",
+   "same_use"
+  ],
+  "26694 26708": [
+   "same_container"
+  ],
+  "26698 26660": [
+   "same_container",
+   "same_file",
+   "same_item"
+  ],
+  "26701 26694": [
+   "same_container",
+   "semantic"
+  ],
+  "26702 26660": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "same_use"
+  ],
+  "26706 26394": [
+   "same_container",
+   "same_use"
+  ],
+  "26719 26721": [
+   "same_container",
+   "same_file"
+  ],
+  "26734 26394": [],
+  "26734 26789": [
+   "same_use"
+  ],
+  "26737 26394": [
+   "same_container",
+   "same_use"
+  ],
+  "26739 26394": [
+   "same_container",
+   "same_use"
+  ],
+  "26752 26750": [
+   "same_item"
+  ],
+  "26768 26394": [
+   "same_container"
+  ],
+  "26768 26739": [
+   "same_container"
+  ],
+  "26788 26734": [
+   "same_use"
+  ],
+  "26800 26802": [
+   "same_container",
+   "same_item",
+   "semantic"
+  ],
+  "26802 26811": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "semantic"
+  ],
+  "26808 26254": [
+   "same_file"
+  ],
+  "26811 26809": [
+   "same_container"
+  ],
+  "26811 26822": [
+   "same_container",
+   "same_item",
+   "semantic"
+  ],
+  "26812 26789": [
+   "same_container"
+  ],
+  "26819 26811": [
+   "same_container"
+  ],
+  "26827 26616": [
+   "same_item"
+  ],
+  "26827 26823": [
+   "same_container",
+   "same_file",
+   "same_use"
+  ],
+  "26827 26829": [
+   "same_container",
+   "same_file",
+   "same_use"
+  ],
+  "26829 26616": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "26829 26823": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "26831 26823": [
+   "same_container",
+   "same_use"
+  ],
+  "26832 24097": [
+   "same_container",
+   "same_file",
+   "same_item"
+  ],
+  "26834 26616": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "26834 26838": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "26834 26851": [
+   "same_use"
+  ],
+  "26837 26835": [
+   "same_container",
+   "same_file",
+   "same_use",
+   "semantic"
+  ],
+  "26838 26616": [
+   "same_item",
+   "semantic"
+  ],
+  "26842 26843": [
+   "same_container",
+   "same_item",
+   "semantic"
+  ],
+  "26842 26973": [
+   "same_container"
+  ],
+  "26843 26973": [
+   "same_container",
+   "same_item",
+   "semantic"
+  ],
+  "26844 26721": [
+   "same_container",
+   "same_file",
+   "same_use"
+  ],
+  "26862 26616": [
+   "same_container",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "26862 26851": [],
+  "26871 26873": [
+   "same_container"
+  ],
+  "26872 26616": [],
+  "26882 26804": [
+   "same_file",
+   "same_use"
+  ],
+  "26887 26616": [
+   "same_item"
+  ],
+  "26887 26721": [],
+  "26887 26842": [],
+  "26887 26843": [],
+  "26887 26882": [
+   "same_item"
+  ],
+  "26889 26721": [
+   "same_container"
+  ],
+  "26889 26823": [
+   "same_container",
+   "same_file"
+  ],
+  "26889 26901": [
+   "same_container"
+  ],
+  "26900 26254": [],
+  "26900 26789": [
+   "same_container"
+  ],
+  "26900 26969": [],
+  "26901 26721": [
+   "same_container",
+   "same_item"
+  ],
+  "26901 26823": [
+   "same_container",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "26902 26823": [
+   "same_container",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "26902 26901": [
+   "same_container"
+  ],
+  "26903 26789": [
+   "same_container"
+  ],
+  "26904 26789": [
+   "same_container"
+  ],
+  "26904 26900": [
+   "same_container"
+  ],
+  "26904 26923": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "26904 27001": [
+   "same_file",
+   "same_use"
+  ],
+  "26906 26904": [
+   "semantic"
+  ],
+  "26906 26907": [
+   "same_use"
+  ],
+  "26907 26904": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "26916 26904": [
+   "same_container",
+   "same_item",
+   "semantic"
+  ],
+  "26917 26904": [
+   "same_item",
+   "semantic"
+  ],
+  "26917 26911": [
+   "same_container",
+   "same_file",
+   "same_item"
+  ],
+  "26917 26923": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "26918 26789": [],
+  "26918 26842": [],
+  "26918 26843": [],
+  "26923 27109": [
+   "same_container",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "26923 27247": [],
+  "26923 27270": [
+   "same_container"
+  ],
+  "26923 27384": [
+   "same_container",
+   "same_use"
+  ],
+  "26923 27388": [
+   "same_container",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "26924 27209": [],
+  "26950 26953": [],
+  "26956 26962": [
+   "same_container"
+  ],
+  "26964 26978": [
+   "same_container"
+  ],
+  "26967 26941": [
+   "same_file",
+   "same_use"
+  ],
+  "26967 26949": [],
+  "26971 26946": [],
+  "26975 26951": [
+   "same_container",
+   "same_file",
+   "same_item"
+  ],
+  "26981 26962": [
+   "same_container",
+   "semantic"
+  ],
+  "26983 26842": [],
+  "26983 26843": [],
+  "26983 26904": [
+   "same_item"
+  ],
+  "26983 26947": [],
+  "26983 26962": [
+   "same_container"
+  ],
+  "26983 26979": [
+   "same_item"
+  ],
+  "26985 26842": [],
+  "26985 26843": [],
+  "26985 26904": [
+   "same_item"
+  ],
+  "26985 26947": [],
+  "26985 26962": [
+   "same_container"
+  ],
+  "26985 26979": [
+   "same_item"
+  ],
+  "26985 26983": [
+   "same_item"
+  ],
+  "26986 26923": [
+   "same_container",
+   "same_file",
+   "same_use"
+  ],
+  "26987 26842": [
+   "same_container",
+   "semantic"
+  ],
+  "26987 26843": [
+   "same_container",
+   "semantic"
+  ],
+  "26990 26904": [
+   "same_container",
+   "same_item",
+   "semantic"
+  ],
+  "26990 26986": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "semantic"
+  ],
+  "26999 27000": [
+   "same_container"
+  ],
+  "26999 27001": [
+   "same_container"
+  ],
+  "26999 27002": [
+   "same_container"
+  ],
+  "27000 27001": [
+   "same_container"
+  ],
+  "27000 27002": [
+   "same_container",
+   "same_file",
+   "same_item"
+  ],
+  "27001 26923": [
+   "same_use",
+   "semantic"
+  ],
+  "27001 27002": [
+   "same_container",
+   "same_item"
+  ],
+  "27014 27009": [],
+  "27019 26973": [
+   "same_container"
+  ],
+  "27024 26254": [
+   "same_container"
+  ],
+  "27024 26394": [
+   "same_container"
+  ],
+  "27024 26406": [
+   "same_container"
+  ],
+  "27034 26846": [
+   "same_container",
+   "same_item"
+  ],
+  "27053 27052": [],
+  "27060 26956": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "semantic"
+  ],
+  "27060 26962": [
+   "same_container"
+  ],
+  "27064 26956": [],
+  "27064 26962": [
+   "same_container"
+  ],
+  "27064 27060": [
+   "same_item",
+   "semantic"
+  ],
+  "27107 26962": [],
+  "27107 27109": [],
+  "27110 27106": [
+   "same_container",
+   "same_item"
+  ],
+  "27111 27175": [
+   "same_file",
+   "same_use"
+  ],
+  "27114 26923": [
+   "same_container"
+  ],
+  "27114 27109": [
+   "same_container"
+  ],
+  "27129 25002": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "27129 26923": [
+   "same_container"
+  ],
+  "27129 27109": [
+   "same_container"
+  ],
+  "27129 27270": [],
+  "27137 26846": [
+   "same_container"
+  ],
+  "27155 27157": [
+   "same_container",
+   "same_item",
+   "semantic"
+  ],
+  "27156 27196": [
+   "same_container",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "27185 26981": [],
+  "27185 27201": [
+   "same_container"
+  ],
+  "27201 26962": [],
+  "27201 26981": [],
+  "27201 27129": [],
+  "27204 27109": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "27209 27155": [],
+  "27210 26789": [
+   "same_container"
+  ],
+  "27211 26789": [
+   "same_item"
+  ],
+  "27212 26789": [
+   "same_container"
+  ],
+  "27212 27210": [
+   "same_container",
+   "same_use"
+  ],
+  "27217 25002": [
+   "same_container",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "27219 26923": [
+   "same_container"
+  ],
+  "27219 27129": [
+   "same_container"
+  ],
+  "27223 27229": [
+   "same_container"
+  ],
+  "27229 27538": [
+   "same_container"
+  ],
+  "27230 27109": [
+   "same_container",
+   "same_file",
+   "semantic"
+  ],
+  "27234 27109": [
+   "same_container"
+  ],
+  "27234 27230": [
+   "same_container",
+   "same_item"
+  ],
+  "27237 26789": [
+   "same_container",
+   "same_item"
+  ],
+  "27237 27157": [],
+  "27251 24097": [
+   "same_container",
+   "same_item"
+  ],
+  "27251 26923": [
+   "same_container",
+   "semantic"
+  ],
+  "27251 27109": [
+   "same_container",
+   "semantic"
+  ],
+  "27252 27270": [
+   "same_file"
+  ],
+  "27264 25002": [
+   "same_container",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "27264 27267": [],
+  "27268 24097": [
+   "same_item",
+   "semantic"
+  ],
+  "27268 26923": [
+   "same_container",
+   "semantic"
+  ],
+  "27268 27109": [
+   "same_container",
+   "semantic"
+  ],
+  "27269 27247": [
+   "same_container"
+  ],
+  "27275 26923": [
+   "same_container",
+   "same_use",
+   "semantic"
+  ],
+  "27275 27109": [
+   "same_container",
+   "same_use",
+   "semantic"
+  ],
+  "27275 27155": [],
+  "27283 27284": [
+   "same_container",
+   "same_item",
+   "semantic"
+  ],
+  "27288 27109": [
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "27295 27196": [
+   "same_item"
+  ],
+  "27297 25002": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "27297 26789": [
+   "same_container",
+   "same_use"
+  ],
+  "27297 26923": [
+   "same_container",
+   "same_use"
+  ],
+  "27297 27109": [
+   "same_container",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "27297 27196": [],
+  "27297 27247": [
+   "same_container",
+   "same_file"
+  ],
+  "27297 27270": [
+   "same_file"
+  ],
+  "27301 25002": [
+   "same_use"
+  ],
+  "27301 26923": [
+   "same_file"
+  ],
+  "27301 27109": [
+   "same_file"
+  ],
+  "27304 25002": [
+   "same_use",
+   "semantic"
+  ],
+  "27307 25002": [
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "27310 27351": [
+   "same_file",
+   "same_item"
+  ],
+  "27313 27196": [
+   "same_container",
+   "same_file",
+   "same_item"
+  ],
+  "27319 26923": [
+   "same_container",
+   "same_use"
+  ],
+  "27319 27247": [
+   "same_container"
+  ],
+  "27319 27270": [],
+  "27319 27329": [
+   "same_container"
+  ],
+  "27329 27196": [
+   "same_file",
+   "same_item",
+   "semantic"
+  ],
+  "27329 27247": [
+   "same_container",
+   "same_file"
+  ],
+  "27329 27388": [
+   "same_container",
+   "same_file",
+   "same_use",
+   "semantic"
+  ],
+  "27341 25002": [
+   "semantic"
+  ],
+  "27351 25002": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "27362 27361": [
+   "same_container",
+   "same_item"
+  ],
+  "27364 25002": [
+   "same_container",
+   "same_item",
+   "semantic"
+  ],
+  "27364 27366": [
+   "same_container"
+  ],
+  "27365 25002": [
+   "same_container",
+   "same_item",
+   "semantic"
+  ],
+  "27365 27364": [
+   "same_container",
+   "same_item",
+   "semantic"
+  ],
+  "27365 27366": [
+   "same_container"
+  ],
+  "27366 25002": [
+   "same_container",
+   "semantic"
+  ],
+  "27367 25002": [
+   "same_item",
+   "semantic"
+  ],
+  "27368 26789": [
+   "same_container",
+   "same_use"
+  ],
+  "27368 27213": [
+   "same_container",
+   "same_use"
+  ],
+  "27368 27406": [
+   "same_container",
+   "same_use"
+  ],
+  "27368 27411": [
+   "same_container"
+  ],
+  "27371 25002": [
+   "same_container",
+   "same_item",
+   "semantic"
+  ],
+  "27378 28638": [
+   "same_file"
+  ],
+  "27380 27270": [
+   "same_container"
+  ],
+  "27380 27319": [
+   "same_container"
+  ],
+  "27384 27109": [
+   "same_container"
+  ],
+  "27384 27351": [],
+  "27384 27368": [
+   "same_container",
+   "same_item"
+  ],
+  "27388 27155": [
+   "same_container",
+   "same_item",
+   "semantic"
+  ],
+  "27388 27541": [
+   "same_container",
+   "same_file"
+  ],
+  "27388 27614": [
+   "same_container",
+   "same_use"
+  ],
+  "27388 27615": [
+   "same_container",
+   "same_use",
+   "semantic"
+  ],
+  "27398 27249": [
+   "same_file"
+  ],
+  "27401 27368": [
+   "same_container"
+  ],
+  "27408 27229": [],
+  "27409 27196": [
+   "same_file",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "27410 27213": [
+   "same_container"
+  ],
+  "27410 27368": [
+   "same_container"
+  ],
+  "27411 27213": [
+   "same_container"
+  ],
+  "27413 25002": [
+   "same_container",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "27415 25002": [
+   "same_container",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "27415 27427": [
+   "same_container",
+   "same_item",
+   "semantic"
+  ],
+  "27416 25002": [],
+  "27423 25002": [
+   "same_container",
+   "same_item",
+   "semantic"
+  ],
+  "27423 27213": [
+   "same_container"
+  ],
+  "27427 25002": [
+   "same_container",
+   "same_file",
+   "same_use",
+   "semantic"
+  ],
+  "27427 27229": [],
+  "27429 25002": [
+   "same_file",
+   "same_use",
+   "semantic"
+  ],
+  "27429 27432": [
+   "same_file",
+   "same_use",
+   "semantic"
+  ],
+  "27432 27249": [
+   "same_file",
+   "semantic"
+  ],
+  "27434 27432": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "27435 27249": [
+   "same_file"
+  ],
+  "27436 27432": [
+   "same_file",
+   "semantic"
+  ],
+  "27436 27434": [
+   "same_file",
+   "same_item",
+   "semantic"
+  ],
+  "27438 27432": [
+   "same_file",
+   "semantic"
+  ],
+  "27438 27434": [
+   "same_file"
+  ],
+  "27438 27436": [
+   "same_file"
+  ],
+  "27441 27432": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "27441 27434": [
+   "same_file",
+   "same_item",
+   "semantic"
+  ],
+  "27441 27436": [
+   "same_file",
+   "same_item"
+  ],
+  "27443 27270": [
+   "same_container"
+  ],
+  "27443 27378": [],
+  "27444 27432": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "27447 27432": [
+   "same_file",
+   "same_item",
+   "semantic"
+  ],
+  "27449 27270": [],
+  "27452 27249": [
+   "same_file"
+  ],
+  "27453 27494": [
+   "same_item",
+   "semantic"
+  ],
+  "27454 27462": [
+   "same_container"
+  ],
+  "27457 27482": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "same_use"
+  ],
+  "27457 27539": [
+   "same_container"
+  ],
+  "27459 27458": [
+   "same_container",
+   "same_item",
+   "same_use"
+  ],
+  "27462 27586": [
+   "same_container"
+  ],
+  "27466 27270": [
+   "same_use"
+  ],
+  "27466 27462": [
+   "same_use"
+  ],
+  "27471 27472": [
+   "same_container"
+  ],
+  "27477 27462": [
+   "same_container",
+   "same_use"
+  ],
+  "27482 27618": [
+   "same_container",
+   "same_use"
+  ],
+  "27483 27457": [
+   "same_file"
+  ],
+  "27483 27482": [
+   "same_file"
+  ],
+  "27501 27457": [
+   "same_file"
+  ],
+  "27501 27462": [
+   "same_container"
+  ],
+  "27501 27482": [
+   "same_container",
+   "same_file"
+  ],
+  "27504 27462": [
+   "same_container",
+   "same_use"
+  ],
+  "27505 27506": [
+   "same_container"
+  ],
+  "27507 27249": [
+   "same_file"
+  ],
+  "27507 27508": [],
+  "27507 27512": [],
+  "27507 27529": [],
+  "27507 27531": [],
+  "27520 27462": [
+   "same_container"
+  ],
+  "27520 27501": [],
+  "27521 27378": [],
+  "27522 27462": [
+   "same_container",
+   "same_use"
+  ],
+  "27522 27504": [
+   "same_container",
+   "same_use"
+  ],
+  "27529 27541": [
+   "same_container",
+   "same_file"
+  ],
+  "27531 27529": [],
+  "27536 27457": [
+   "same_container",
+   "same_item"
+  ],
+  "27536 27482": [
+   "same_container",
+   "same_item"
+  ],
+  "27538 27539": [
+   "same_container"
+  ],
+  "27538 27615": [
+   "same_container"
+  ],
+  "27539 27615": [],
+  "27540 27538": [
+   "same_container"
+  ],
+  "27544 27529": [
+   "same_item"
+  ],
+  "27550 27547": [],
+  "27551 27547": [
+   "same_file"
+  ],
+  "27551 27550": [],
+  "27559 27155": [],
+  "27559 27529": [
+   "same_container"
+  ],
+  "27559 27563": [
+   "same_item"
+  ],
+  "27560 27536": [],
+  "27562 27529": [
+   "same_container"
+  ],
+  "27562 27552": [],
+  "27562 27559": [
+   "same_item"
+  ],
+  "27562 27563": [
+   "same_item"
+  ],
+  "27563 27529": [
+   "same_container"
+  ],
+  "27564 27536": [],
+  "27564 27542": [],
+  "27567 27155": [
+   "same_container",
+   "same_item",
+   "semantic"
+  ],
+  "27567 27157": [
+   "same_container",
+   "same_item",
+   "semantic"
+  ],
+  "27574 27462": [
+   "same_container"
+  ],
+  "27583 27249": [
+   "same_file"
+  ],
+  "27590 27482": [
+   "same_item"
+  ],
+  "27590 27542": [
+   "same_file",
+   "same_item"
+  ],
+  "27596 27597": [
+   "same_container",
+   "same_file"
+  ],
+  "27596 27598": [
+   "same_container"
+  ],
+  "27596 27599": [
+   "same_container",
+   "same_file",
+   "same_item"
+  ],
+  "27597 27598": [
+   "same_container",
+   "same_item"
+  ],
+  "27597 27599": [
+   "same_container",
+   "same_file",
+   "same_item"
+  ],
+  "27599 27598": [
+   "same_container",
+   "same_item"
+  ],
+  "27604 27541": [],
+  "27614 25002": [
+   "same_container"
+  ],
+  "27614 27615": [
+   "same_container",
+   "same_item"
+  ],
+  "27617 27853": [],
+  "27622 27541": [
+   "same_container"
+  ],
+  "27630 26402": [
+   "same_container",
+   "same_item",
+   "semantic"
+  ],
+  "27654 27155": [
+   "same_container",
+   "same_item",
+   "semantic"
+  ],
+  "27654 27157": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "27654 27196": [
+   "same_container",
+   "same_file",
+   "same_use"
+  ],
+  "27654 27538": [],
+  "27654 27539": [
+   "same_container"
+  ],
+  "27654 27541": [
+   "same_container",
+   "same_file"
+  ],
+  "27654 27614": [
+   "same_container",
+   "same_use"
+  ],
+  "27654 27615": [
+   "same_container",
+   "same_use",
+   "semantic"
+  ],
+  "27654 27651": [],
+  "27657 27658": [
+   "same_file",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "27661 27662": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "27662 27674": [],
+  "27669 27665": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "27676 27539": [
+   "same_item"
+  ],
+  "27676 27617": [],
+  "27692 27682": [],
+  "27704 27615": [
+   "same_container"
+  ],
+  "27704 27742": [],
+  "27708 25002": [
+   "same_file",
+   "semantic"
+  ],
+  "27708 27712": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "27715 27617": [],
+  "27719 27678": [
+   "same_container"
+  ],
+  "27722 26402": [
+   "same_container",
+   "same_file",
+   "semantic"
+  ],
+  "27729 27378": [
+   "same_container"
+  ],
+  "27729 27614": [
+   "same_container"
+  ],
+  "27729 27615": [
+   "same_container",
+   "same_item",
+   "semantic"
+  ],
+  "27729 27617": [
+   "same_container",
+   "same_file"
+  ],
+  "27729 27651": [
+   "same_container"
+  ],
+  "27729 27704": [],
+  "27742 27378": [],
+  "27742 27615": [],
+  "27742 27651": [
+   "same_container"
+  ],
+  "27746 27708": [],
+  "27746 27712": [],
+  "27748 27615": [],
+  "27763 28617": [],
+  "27763 28714": [
+   "same_container"
+  ],
+  "27765 25002": [
+   "same_container",
+   "semantic"
+  ],
+  "27768 25002": [
+   "same_file"
+  ],
+  "27768 27781": [
+   "same_file"
+  ],
+  "27769 25002": [
+   "same_container",
+   "same_item",
+   "semantic"
+  ],
+  "27769 27615": [],
+  "27770 25002": [
+   "same_container"
+  ],
+  "27770 27712": [],
+  "27772 27771": [],
+  "27774 27651": [],
+  "27774 27775": [
+   "same_item"
+  ],
+  "27775 27651": [
+   "same_container"
+  ],
+  "27776 27794": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "semantic"
+  ],
+  "27778 27781": [
+   "same_file"
+  ],
+  "27779 27784": [
+   "same_container"
+  ],
+  "27780 25002": [],
+  "27780 27789": [
+   "same_file",
+   "same_item",
+   "semantic"
+  ],
+  "27781 25002": [
+   "same_file"
+  ],
+  "27781 27785": [
+   "same_file"
+  ],
+  "27781 27790": [],
+  "27784 25002": [],
+  "27785 25002": [
+   "same_file",
+   "same_use",
+   "semantic"
+  ],
+  "27786 27792": [],
+  "27788 27790": [],
+  "27790 25002": [
+   "same_container"
+  ],
+  "27790 27784": [],
+  "27790 27785": [],
+  "27790 27791": [
+   "same_file"
+  ],
+  "27791 27796": [],
+  "27791 27798": [],
+  "27794 25002": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "27794 27614": [
+   "same_container",
+   "same_use"
+  ],
+  "27794 27615": [
+   "same_container",
+   "same_use",
+   "semantic"
+  ],
+  "27794 27651": [],
+  "27796 27798": [
+   "same_file",
+   "same_item"
+  ],
+  "27811 25002": [
+   "same_container"
+  ],
+  "27822 27617": [
+   "same_container"
+  ],
+  "27823 27725": [
+   "same_file"
+  ],
+  "27823 27763": [
+   "same_container"
+  ],
+  "27824 27617": [],
+  "27826 27763": [],
+  "27827 27617": [
+   "same_container"
+  ],
+  "27829 27614": [
+   "same_container"
+  ],
+  "27829 27615": [
+   "same_container"
+  ],
+  "27835 27617": [
+   "same_use"
+  ],
+  "27847 25002": [
+   "same_file",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "27862 27853": [
+   "same_file",
+   "same_item"
+  ],
+  "27862 27855": [
+   "same_file",
+   "same_item"
+  ],
+  "27865 27766": [],
+  "27868 26402": [
+   "same_container",
+   "same_item",
+   "semantic"
+  ],
+  "27875 27876": [
+   "same_item"
+  ],
+  "27882 27881": [
+   "same_file"
+  ],
+  "27883 27249": [
+   "same_file",
+   "semantic"
+  ],
+  "27883 27763": [
+   "same_file",
+   "same_item",
+   "same_use"
+  ],
+  "27891 27883": [
+   "same_container"
+  ],
+  "27892 27615": [],
+  "27892 27763": [
+   "same_file",
+   "same_use",
+   "semantic"
+  ],
+  "27892 27766": [
+   "same_item"
+  ],
+  "27892 27861": [
+   "same_use"
+  ],
+  "27894 27904": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "27914 27249": [
+   "same_file"
+  ],
+  "27914 27883": [
+   "same_file"
+  ],
+  "27933 27935": [],
+  "27935 27881": [],
+  "27939 27940": [
+   "same_container"
+  ],
+  "27954 27926": [
+   "same_file"
+  ],
+  "27956 27945": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "27961 27883": [
+   "same_container"
+  ],
+  "27966 27945": [
+   "same_container",
+   "semantic"
+  ],
+  "27974 27249": [
+   "same_file"
+  ],
+  "27974 27883": [
+   "same_file"
+  ],
+  "27975 27926": [
+   "same_file",
+   "same_item",
+   "same_use"
+  ],
+  "27985 27986": [
+   "same_container"
+  ],
+  "27985 27987": [],
+  "27986 27987": [
+   "same_container",
+   "same_item"
+  ],
+  "28040 26998": [
+   "same_container",
+   "same_item",
+   "same_use"
+  ],
+  "28040 28683": [],
+  "28043 25002": [
+   "semantic"
+  ],
+  "28043 28067": [
+   "same_container",
+   "semantic"
+  ],
+  "28067 25002": [
+   "same_container",
+   "same_use",
+   "semantic"
+  ],
+  "28069 25002": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "28078 28201": [],
+  "28080 28159": [
+   "same_file",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "28089 25002": [
+   "same_container"
+  ],
+  "28091 25002": [
+   "semantic"
+  ],
+  "28091 27378": [
+   "same_container"
+  ],
+  "28093 28863": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "semantic"
+  ],
+  "28093 28864": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "semantic"
+  ],
+  "28105 28774": [
+   "same_container",
+   "same_use"
+  ],
+  "28108 25002": [
+   "same_file",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "28108 28078": [
+   "same_container",
+   "same_item"
+  ],
+  "28108 28093": [],
+  "28120 25002": [
+   "semantic"
+  ],
+  "28122 28124": [
+   "same_item",
+   "same_use"
+  ],
+  "28134 28078": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "semantic"
+  ],
+  "28140 27249": [],
+  "28144 28068": [],
+  "28145 28113": [
+   "same_use"
+  ],
+  "28148 27378": [],
+  "28151 28080": [
+   "same_file",
+   "same_item",
+   "semantic"
+  ],
+  "28160 28105": [],
+  "28164 27249": [],
+  "28166 28078": [
+   "same_item"
+  ],
+  "28199 28202": [
+   "same_container",
+   "same_item"
+  ],
+  "28201 28068": [],
+  "28205 27378": [],
+  "28211 28205": [
+   "same_container",
+   "same_file",
+   "same_item"
+  ],
+  "28238 27378": [
+   "same_container",
+   "same_item",
+   "semantic"
+  ],
+  "28238 28266": [
+   "same_container",
+   "same_file",
+   "same_use",
+   "semantic"
+  ],
+  "28243 27378": [
+   "same_container"
+  ],
+  "28243 28238": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "semantic"
+  ],
+  "28266 27378": [
+   "same_container",
+   "same_item",
+   "semantic"
+  ],
+  "28266 28314": [
+   "same_container",
+   "same_use"
+  ],
+  "28270 27249": [
+   "same_file"
+  ],
+  "28270 27378": [
+   "same_container",
+   "same_item"
+  ],
+  "28270 28068": [
+   "same_container"
+  ],
+  "28270 28096": [
+   "same_container"
+  ],
+  "28270 28105": [
+   "same_container",
+   "same_item",
+   "semantic"
+  ],
+  "28270 28201": [],
+  "28270 28238": [
+   "same_container",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "28273 28201": [],
+  "28273 28274": [],
+  "28274 28238": [
+   "same_file"
+  ],
+  "28274 28254": [
+   "same_container"
+  ],
+  "28289 28068": [
+   "same_item",
+   "same_use"
+  ],
+  "28289 28238": [
+   "same_container",
+   "same_file",
+   "same_use",
+   "semantic"
+  ],
+  "28289 28266": [
+   "same_file",
+   "same_use"
+  ],
+  "28289 28291": [],
+  "28290 27249": [],
+  "28290 28105": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "28291 28357": [],
+  "28300 28456": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "semantic"
+  ],
+  "28311 27378": [
+   "same_item"
+  ],
+  "28314 27378": [],
+  "28314 28105": [
+   "same_use"
+  ],
+  "28315 27378": [
+   "same_container"
+  ],
+  "28315 28266": [
+   "same_container"
+  ],
+  "28315 28314": [],
+  "28326 28314": [
+   "same_item"
+  ],
+  "28326 28327": [],
+  "28327 28314": [],
+  "28328 28300": [
+   "same_file"
+  ],
+  "28331 28314": [
+   "same_container",
+   "same_use"
+  ],
+  "28346 28291": [
+   "same_container",
+   "same_item",
+   "semantic"
+  ],
+  "28355 28364": [
+   "same_container"
+  ],
+  "28357 28359": [
+   "same_item"
+  ],
+  "28358 28356": [
+   "same_container"
+  ],
+  "28362 28361": [
+   "same_container",
+   "same_file"
+  ],
+  "28362 28373": [],
+  "28378 28096": [
+   "same_container"
+  ],
+  "28378 28364": [
+   "same_file"
+  ],
+  "28392 28316": [
+   "same_container",
+   "same_use"
+  ],
+  "28394 28096": [
+   "same_container",
+   "semantic"
+  ],
+  "28394 28378": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "28403 28096": [
+   "same_container"
+  ],
+  "28404 28254": [
+   "same_container",
+   "same_item",
+   "same_use"
+  ],
+  "28405 28466": [
+   "same_container"
+  ],
+  "28405 28468": [
+   "same_container",
+   "same_item"
+  ],
+  "28406 28550": [
+   "same_use"
+  ],
+  "28406 28613": [],
+  "28406 28638": [],
+  "28406 28780": [
+   "same_use"
+  ],
+  "28409 28678": [
+   "same_file",
+   "same_item",
+   "semantic"
+  ],
+  "28417 27249": [
+   "same_file"
+  ],
+  "28432 28364": [
+   "same_container"
+  ],
+  "28441 28452": [
+   "same_file"
+  ],
+  "28452 28453": [],
+  "28453 28290": [
+   "same_file"
+  ],
+  "28454 28290": [
+   "same_container",
+   "same_file",
+   "same_use"
+  ],
+  "28458 27378": [
+   "same_container"
+  ],
+  "28459 28621": [],
+  "28462 28068": [],
+  "28462 28461": [
+   "same_container"
+  ],
+  "28480 28483": [
+   "same_container",
+   "same_item",
+   "semantic"
+  ],
+  "28481 28068": [
+   "same_container"
+  ],
+  "28482 28068": [],
+  "28483 28406": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "28484 28621": [
+   "same_file"
+  ],
+  "28484 28662": [
+   "same_container",
+   "same_file"
+  ],
+  "28487 28492": [
+   "same_file"
+  ],
+  "28488 28491": [
+   "same_file",
+   "same_use"
+  ],
+  "28489 28105": [],
+  "28489 28487": [
+   "same_file"
+  ],
+  "28489 28492": [
+   "same_item"
+  ],
+  "28491 28495": [
+   "same_item",
+   "semantic"
+  ],
+  "28492 28498": [],
+  "28496 27249": [],
+  "28497 28459": [],
+  "28497 28483": [
+   "same_container"
+  ],
+  "28497 28507": [
+   "same_use"
+  ],
+  "28511 28316": [
+   "same_container"
+  ],
+  "28511 28524": [],
+  "28513 28515": [
+   "same_file"
+  ],
+  "28513 28522": [
+   "same_file",
+   "same_item",
+   "semantic"
+  ],
+  "28515 28522": [
+   "same_file",
+   "same_use"
+  ],
+  "28517 27378": [
+   "same_container"
+  ],
+  "28519 28499": [
+   "same_container",
+   "same_use"
+  ],
+  "28519 28522": [],
+  "28522 28493": [
+   "same_file"
+  ],
+  "28524 28316": [
+   "same_container"
+  ],
+  "28525 27378": [
+   "same_container"
+  ],
+  "28525 28105": [
+   "same_container",
+   "same_use"
+  ],
+  "28525 28459": [
+   "semantic"
+  ],
+  "28525 28510": [
+   "same_container",
+   "same_file",
+   "same_item"
+  ],
+  "28528 28316": [
+   "same_container",
+   "same_use"
+  ],
+  "28528 28511": [],
+  "28528 28524": [
+   "same_container"
+  ],
+  "28541 28483": [
+   "same_container",
+   "same_file"
+  ],
+  "28547 28545": [],
+  "28550 28613": [
+   "same_file"
+  ],
+  "28550 28638": [
+   "same_file"
+  ],
+  "28553 28545": [
+   "same_use",
+   "semantic"
+  ],
+  "28553 28547": [
+   "same_item"
+  ],
+  "28554 28483": [
+   "same_container"
+  ],
+  "28557 28545": [
+   "same_use"
+  ],
+  "28557 28547": [
+   "same_item"
+  ],
+  "28559 28748": [
+   "same_container",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "28564 28406": [],
+  "28564 28714": [],
+  "28575 27249": [
+   "same_container",
+   "same_use"
+  ],
+  "28575 28316": [
+   "same_container"
+  ],
+  "28575 28459": [
+   "same_file",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "28575 28584": [],
+  "28578 28105": [
+   "same_container",
+   "same_use"
+  ],
+  "28578 28525": [
+   "same_container",
+   "same_use"
+  ],
+  "28578 28583": [
+   "same_file"
+  ],
+  "28580 28563": [
+   "same_container"
+  ],
+  "28583 27378": [
+   "same_container"
+  ],
+  "28584 27249": [
+   "same_file"
+  ],
+  "28584 28316": [],
+  "28584 28564": [],
+  "28584 28601": [],
+  "28586 28459": [
+   "same_container"
+  ],
+  "28586 28525": [],
+  "28590 27249": [
+   "same_container",
+   "same_item",
+   "semantic"
+  ],
+  "28590 28316": [
+   "same_container"
+  ],
+  "28590 28584": [],
+  "28591 27249": [
+   "same_container"
+  ],
+  "28595 28596": [
+   "same_container",
+   "same_file"
+  ],
+  "28598 28564": [],
+  "28601 27249": [
+   "same_container",
+   "same_use"
+  ],
+  "28601 28316": [
+   "same_container"
+  ],
+  "28601 28564": [
+   "same_container",
+   "same_item"
+  ],
+  "28601 28602": [
+   "same_container",
+   "same_item",
+   "same_use"
+  ],
+  "28602 27249": [
+   "same_container",
+   "same_use"
+  ],
+  "28602 28316": [
+   "same_container"
+  ],
+  "28602 28563": [
+   "same_container"
+  ],
+  "28603 27249": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "semantic"
+  ],
+  "28603 28316": [
+   "same_container",
+   "semantic"
+  ],
+  "28603 28564": [],
+  "28603 28601": [
+   "same_container",
+   "semantic"
+  ],
+  "28603 28602": [
+   "same_container",
+   "same_use",
+   "semantic"
+  ],
+  "28605 28510": [],
+  "28607 28525": [
+   "same_container"
+  ],
+  "28607 28608": [
+   "same_item"
+  ],
+  "28608 28525": [
+   "same_container",
+   "same_file"
+  ],
+  "28609 27249": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "semantic"
+  ],
+  "28616 28633": [
+   "same_container",
+   "same_item",
+   "semantic"
+  ],
+  "28616 28667": [],
+  "28621 28483": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "semantic"
+  ],
+  "28621 28550": [
+   "same_container"
+  ],
+  "28621 28638": [],
+  "28627 28316": [
+   "same_container"
+  ],
+  "28627 28621": [
+   "same_container",
+   "same_file"
+  ],
+  "28633 28316": [
+   "same_container",
+   "same_use",
+   "semantic"
+  ],
+  "28633 28406": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "28638 28613": [
+   "same_file"
+  ],
+  "28652 28613": [
+   "same_item"
+  ],
+  "28661 28484": [
+   "same_file"
+  ],
+  "28661 28621": [
+   "same_file"
+  ],
+  "28662 28621": [
+   "same_file"
+  ],
+  "28662 28652": [],
+  "28663 28658": [
+   "same_container"
+  ],
+  "28663 28665": [],
+  "28666 28665": [],
+  "28667 28406": [
+   "same_file"
+  ],
+  "28667 28665": [
+   "same_container"
+  ],
+  "28667 28666": [
+   "same_file",
+   "same_item"
+  ],
+  "28669 28667": [
+   "same_container",
+   "same_item",
+   "same_use"
+  ],
+  "28673 28678": [],
+  "28674 28406": [],
+  "28674 28714": [
+   "same_container"
+  ],
+  "28674 28733": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "semantic"
+  ],
+  "28675 28617": [],
+  "28676 28093": [
+   "same_container",
+   "same_use",
+   "semantic"
+  ],
+  "28677 28406": [],
+  "28677 28678": [],
+  "28677 28686": [
+   "same_container",
+   "same_item"
+  ],
+  "28678 28316": [
+   "same_container",
+   "same_use",
+   "semantic"
+  ],
+  "28678 28406": [
+   "same_container",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "28678 28617": [
+   "same_container",
+   "same_use"
+  ],
+  "28678 28676": [
+   "same_container",
+   "same_use"
+  ],
+  "28678 28686": [
+   "same_container",
+   "same_item",
+   "same_use"
+  ],
+  "28682 28406": [
+   "same_container",
+   "same_use",
+   "semantic"
+  ],
+  "28682 28678": [
+   "same_container"
+  ],
+  "28686 28406": [],
+  "28687 28105": [
+   "same_use"
+  ],
+  "28687 28678": [],
+  "28688 28406": [],
+  "28688 28677": [
+   "same_container"
+  ],
+  "28688 28678": [
+   "same_container",
+   "same_use",
+   "semantic"
+  ],
+  "28688 28684": [
+   "same_container",
+   "same_use"
+  ],
+  "28689 28406": [],
+  "28689 28678": [
+   "same_container",
+   "semantic"
+  ],
+  "28689 28684": [
+   "same_container"
+  ],
+  "28689 28686": [
+   "same_file",
+   "same_use"
+  ],
+  "28690 28678": [
+   "same_container"
+  ],
+  "28691 28406": [
+   "same_use"
+  ],
+  "28691 28615": [
+   "same_file",
+   "same_item",
+   "same_use"
+  ],
+  "28691 28674": [
+   "same_file"
+  ],
+  "28692 28674": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "semantic"
+  ],
+  "28696 28678": [
+   "same_container"
+  ],
+  "28698 28406": [],
+  "28698 28678": [
+   "same_container"
+  ],
+  "28698 28684": [
+   "same_container",
+   "semantic"
+  ],
+  "28701 28406": [
+   "semantic"
+  ],
+  "28701 28674": [
+   "same_container",
+   "same_file"
+  ],
+  "28701 28733": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "same_use"
+  ],
+  "28706 28316": [
+   "same_container",
+   "same_item",
+   "semantic"
+  ],
+  "28706 28678": [
+   "same_container",
+   "semantic"
+  ],
+  "28706 28684": [
+   "same_container",
+   "same_item"
+  ],
+  "28708 28406": [
+   "same_container",
+   "same_file",
+   "same_item"
+  ],
+  "28710 28406": [],
+  "28711 28406": [
+   "same_container",
+   "same_item"
+  ],
+  "28714 28406": [
+   "same_use",
+   "semantic"
+  ],
+  "28726 28406": [
+   "same_file"
+  ],
+  "28732 28406": [
+   "same_container",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "28732 28684": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "28732 28714": [
+   "same_container"
+  ],
+  "28733 28406": [
+   "same_use"
+  ],
+  "28733 28714": [
+   "same_container",
+   "same_file",
+   "same_use"
+  ],
+  "28734 28723": [
+   "same_item"
+  ],
+  "28735 27378": [
+   "same_container"
+  ],
+  "28739 28406": [
+   "same_use"
+  ],
+  "28742 28406": [],
+  "28742 28739": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "same_use",
+   "semantic"
+  ],
+  "28744 28093": [],
+  "28748 28105": [
+   "same_container",
+   "same_use"
+  ],
+  "28753 28723": [
+   "same_file",
+   "same_item"
+  ],
+  "28755 27378": [],
+  "28755 28774": [
+   "same_container"
+  ],
+  "28759 28684": [],
+  "28759 28714": [],
+  "28759 28732": [
+   "same_item"
+  ],
+  "28761 28406": [],
+  "28764 27378": [
+   "same_container"
+  ],
+  "28766 28406": [
+   "same_item",
+   "same_use"
+  ],
+  "28778 28406": [],
+  "28787 28814": [
+   "same_container"
+  ],
+  "28789 28406": [
+   "same_container"
+  ],
+  "28799 28787": [
+   "same_container"
+  ],
+  "28808 28613": [],
+  "28814 28843": [],
+  "28816 28787": [
+   "same_container"
+  ],
+  "28816 28814": [
+   "same_container"
+  ],
+  "28827 28786": [
+   "same_container"
+  ],
+  "28827 28787": [],
+  "28827 28814": [
+   "same_container"
+  ],
+  "28827 28816": [
+   "same_container"
+  ],
+  "28842 28843": [
+   "same_item",
+   "semantic"
+  ],
+  "28863 28864": [
+   "same_container",
+   "same_file",
+   "same_item",
+   "same_use",
+   "semantic"
+  ]
+ }
+}
