@@ -1265,7 +1265,6 @@ impl Extract {
         }
         // If the macro does not give the items back, it may still declare these.
         self.macro_mods(call);
-        self.macro_fns(&tree);
         let scope = self.out.scopes.len() as u32;
         self.out.scopes.push(Scope {
             parent: self.scope(),

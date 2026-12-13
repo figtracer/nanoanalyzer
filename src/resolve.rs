@@ -681,6 +681,7 @@ impl Laid {
             impls: &[],
             trait_names: &[],
             open_methods: &[],
+            twins: &[],
         };
         // The names of the items of every trait and trait impl.
         let mut trait_names: Vec<String> = Vec::new();
@@ -738,6 +739,7 @@ impl Laid {
         let mut placed: Vec<(u32, u32)> = impls.iter().map(|i| (i.file, i.owner)).collect();
         placed.sort_unstable();
         let mut open_methods: Vec<String> = Vec::new();
+        let mut twins: Vec<(u32, u32)> = Vec::new();
         for (file, &blob) in self.loaded.blob_of.iter().enumerate() {
             let facts = &self.loaded.by_blob[blob as usize];
             let open = |d: &&Def| {
@@ -753,11 +755,29 @@ impl Laid {
                         })
             };
             let declared = facts.defs.iter().filter(open).map(|d| d.name);
-            let names = declared.chain(facts.macro_fns.iter().copied());
+            // The functions in the braces of a call that is not read as items.
+            let unread = |d: &&Def| {
+                d.kind == Kind::Fn
+                    && !facts.templates.is_empty()
+                    && self.rejected(file as u32, d.scope)
+            };
+            let from = twins.len();
+            twins.extend(
+                facts
+                    .defs
+                    .iter()
+                    .filter(unread)
+                    .map(|d| (file as u32, d.name)),
+            );
+            let names = declared
+                .chain(facts.macro_fns.iter().copied())
+                .chain(twins[from..].iter().map(|t| t.1));
             open_methods.extend(names.map(|n| facts.name(n).to_string()));
         }
         open_methods.sort_unstable();
         open_methods.dedup();
+        twins.sort_unstable();
+        twins.dedup();
 
         let mut by_trait: Vec<u32> = (0..impls.len() as u32)
             .filter(|&i| impls[i as usize].trait_ != NO_DEF)
@@ -772,6 +792,7 @@ impl Laid {
             by_decl,
             trait_names,
             open_methods,
+            twins,
         }
     }
 }
@@ -789,6 +810,9 @@ pub struct World {
     /// The names of the functions that a type of another crate can have from the
     /// repository, sorted.
     open_methods: Vec<String>,
+    /// `(file, name)` of each function in braces that a macro of the file may use in any
+    /// way: the macro may declare the `cfg` twin of a function of that name. Sorted.
+    twins: Vec<(u32, u32)>,
 }
 
 impl World {
@@ -824,6 +848,7 @@ impl World {
             impls: &self.impls,
             trait_names: &self.trait_names,
             open_methods: &self.open_methods,
+            twins: &self.twins,
         }
     }
 
@@ -1046,6 +1071,7 @@ struct Resolver<'w> {
     impls: &'w [ImplRow],
     trait_names: &'w [String],
     open_methods: &'w [String],
+    twins: &'w [(u32, u32)],
 }
 
 impl<'w> Resolver<'w> {
@@ -1908,6 +1934,7 @@ impl<'w> Resolver<'w> {
                 };
             }
             match self.impl_item(id, name, Ns::Value, Some(true)) {
+                Some(Step::Def(m, _)) if self.has_twin(m) => return unknown,
                 Some(Step::Def(m, at)) => {
                     return (Outcome::Resolved(m), self.returns(m, at, depth));
                 }
@@ -1990,6 +2017,15 @@ impl<'w> Resolver<'w> {
             0 => ty,
             _ => ty.wrap(Wrap::Future),
         }
+    }
+
+    /// Whether a macro call of the function's file may declare a function of its name: in
+    /// tokens that are not read, or in braces that are not items for certain.
+    fn has_twin(&self, f: DefId) -> bool {
+        let facts = self.facts(f.file);
+        let name = facts.defs[f.def as usize].name;
+        facts.macro_fns.binary_search(&name).is_ok()
+            || self.twins.binary_search(&(f.file, name)).is_ok()
     }
 
     /// The type that `Deref` gives a struct, enum or union, if it has one impl of it.
