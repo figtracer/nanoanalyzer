@@ -793,6 +793,27 @@ mod tests {
     }
 
     #[test]
+    fn a_package_that_turns_off_target_discovery() {
+        let l = layout(
+            &[(
+                "",
+                "[package]\nname = \"p\"\nedition = \"2021\"\nautotests = false\n\
+                 autobins = false\n[[test]]\nname = \"integration\"\npath = \"tests/tests.rs\"\n",
+            )],
+            &[
+                "src/lib.rs",
+                "src/bin/tool.rs",
+                "tests/tests.rs",
+                "tests/feature.rs",
+                "examples/e.rs",
+            ],
+        );
+        let roots: Vec<&str> = l.crates.iter().map(|c| c.root.as_str()).collect();
+        // `tests/feature.rs` is a module of `tests/tests.rs`, not a test of its own.
+        assert_eq!(roots, ["src/lib.rs", "tests/tests.rs", "examples/e.rs"]);
+    }
+
+    #[test]
     fn edition_2015_and_unread_manifests() {
         let l = layout(
             &[
