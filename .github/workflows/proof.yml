@@ -1,0 +1,90 @@
+name: proof
+on:
+  push:
+    branches: ['proof/**']
+permissions:
+  contents: read
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal -c rustfmt,clippy && rustc -vV && git --version && uname -a && ldd --version | head -1
+      - run: cargo fmt --all --check && cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+  repro:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {rev: 'a8b6001', file: itemdiff, test: dollar_crate_in_a_matcher_is_a_token_and_binds_nothing, want: fail}
+          - {rev: 'd042cce', file: itemdiff, test: a_separated_repetition_takes_an_empty_first_iteration, want: fail}
+          - {rev: 'dffcbce', file: itemdiff, test: a_matcher_with_a_token_that_the_editions_lex_apart_is_not_matched, want: fail}
+          - {rev: 'f28e303', file: itemdiff, test: a_macro_whose_transcriber_rustc_rejects_is_not_expanded, want: fail}
+          - {rev: '6b81a6f', file: itemdiff, test: metavariable_names_are_compared_as_rustc_compares_names, want: fail}
+          - {rev: 'HEAD', file: itemdiff, test: dollar_crate_in_a_matcher_is_a_token_and_binds_nothing, want: pass}
+          - {rev: 'HEAD', file: itemdiff, test: a_separated_repetition_takes_an_empty_first_iteration, want: pass}
+          - {rev: 'HEAD', file: itemdiff, test: a_matcher_with_a_token_that_the_editions_lex_apart_is_not_matched, want: pass}
+          - {rev: 'HEAD', file: itemdiff, test: a_macro_whose_transcriber_rustc_rejects_is_not_expanded, want: pass}
+          - {rev: 'HEAD', file: itemdiff, test: metavariable_names_are_compared_as_rustc_compares_names, want: pass}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - run: rustup toolchain install stable --profile minimal && rustc -vV
+      - name: ${{ matrix.test }} at ${{ matrix.rev }}
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/t" "${{ matrix.rev }}"
+          git -C "$RUNNER_TEMP/t" log -1 --format='%H %s'
+          cd "$RUNNER_TEMP/t"
+          set +e
+          cargo test --locked --test ${{ matrix.file }} ${{ matrix.test }} 2>&1 | grep -E 'panicked|left:|right:|^test |test result|overflowed'
+          code=${PIPESTATUS[0]}
+          echo "cargo test exit $code"
+          case "${{ matrix.want }}" in
+            pass) test $code = 0 ;;
+            *) test $code != 0 ;;
+          esac
+  matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        env: [none, 128M, 256M, 512M, 1024M, 2048M, '-s']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal && rustc -vV
+      - name: matrix
+        env:
+          MATRIX_ENVS: ${{ matrix.env }}
+        run: |
+          timeout 3000 cargo test --release --locked --test matrix -- --ignored --nocapture 2>&1 | grep -E '^.+ / .+: |test result|panicked'
+          exit ${PIPESTATUS[0]}
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - run: rustup toolchain install 1.98.0 --profile minimal && rustup default 1.98.0 && rustc -vV
+      - name: build base (efa974c) and tip
+        run: |
+          cargo build --release --locked
+          mkdir -p "$RUNNER_TEMP/bin" && cp target/release/nanoanalyzer "$RUNNER_TEMP/bin/na-tip"
+          git worktree add --detach "$RUNNER_TEMP/base" efa974c
+          (cd "$RUNNER_TEMP/base" && cargo build --release --locked && cp target/release/nanoanalyzer "$RUNNER_TEMP/bin/na-base")
+      - name: fuzz15, seeds 1533-1562, 400 calls each, rustc 1.98 in 4 editions
+        run: |
+          mkdir -p "$RUNNER_TEMP/f"
+          seq 1533 1562 | TMPDIR="$RUNNER_TEMP/f" xargs -P 3 -I{} sh -c "python3 .github/proof/fuzz15.py $RUNNER_TEMP/bin/na-base,$RUNNER_TEMP/bin/na-tip 400 {} > $RUNNER_TEMP/f/s{}.log 2>&1"
+          grep -h '^na-' "$RUNNER_TEMP"/f/s*.log | sort
+          echo "lines for tip with WRONG, WRONGDEF or FAILED:"
+          grep -h '^na-tip' "$RUNNER_TEMP"/f/s*.log | grep -cE 'WRONG|FAILED' || true
+          test "$(grep -h '^na-tip' "$RUNNER_TEMP"/f/s*.log | wc -l)" = 30
+          ! grep -h '^na-tip' "$RUNNER_TEMP"/f/s*.log | grep -qE 'WRONG|FAILED'
+          grep -h '^na-base' "$RUNNER_TEMP"/f/s*.log | grep -q 'WRONG'
