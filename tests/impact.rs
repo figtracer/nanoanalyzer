@@ -307,3 +307,31 @@ pub mod m {
         );
     }
 }
+
+#[test]
+fn packages_outside_the_root_workspace_are_not_selected() {
+    let fuzz = "[package]\nname = \"fuzz\"\nedition = \"2021\"\n[workspace]\nmembers = [\".\"]\n";
+    let files = [
+        ("Cargo.toml", "[workspace]\nmembers = [\"a\"]\n"),
+        (
+            "a/Cargo.toml",
+            "[package]\nname = \"a\"\nedition = \"2021\"\n",
+        ),
+        ("a/src/lib.rs", "pub fn x() {}\n"),
+        ("fuzz/Cargo.toml", fuzz),
+        (
+            "fuzz/src/lib.rs",
+            "pub fn y() {}\n#[test]\nfn t() { y() }\n",
+        ),
+    ];
+    let repo = Repo::new(&files);
+    repo.commit(&[
+        ("fuzz/Cargo.toml", &format!("{fuzz}[features]\nf = []\n")),
+        (
+            "fuzz/src/lib.rs",
+            "pub fn y() { let _ = 1; }\n#[test]\nfn t() { y() }\n",
+        ),
+    ]);
+    let lines = cargo_lines(&repo);
+    assert!(lines.iter().all(|l| !l.contains("fuzz")), "{lines:?}");
+}
