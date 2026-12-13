@@ -37,6 +37,10 @@ jobs:
         run: |
           uptime
           python3 bench/swarm/speed.py --reth "$RUNNER_TEMP/reth" --runs 7
+      - name: tests speed, 10 PRs
+        run: |
+          uptime
+          python3 bench/impact/speed.py --reth "$RUNNER_TEMP/reth" --heads 10
 
   mutate:
     name: mutate (${{ matrix.repo }}, ${{ matrix.skip }})
