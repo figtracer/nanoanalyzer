@@ -1,0 +1,47 @@
+{
+ "axum": {
+  "external_item": 0,
+  "fn_recall": 0.4004,
+  "precision": 1.0,
+  "recall": 0.5452,
+  "resolved": 7641,
+  "unknown_rate": 0.5079,
+  "wrong": 0
+ },
+ "ripgrep": {
+  "external_item": 0,
+  "fn_recall": 0.334,
+  "precision": 1.0,
+  "recall": 0.4786,
+  "resolved": 11582,
+  "unknown_rate": 0.3181,
+  "wrong": 0
+ },
+ "serde": {
+  "external_item": 0,
+  "fn_recall": 0.2693,
+  "precision": 1.0,
+  "recall": 0.2869,
+  "resolved": 3949,
+  "unknown_rate": 0.485,
+  "wrong": 0
+ },
+ "syn": {
+  "external_item": 0,
+  "fn_recall": 0.2797,
+  "precision": 0.9998,
+  "recall": 0.2082,
+  "resolved": 8504,
+  "unknown_rate": 0.5881,
+  "wrong": 2
+ },
+ "tokio": {
+  "external_item": 0,
+  "fn_recall": 0.235,
+  "precision": 0.9998,
+  "recall": 0.3363,
+  "resolved": 20692,
+  "unknown_rate": 0.4846,
+  "wrong": 5
+ }
+}
