@@ -1,0 +1,74 @@
+name: proof
+on:
+  push:
+    branches: ['proof/**']
+permissions:
+  contents: read
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal -c rustfmt,clippy && rustc -vV && git --version && uname -a && ldd --version | head -1
+      - run: cargo fmt --all --check && cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+  repro:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        rev: [d53fdbe, HEAD]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - run: rustup toolchain install stable --profile minimal && rustc -vV
+      - name: the test at ${{ matrix.rev }}
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/t" "${{ matrix.rev }}"
+          git -C "$RUNNER_TEMP/t" log -1 --format='%H %s'
+          cd "$RUNNER_TEMP/t"
+          set +e
+          for i in 1 2 3; do
+            cargo test --locked --test index a_parse_process_ends_soon 2>&1 | grep -E 'panicked|ran |^test |test result'
+            code=${PIPESTATUS[0]}
+            echo "cargo test exit $code"
+            case "${{ matrix.rev }}" in
+              HEAD) test $code = 0 || exit 1 ;;
+              *) test $code != 0 || exit 1 ;;
+            esac
+          done
+  matrix20:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        env: [none, 128M, 256M, 512M, 1024M, 2048M, '-s']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal && rustc -vV
+      - run: cargo test --release --locked --test matrix --no-run
+      - name: matrix, 20 runs
+        env:
+          MATRIX_ENVS: ${{ matrix.env }}
+        run: bash proof/matrix20.sh
+  life:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - run: rustup toolchain install stable --profile minimal && rustc -vV
+      - name: build base (f474d95) and new
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/base" f474d95
+          cargo build --release --locked --manifest-path "$RUNNER_TEMP/base/Cargo.toml" --target-dir "$RUNNER_TEMP/tb"
+          cargo build --release --locked
+      - run: git clone -q --depth 31 https://github.com/paradigmxyz/reth "$RUNNER_TEMP/reth" && git -C "$RUNNER_TEMP/reth" log -1 --format='%H %s'
+      - run: bash proof/life.sh "$PWD/target/release/nanoanalyzer" "$RUNNER_TEMP/tb/release/nanoanalyzer" "$RUNNER_TEMP/reth"
+      - run: bash proof/rep20.sh "$PWD/target/release/nanoanalyzer" "$RUNNER_TEMP/reth"
+      - run: bash proof/oomrep.sh "$PWD/target/release/nanoanalyzer" "$RUNNER_TEMP/reth"
