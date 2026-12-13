@@ -1531,3 +1531,14 @@ fn an_item_of_a_macro_statement_is_in_the_block_of_the_call() {
         ["unknown: macro arguments", "k::free", "k::free"]
     );
 }
+
+#[test]
+fn a_macro_of_the_repository_named_like_a_standard_one_is_not_read_as_it() {
+    // rustc: the `assert!` of the crate declares `fn free` beside its argument, which calls
+    // that one.
+    let w = typed(
+        "macro_rules! assert { ($x:expr) => { { fn free() -> A { A } $x } }; }\n\
+         fn f() { assert!(free()); println!(\"{:?}\", free()); }\n",
+    );
+    assert_eq!(calls(&w, "free"), ["unknown: macro arguments", "k::free"]);
+}
