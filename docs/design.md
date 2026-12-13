@@ -223,7 +223,8 @@ the exact name sets of its subdirectories, so each node has a name record beside
   written items. The expander handles literal tokens, groups, repetitions, and the fragments
   `ident`, `lifetime`, `literal`, `tt`, `block`, `vis`, `ty`, `path`, `expr`, `stmt`, `pat` and
   `pat_param`. A rule does not match where rustc does not start its fragment (as `+` for an
-  `expr`, `&` for a `path`). Otherwise a `ty`, `path`, `expr`, `stmt` or `pat` is read by a
+  `expr`, `&` for a `path`). A `vis` takes the group after `pub` only if it is `(crate)`,
+  `(self)`, `(super)` or `(in path)`. Otherwise a `ty`, `path`, `expr`, `stmt` or `pat` is read by a
   sub-grammar of Rust that takes only the tokens rustc takes, and ends only before a token
   where rustc ends it in every edition (as the name `b` after `a`, or `,` after an `expr`).
   Where the reader cannot tell, the call is not expanded at all, because a guess can select

@@ -495,13 +495,16 @@ fn fragment_len(frag: Frag, toks: &[Tt], pos: usize, unsure: &Cell<bool>) -> Opt
             if !tok.is_some_and(|t| t.is("pub")) {
                 return Some(0);
             }
-            let restricted = toks
-                .get(pos + 1)
-                .and_then(|t| t.group('('))
-                .is_some_and(|g| {
-                    g.first()
-                        .is_some_and(|t| ["crate", "self", "super", "in"].iter().any(|s| t.is(s)))
-                });
+            // `pub(crate)`, `pub(self)`, `pub(super)` and `pub(in path)`. rustc reads any other
+            // group, such as the `(crate::A)` of a tuple struct field, as not part of it.
+            let restricted =
+                toks.get(pos + 1)
+                    .and_then(|t| t.group('('))
+                    .is_some_and(|g| match g {
+                        [t] => ["crate", "self", "super"].iter().any(|s| t.is(s)),
+                        [t, _, ..] => t.is("in"),
+                        [] => false,
+                    });
             Some(if restricted { 2 } else { 1 })
         }
         Frag::Ty | Frag::Path | Frag::Expr | Frag::Stmt | Frag::Pat | Frag::PatParam => {
