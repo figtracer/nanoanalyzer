@@ -770,7 +770,7 @@ impl Build {
     fn variant(&mut self, node: &SyntaxNode) {
         let name = ast::Variant::cast(node.clone()).and_then(|v| v.name());
         if let Some(name) = name {
-            let sym = self.sym(&name.text());
+            let sym = self.sym(name.text().as_ref());
             let unit = self.top().unit;
             self.out.variants.push((sym, unit));
         }
@@ -917,10 +917,11 @@ impl Build {
             }
             K::IDENT if self.attr != Some(false) => self.ident(t, at),
             K::IMPL_KW if self.trees > 0 => self.flag(HAS_IMPL),
-            K::DOLLAR if self.trees > 0 => {
-                if prev_token(t).is_some_and(|b| declares(b.kind(), b.text())) {
-                    self.flag(DECLARES_ARG);
-                }
+            K::DOLLAR
+                if self.trees > 0
+                    && prev_token(t).is_some_and(|b| declares(b.kind(), b.text())) =>
+            {
+                self.flag(DECLARES_ARG)
             }
             _ => {}
         }
