@@ -126,8 +126,8 @@ fn close_of(open: char) -> char {
 /// Punctuation that the lexer splits into single characters inside a token tree, glued back
 /// when the characters touch.
 const JOINED: &[&str] = &[
-    "::", "=>", "->", "..", "...", "..=", "==", "!=", "<=", ">=", "&&", "||", "<<", ">>", "+=",
-    "-=", "*=", "/=", "%=", "^=", "&=", "|=", "<<=", ">>=",
+    "::", "=>", "->", "<-", "..", "...", "..=", "==", "!=", "<=", ">=", "&&", "||", "<<", ">>",
+    "+=", "-=", "*=", "/=", "%=", "^=", "&=", "|=", "<<=", ">>=",
 ];
 
 /// The tokens inside a `TOKEN_TREE` node, without its delimiters. Doc comments are kept, other
@@ -573,10 +573,11 @@ fn cannot_begin(frag: Frag, t: &Tt) -> bool {
         return matches!(frag, Frag::Ty | Frag::Path);
     }
     let s = text.as_str();
-    // Punctuation that starts no fragment.
+    // Punctuation that starts no fragment. `<-` is one token, which rustc splits only where
+    // generic arguments open, as in `Foo<-1>`.
     const PUNCT: &[&str] = &[
         ",", ";", "=>", "=", "+", "/", "%", "^", "==", "!=", "<=", ">", ">=", ">>", ".", "@", ":",
-        "+=", "-=", "*=", "/=", "%=", "^=", "&=", "|=", "<<=", ">>=", "->",
+        "+=", "-=", "*=", "/=", "%=", "^=", "&=", "|=", "<<=", ">>=", "->", "<-",
     ];
     // Reserved words that start no expression and no type, in every edition.
     const WORDS: &[&str] = &[
@@ -914,7 +915,7 @@ impl<'a> Reader<'a> {
                 if self.is("<<") {
                     // Generic arguments that start with a qualified path.
                     return None;
-                } else if self.is("<") {
+                } else if self.is("<") || self.is("<-") {
                     self.generic_args()?;
                 } else if self.group(0, '(') {
                     // `Fn(A, B) -> C`.
@@ -924,7 +925,7 @@ impl<'a> Reader<'a> {
                     }
                 }
             }
-            if self.is("::") && self.is_at(1, "<") {
+            if self.is("::") && (self.is_at(1, "<") || self.is_at(1, "<-")) {
                 self.i += 1;
                 self.generic_args()?;
             }
@@ -937,7 +938,15 @@ impl<'a> Reader<'a> {
 
     fn generic_args(&mut self) -> Option<()> {
         self.deeper(|r| {
-            if !r.eat("<") {
+            // rustc splits a `<-` that opens generic arguments, as in `Foo<-1>`.
+            if r.eat("<-") {
+                if !r.eat_if(literal) {
+                    return None;
+                }
+                if !r.eat(",") {
+                    return r.close();
+                }
+            } else if !r.eat("<") {
                 return None;
             }
             loop {
@@ -1203,7 +1212,7 @@ impl<'a> Reader<'a> {
                 let field = self.peek(1)?;
                 if name(field) {
                     self.i += 2;
-                    if self.is("::") && self.is_at(1, "<") {
+                    if self.is("::") && (self.is_at(1, "<") || self.is_at(1, "<-")) {
                         self.i += 1;
                         self.generic_args()?;
                     }
