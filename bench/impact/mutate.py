@@ -126,7 +126,7 @@ def listed(repo, env, expr):
     p = sh(["cargo", "nextest", "list", "--workspace", "-E", expr, "--message-format", "json"],
            repo, env)
     if p.returncode != 0:
-        sys.exit(f"nextest list -E {expr}: {p.stderr.decode(errors='replace')[-3000:]}")
+        sys.exit(f"nextest list -E {expr}: {p.stderr.decode(errors="replace")[:6000]}")
     data = json.loads(p.stdout)
     selected, every = set(), set()
     for bid, s in data["rust-suites"].items():
