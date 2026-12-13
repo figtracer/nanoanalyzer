@@ -451,3 +451,18 @@ fn a_same_size_edit_in_the_second_of_the_index_is_seen() {
     let out = repo.run(&["tests", "HEAD"]);
     assert!(out.contains("tests::uses_b"), "{out}");
 }
+
+#[test]
+fn a_doc_test_from_an_included_file_is_selected_with_its_item() {
+    let lib = "#[doc = include_str!(\"../docs/a.md\")]\npub fn a() -> u32 { 1 }\n\n/// ```\n/// assert_eq!(k::b(), 2);\n/// ```\npub fn b() -> u32 { 2 }\n";
+    let doc = "Adds one.\n\n```\nassert_eq!(k::a(), 1);\n```\n";
+    let files = [
+        ("Cargo.toml", MANIFEST),
+        ("src/lib.rs", lib),
+        ("docs/a.md", doc),
+    ];
+    // The item's body changes: the doc test calls it.
+    let repo = Repo::new(&files);
+    repo.commit(&[("src/lib.rs", &lib.replace("{ 1 }", "{ 1 + 0 }"))]);
+    assert_eq!(cargo_lines(&repo), ["cargo test -p k --doc -- 'a'"]);
+}
