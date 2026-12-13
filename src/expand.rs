@@ -416,8 +416,7 @@ impl Matcher {
                 for t in &toks[pos..pos + len] {
                     t.write(&mut text);
                 }
-                // The text keeps the space after its last token, as between the tokens of a
-                // `$($t:tt)*` repetition.
+                // The text keeps the space after its last token: see [`Expansion`].
                 let mut b = b;
                 b.insert(name.clone(), Bind::One(text.into()));
                 self.seq(rest, toks, pos + len, b, k)
@@ -1440,11 +1439,40 @@ pub(crate) fn bare(name: &str) -> &str {
     name.strip_prefix("r#").unwrap_or(name)
 }
 
+/// The text of an expansion while [`transcribe`] writes it.
+struct Expansion {
+    text: String,
+    /// The last token is the last one of a binding, and a space came after it in the call.
+    /// The space is written only before another binding, so that the tokens of a `$($t)*`
+    /// keep the layout of the call. Before a token of the transcriber it would put the layout
+    /// of the call into the signature of an item: `fn $n()` would be `fn a ()` for
+    /// `m!(a => 1)`.
+    call_space: bool,
+}
+
+impl Expansion {
+    /// The text, to append a token of the transcriber to it.
+    fn own(&mut self) -> &mut String {
+        self.call_space = false;
+        &mut self.text
+    }
+
+    /// Appends the text of a binding.
+    fn bound(&mut self, text: &str) {
+        if self.call_space {
+            self.text.push(' ');
+        }
+        let tokens = text.strip_suffix(' ');
+        emit(&mut self.text, tokens.unwrap_or(text));
+        self.call_space = tokens.is_some();
+    }
+}
+
 /// Writes the transcriber with the bindings substituted.
-fn transcribe(tts: &[Tt], b: &Binds, out: &mut String) -> Option<()> {
-    let space = |out: &mut String, t: &Tt| {
+fn transcribe(tts: &[Tt], b: &Binds, out: &mut Expansion) -> Option<()> {
+    let space = |out: &mut Expansion, t: &Tt| {
         if t.space() {
-            out.push(' ');
+            out.own().push(' ');
         }
     };
     let mut i = 0;
@@ -1453,12 +1481,12 @@ fn transcribe(tts: &[Tt], b: &Binds, out: &mut String) -> Option<()> {
         if !t.is("$") {
             match t {
                 Tt::Group { open, inner, .. } => {
-                    out.push(*open);
+                    out.own().push(*open);
                     transcribe(inner, b, out)?;
-                    out.push(close_of(*open));
+                    out.own().push(close_of(*open));
                     space(out, t);
                 }
-                leaf => leaf.write(out),
+                leaf => leaf.write(out.own()),
             }
             i += 1;
             continue;
@@ -1466,10 +1494,11 @@ fn transcribe(tts: &[Tt], b: &Binds, out: &mut String) -> Option<()> {
         match tts.get(i + 1) {
             Some(var @ Tt::Leaf { text: name, .. }) => {
                 match (name.as_str(), b.get(bare(name))) {
-                    ("crate", _) => emit(out, "crate"),
-                    (_, Some(Bind::One(text))) => emit(out, text),
+                    ("crate", _) => emit(out.own(), "crate"),
+                    (_, Some(Bind::One(text))) => out.bound(text),
                     (_, Some(Bind::Many(_) | Bind::Seq(_))) => return None,
                     (_, None) => {
+                        let out = out.own();
                         out.push('$');
                         out.push_str(name);
                     }
@@ -1504,6 +1533,7 @@ fn transcribe(tts: &[Tt], b: &Binds, out: &mut String) -> Option<()> {
                     if j > 0
                         && let Some(s) = &sep
                     {
+                        let out = out.own();
                         emit(out, s);
                         out.push(' ');
                     }
@@ -1517,7 +1547,7 @@ fn transcribe(tts: &[Tt], b: &Binds, out: &mut String) -> Option<()> {
                 i += 2 + used;
             }
             _ => {
-                out.push('$');
+                out.own().push('$');
                 i += 1;
             }
         }
@@ -1954,9 +1984,12 @@ impl MacroRules {
                 return None;
             }
             if let Some(b) = found {
-                let mut out = String::new();
+                let mut out = Expansion {
+                    text: String::new(),
+                    call_space: false,
+                };
                 transcribe(transcriber, &materialize(b), &mut out)?;
-                return Some(out);
+                return Some(out.text);
             }
             if m.steps.get() > STEP_BUDGET {
                 return None;
