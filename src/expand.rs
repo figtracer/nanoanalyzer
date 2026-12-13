@@ -685,10 +685,15 @@ fn desugar_docs(toks: Vec<Tt>) -> Vec<Tt> {
     out
 }
 
-fn has_c_string(toks: &[Tt]) -> bool {
+/// Whether a token is lexed one way before edition 2021 and another from it: a C string
+/// `c"s"` is the name `c` and a string before, a raw lifetime `'r#a` is `'r`, `#` and `a`,
+/// and `k#fn` is `k`, `#` and `fn`.
+fn edition_lexed(toks: &[Tt]) -> bool {
     toks.iter().any(|t| match t {
-        Tt::Leaf { kind, .. } => *kind == SyntaxKind::C_STRING,
-        Tt::Group { inner, .. } => has_c_string(inner),
+        Tt::Leaf { kind, text, .. } => {
+            *kind == SyntaxKind::C_STRING || text.starts_with("'r#") || text.starts_with("k#")
+        }
+        Tt::Group { inner, .. } => edition_lexed(inner),
     })
 }
 
@@ -1523,8 +1528,8 @@ impl MacroRules {
         // `outline::parse` runs on a thread whose stack holds it.
         let toks = desugar_docs(token_trees(args));
         let toks = toks.as_slice();
-        // Before edition 2021, `c"s"` is the name `c` and a string, and the edition is unknown.
-        if has_c_string(toks) {
+        // The edition is unknown.
+        if edition_lexed(toks) {
             return None;
         }
         let n = toks.len();
