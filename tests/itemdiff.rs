@@ -1638,3 +1638,41 @@ fn a_matcher_with_a_token_that_the_editions_lex_apart_is_not_matched() {
                (c\"x\") => { pub struct Two; };\n}\nm!(a);\n";
     assert_eq!(generated(src), ["One"]);
 }
+
+#[test]
+fn a_macro_whose_transcriber_rustc_rejects_is_not_expanded() {
+    // rustc 1.98 rejects each of these definitions in editions 2015 to 2024 when it reads the
+    // transcriber of the second rule, so the call does not expand, though it takes the first
+    // rule. `$$` and `${..}` are unstable there.
+    for body in [
+        // A repetition without an operator, or `?` with a separator.
+        "$(a)",
+        "$(a) () *",
+        "($(a))",
+        "$(a),?",
+        // `$` before a token that is not a name, `(` or `{`.
+        "$[a]",
+        "$ +",
+        "$ 1",
+        "$'a",
+        "$($x $[a])*",
+        // Metavariable expressions.
+        "$$",
+        "${count($x)}",
+        "${x}",
+    ] {
+        let src = format!(
+            "macro_rules! m {{\n    () => {{ pub struct One; }};\n    \
+             ($($x:ident)+) => {{ {body} }};\n}}\nm!();\n"
+        );
+        assert_eq!(generated(&src), Vec::<String>::new(), "{body}");
+    }
+    // rustc 1.98 accepts these, and the call defines `One`.
+    for body in ["$", "$y $", "$(a)*", "$(a) x *", "$(a) $ *", "$($x)?", "$_"] {
+        let src = format!(
+            "macro_rules! m {{\n    () => {{ pub struct One; }};\n    \
+             ($($x:ident)+) => {{ {body} }};\n}}\nm!();\n"
+        );
+        assert_eq!(generated(&src), ["One"], "{body}");
+    }
+}
