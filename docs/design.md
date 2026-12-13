@@ -546,6 +546,13 @@ macOS does not enforce `ulimit -v`, so that column runs on Linux only.
   selects the package and its dependents, or every package for the workspace manifest.
 - `impact` lists items, not crates: a change that only a whole-package rule covers shows no
   reached items.
+- `context` counts 4 bytes as a token. Code in model tokenizers runs near 3 to 4 bytes a
+  token, so a budget can hold up to about a third more real tokens than it says.
+- `context` lists the callees that `callees` resolves. A method call with no exact answer is
+  left out, and a call through a trait names the trait's method, not the impl it runs. A
+  function declared inside another is part of that one's source; its own calls are not listed.
+- `mcp` serves one repository per process, one request at a time, and keeps its memory: a
+  record cache of 256 MiB and the last 2 revisions, about 400 MB resident on reth.
 
 ## Milestones
 

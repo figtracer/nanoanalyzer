@@ -254,6 +254,74 @@ Parsing follows the distinct blobs. Nodes and name records grow about 1.2 MB a r
 while outlines grow 80 KB: each changed directory stores summaries of its whole subtree. A
 cold reth index wrote 19.6 MB and peaked at 46 MB RSS.
 
+## MCP and context
+
+`context` against sem 0.30.1's context (`sem_find`, mode `context`), both over MCP, at the
+same token budgets (`bench/mcp/score.py`). 30 functions per repository, truth from
+rust-analyzer SCIP; mean recall per function.
+
+| Repository, budget | Callers nano | Callers sem | Callees nano | Callees sem | Tokens nano | Tokens sem |
+| --- | --- | --- | --- | --- | --- | --- |
+| axum, 2000 | **0.78** | 0.68 | 0.59 | **0.80** | 1665 | 980 |
+| axum, 8000 | **0.82** | 0.69 | 0.59 | **0.80** | 6209 | 1368 |
+| tokio, 2000 | **0.57** | 0.29 | **0.62** | 0.33 | 1680 | 294 |
+| tokio, 8000 | **0.57** | 0.29 | **0.62** | 0.33 | 5818 | 357 |
+| ripgrep, 2000 | **0.85** | 0.76 | 0.90 | **0.97** | 1771 | 1083 |
+| ripgrep, 8000 | **0.85** | 0.79 | 0.90 | **0.97** | 6350 | 1425 |
+
+Both found the target's source for every function, except sem for 1 tokio function it could
+not find.
+
+Tests that fail when a function is mutated (the mutants of [impact and
+tests](#impact-and-tests) whose function is not a test):
+
+| Repository, budget | Mutants with a failing test named, nano | sem | Failing tests named, nano | sem |
+| --- | --- | --- | --- | --- |
+| axum, 2000 | **5 of 6** | 2 of 6 | **24%** of 870 | 0.2% |
+| axum, 8000 | **5 of 6** | 1 of 6 | **67%** | 0.1% |
+| ripgrep, 2000 | **17 of 21** | 1 of 21 | **38%** of 2509 | 0.04% |
+| ripgrep, 8000 | **19 of 21** | 1 of 21 | **52%** | 0.04% |
+
+Latency per call, ms, p50 / p99 (one server per budget; the first call, which builds the
+store or the index, apart):
+
+| Repository | `callers` nano | sem | context nano | sem | First call nano | sem | Server start nano | sem |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| axum | **0.18** / 18 | 7.1 / 16 | 27 / 368 | **0.6** / 130 | **85** | 160 | **16** | 553 |
+| tokio | **0.40** / 31 | 9.4 / 35 | 92 / 974 | **1.2** / 317 | **212** | 315 | **17** | 555 |
+| ripgrep | **0.14** / 12 | 6.2 / 11 | 35 / 260 | **1.1** / 639 | **56** | 161 | **16** | 553 |
+
+sem answers its context from a graph in memory; `context` walks the tests' graph for each
+call, which is where its tests and farther callers come from. sem's first context of an
+entity in a session is its full answer; a repeat is one line, so each budget had its own
+session.
+
+`mcp` on reth (76bed73b, 1402 `.rs` files), warm store, one session, 20 functions, each call
+twice; ms for the second (`bench/mcp/latency.py`, load 1.1):
+
+| Tool | p50 | p99 |
+| --- | --- | --- |
+| `defs`, `outline` | 0.17 | 0.6 |
+| `refs`, `callers`, `callees` | 0.24 to 0.47 | 3.2 |
+| `context` | 193 | 207 |
+| `item_diff` (`HEAD~1..3`) | 29 | 30 |
+| `tests` (`HEAD~1..3`) | 557 | 560 |
+
+Peak RSS 390 MB. The first `context` of the session took 0.97 s and the first `tests` 1.13 s:
+they load the marks of the revision, which later calls reuse.
+
+Method: Apple M5 Pro, release build, load under 2.2. nanoanalyzer at
+the commit of [na-mcp](proofs/na-mcp.md); sem 0.30.1 (macOS arm64 binary, sha256
+`feeae479bbac6d6169c66d8d04d2ed89f03306fa7be8b7271e343707d76ebd75`), telemetry and update
+checks off, its own home directory. Truth callers are the functions around SCIP references to
+the function, `use` lines left out; truth callees are the repository functions that SCIP
+references inside its range. A context holds one when it names a function of that name in
+that file: sem gives no lines, so this rule is the same for both, and for nanoanalyzer a
+source block that holds the line counts too. sem is asked by name and file, and once more
+for the nearest candidate when the name is ambiguous. A failing test counts when the context
+names it, or lists a `tests` filter that selects it. Tokens are bytes / 4 for both.
+`python3 bench/mcp/score.py --repo R --scip R.scip --name R [--sem BIN] --check`.
+
 ## swarm
 
 `swarm` against `git merge-tree` on 928 pairs of reth PRs that were open at the same time

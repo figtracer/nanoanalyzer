@@ -1,7 +1,7 @@
 # Commands
 
 ```text
-nanoanalyzer [-C <repo>] [--stats] [--format text|json] <command> [args]
+nanoanalyzer [-C <repo>] [--stats] [--format text|json] [--budget N] <command> [args]
 ```
 
 `<rev>` is any git revision of the repository in `-C` (default: the current directory). Each
@@ -28,6 +28,8 @@ in `git log`, but object contents are read without them.
 | `impact <from>..<to>` | The items that changed, and every item that can reach one, with its first step there, certain or possible. See [impact and tests](#impact-and-tests). |
 | `tests <from>..<to>` | The tests that can reach a changed item, whole packages for changes that items do not show, a nextest filter and `cargo test` commands. |
 | `swarm <base> [<ref>...] [--refs <pattern>]` | For each branch, the item-diff from its merge base with `<base>`; the items that two branches change; collisions; a merge order. `--refs` takes a `git for-each-ref` pattern, such as `'refs/heads/agent/*'`, and can repeat. See [swarm output](#swarm-output). |
+| `context <rev> <target>` | What an edit of an item needs, in `--budget` tokens (default 8000): its source, the signatures of its callees, the types it names and its callers, the tests that reach it, the commits that changed it, then possible callers and tests. `<target>` is an item, `<path>:<line>`, or `<from>..<to>` for the items that a range changed. See [context](#context). |
+| `mcp` | Serves the commands as tools of an MCP server over stdio. See [mcp](#mcp). |
 
 `--stats` prints the derivation work to stderr: blobs parsed and reused, symbol tree nodes built
 and reused. For `item-diff` it also prints how many git trees (`nodes read`) and outlines the
@@ -49,8 +51,12 @@ removed and an added file that it held at once to pair renamed files.
 For the same store contents and arguments, every number is the same on every run, except
 the parse processes: a cold derivation parses in one process per CPU, at most 8.
 
+`--budget N` cuts the text output of any command to N tokens at a line, and ends it with one
+line that starts with `# budget: cut`. A token is 4 bytes, rounded up: a deterministic
+estimate, near what model tokenizers give for code. `context` cuts at its entries instead.
+
 `--format json` prints one JSON object on one line for `index`, `defs`, `refs`, `callers`,
-`callees`, `item-diff`, `swarm`, `impact` and `tests`.
+`callees`, `item-diff`, `swarm`, `impact`, `tests` and `context`.
 See [JSON output](#json-output). Other commands reject it.
 
 On an error, a command prints one line that starts with `nanoanalyzer: ` to stderr and exits
@@ -381,6 +387,67 @@ and `hits`; the others have `item` and `targets`, and `callers` and `refs --reso
  "unknown":[{"path":"src/lib.rs","line":9,"col":13,"reason":"macro arguments"}],
  "external":0,"stats":{"facts_parsed":0,"facts_reused":1}}
 ```
+
+## context
+
+```text
+$ nanoanalyzer --budget 300 context HEAD axum/src/extract/multipart.rs:240
+# context HEAD: 1 targets, 5 entries (215 tokens) in a budget of 300; left out 719 entries (34068 tokens)
+## MultipartError::from_multer  axum/src/extract/multipart.rs:240
+    fn from_multer(multer: multer::Error) -> Self {
+        Self { source: multer }
+    }
+## callers
+  axum::extract::multipart::Multipart::next_field  (fn, axum/src/extract/multipart.rs:108)  `pub async fn next_field(&mut self) -> Result<Option<Field<'_>>, MultipartError>`  names it as a value at 113:38
+  ...
+# left out: 11 callers, 511 possible callers, 197 possible tests; raise the budget for them
+```
+
+Each entry is whole: the source of a target (or its signature alone when the source does not
+fit), one callee, type or caller with its signature and the places of the calls, one test
+with the chain from it to the target, one commit. Entries rank certain before possible, then
+by steps from the target, then by section: source, callees, types, callers, tests, history.
+The budget keeps entries in that order and skips one that does not fit; the last line counts
+what it left out, by section. The same rules give the same entries on every run.
+
+- Callers are the exact callers of `callers`, and the functions that name the target as a
+  value (`map(f)`); farther callers come from the walk of `tests`, up to 8 steps, with the
+  next step on the way.
+- Tests are the tests of `tests` for a change of the target's body, with their chains.
+- History is the last 5 commits that changed the target's file and the target, newest first,
+  with the parts that changed.
+- Possible callers are the sites with no exact answer, and units up to 2 steps away that the
+  walk reaches without an exact chain.
+
+JSON: `rev`, `target`, `budget`, `tokens`, `entries` (each with `section`, `distance`, `item`,
+`path`, `line`, `tokens` and `text`), and `left_out` (`entries`, `tokens`, and `sections`,
+the count per section).
+
+## mcp
+
+`nanoanalyzer -C <repo> mcp` serves MCP (protocol 2025-06-18, also 2025-03-26 and
+2024-11-05) over stdio: one JSON-RPC 2.0 message per line in, one answer per line out, nothing
+else on stdout. It answers `initialize`, `ping`, `tools/list` and `tools/call`; other methods
+get `-32601`, calls before `initialize` get `-32002`, a line that is not JSON gets `-32700`,
+and a batch or a message over 16 MiB gets `-32600`. Notifications get no answer.
+
+The tools are the commands, with the same names (`item-diff` is `item_diff`) and the same
+output: `context`, `defs`, `refs`, `callers`, `callees`, `outline`, `symbols`, `item_diff`,
+`impact`, `tests` and `swarm`. Each takes `rev` (default `HEAD`) where the command does,
+`format` (`text` or `json`) and `budget` (text only; default 8000 tokens). A command that
+fails gives a result with `isError` and the error line.
+
+One process serves one repository. It keeps the records it read in memory (256 MiB, all
+dropped when full) and the last 2 revisions it loaded, so a second call on a revision reads
+no record from disk and builds nothing again. With `NANOANALYZER_COUNTERS=1`, each call prints
+its counters to stderr, and a second line:
+
+```text
+counters: cache hits 276 (8012345 bytes), held 1402 records (41000000 bytes), evictions 0; revisions loaded 1, reused 3; walks built the uses of 812 names
+```
+
+Cache hits and evictions are this call's; records held, revisions loaded and reused, and the
+names whose uses the walks built are totals since the server started.
 
 ## Store
 
