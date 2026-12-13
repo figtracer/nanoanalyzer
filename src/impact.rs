@@ -17,7 +17,7 @@
 //! model does not hold (manifests, build scripts, other files, file-level code, procedural
 //! macros) selects whole packages.
 
-use std::io;
+use std::{io, mem::take};
 
 use crate::{
     facts::{NONE, Recv},
@@ -89,6 +89,8 @@ pub struct Side {
     doc_names: Vec<(u64, u32)>,
     /// `(path, global unit)` of each such file, sorted.
     doc_paths: Vec<(String, u32)>,
+    /// What the walks of this side have built: kept for the next walk.
+    tables: Tables,
     /// The `#[doc = ..]` units whose file is not known: their code may name anything.
     open_docs: Vec<u32>,
 }
@@ -461,6 +463,7 @@ impl Side {
             calls: Vec::new(),
             doc_names: Vec::new(),
             doc_paths: Vec::new(),
+            tables: Tables::default(),
             open_docs: Vec::new(),
         };
         side.index();
@@ -1045,6 +1048,14 @@ const OPERATORS: [&str; 30] = [
 /// The walk of one side: the caches that it fills as it goes.
 struct Walk<'a> {
     side: &'a Side,
+    t: Tables,
+    out: Reached,
+}
+
+/// What a walk asks of a side, built on first use. It depends on the side alone, so the walks
+/// of one side share it: a session that walks a revision again builds none of it again.
+#[derive(Default)]
+struct Tables {
     /// For each file that was asked, `(offset, site, segment)` of each site segment, sorted.
     site_at: Vec<Option<Vec<(u32, u32, u32)>>>,
     /// For each file that was asked, its tokens by offset.
@@ -1058,21 +1069,23 @@ struct Walk<'a> {
     /// `(package, units)`: the expansion sites of each procedural macro package that was
     /// asked.
     expansions: Vec<(u32, Vec<u32>)>,
-    out: Reached,
 }
 
 impl<'a> Walk<'a> {
-    fn new(side: &'a Side) -> Walk<'a> {
+    fn new(side: &'a Side, mut t: Tables) -> Walk<'a> {
         let files = side.world.files().len();
         let units = side.units() as usize;
+        if t.site_at.len() != files {
+            t = Tables {
+                site_at: vec![None; files],
+                by_at: vec![None; files],
+                readers: vec![None; files],
+                ..Tables::default()
+            };
+        }
         Walk {
             side,
-            site_at: vec![None; files],
-            by_at: vec![None; files],
-            occs: Vec::new(),
-            foreign: None,
-            readers: vec![None; files],
-            expansions: Vec::new(),
+            t,
             out: Reached {
                 level: vec![Level::No; units],
                 next: vec![NONE; units],
@@ -1085,7 +1098,7 @@ impl<'a> Walk<'a> {
     /// The site segment at an offset of a file, if there is one.
     fn site(&mut self, file: u32, at: u32) -> Option<(u32, u32)> {
         let side = self.side;
-        let table = self.site_at[file as usize].get_or_insert_with(|| {
+        let table = self.t.site_at[file as usize].get_or_insert_with(|| {
             let (facts, m) = (side.world.facts(file), side.marks(file));
             let mut table = Vec::new();
             for (i, site) in facts.sites.iter().enumerate() {
@@ -1151,8 +1164,8 @@ impl<'a> Walk<'a> {
 
     /// The uses of a name in every file: the index of its entry in `occs`.
     fn occs(&mut self, name: u64) -> usize {
-        let i = self.occs.partition_point(|o| o.0 < name);
-        if self.occs.get(i).is_some_and(|o| o.0 == name) {
+        let i = self.t.occs.partition_point(|o| o.0 < name);
+        if self.t.occs.get(i).is_some_and(|o| o.0 == name) {
             return i;
         }
         self.out.counters.names += 1;
@@ -1216,14 +1229,14 @@ impl<'a> Walk<'a> {
                 }
             }
         }
-        self.occs.insert(i, (name, list));
+        self.t.occs.insert(i, (name, list));
         i
     }
 
     /// The tokens of a file from `from` to `to`, by offset.
     fn toks_in(&mut self, file: u32, from: u32, to: u32) -> Vec<marks::Tok> {
         let side = self.side;
-        let toks = self.by_at[file as usize].get_or_insert_with(|| {
+        let toks = self.t.by_at[file as usize].get_or_insert_with(|| {
             let mut toks = side.marks(file).toks.clone();
             toks.sort_unstable_by_key(|t| t.at);
             toks
@@ -1360,8 +1373,8 @@ impl<'a> Walk<'a> {
         for (name, own) in names {
             for spelling in side.spellings(name) {
                 let i = self.occs(spelling);
-                for k in 0..self.occs[i].1.len() {
-                    let occ = self.occs[i].1[k];
+                for k in 0..self.t.occs[i].1.len() {
+                    let occ = self.t.occs[i].1[k];
                     if occ.pred == unit || (!own && occ.local) {
                         continue;
                     }
@@ -1402,16 +1415,16 @@ impl<'a> Walk<'a> {
                     match written {
                         Some(_) if !in_tokens => {}
                         Some(package) => {
-                            let i = match self.expansions.iter().position(|e| e.0 == package) {
+                            let i = match self.t.expansions.iter().position(|e| e.0 == package) {
                                 Some(i) => i,
                                 None => {
                                     let sites = side.expansion_sites(package);
-                                    self.expansions.push((package, sites));
-                                    self.expansions.len() - 1
+                                    self.t.expansions.push((package, sites));
+                                    self.t.expansions.len() - 1
                                 }
                             };
                             // The code it writes names what the caller's crate sees.
-                            let sites = self.expansions[i].1.iter();
+                            let sites = self.t.expansions[i].1.iter();
                             // A unit already reached gains nothing from a possible step.
                             let level = &self.out.level;
                             let seen = sites.filter(|&&s| {
@@ -1427,7 +1440,7 @@ impl<'a> Walk<'a> {
         }
         // A file in no crate is compiled or read by the units that name it.
         if side.crates_of(file).next().is_none() {
-            let readers = self.readers[file as usize].get_or_insert_with(|| side.readers(file));
+            let readers = self.t.readers[file as usize].get_or_insert_with(|| side.readers(file));
             out.extend(readers.iter().map(|&r| (r, Step::Reads, false)));
         }
         // Documentation from a file that was not found may name anything.
@@ -1472,7 +1485,7 @@ impl<'a> Walk<'a> {
             _ => {}
         }
         if u.flags & marks::NO_MANGLE != 0 {
-            let foreign = self.foreign.get_or_insert_with(|| {
+            let foreign = self.t.foreign.get_or_insert_with(|| {
                 (0..side.units())
                     .filter(|&g| side.unit(g).flags & marks::FOREIGN != 0)
                     .collect()
@@ -1483,7 +1496,8 @@ impl<'a> Walk<'a> {
 
     /// Walks backward from the seeds. A unit is expanded at most twice: when it is first
     /// reached, and when a certain chain reaches a unit that was possible.
-    fn run(mut self, seeds: &[Seed]) -> Reached {
+    /// What the seeds reach, and the tables for the next walk of the side.
+    fn run(mut self, seeds: &[Seed]) -> (Reached, Tables) {
         let mut queue: Vec<u32> = Vec::new();
         for s in seeds {
             let level = match s.why {
@@ -1514,7 +1528,7 @@ impl<'a> Walk<'a> {
                 }
             }
         }
-        self.out
+        (self.out, self.t)
     }
 }
 
@@ -1934,9 +1948,13 @@ impl Side {
 }
 
 impl Scoped {
-    pub fn walk(self) -> Cone {
-        let old = Walk::new(&self.sides.old).run(&self.old_seeds);
-        let new = Walk::new(&self.sides.new).run(&self.new_seeds);
+    pub fn walk(mut self) -> Cone {
+        let tables = take(&mut self.sides.old.tables);
+        let (old, tables) = Walk::new(&self.sides.old, tables).run(&self.old_seeds);
+        self.sides.old.tables = tables;
+        let tables = take(&mut self.sides.new.tables);
+        let (new, tables) = Walk::new(&self.sides.new, tables).run(&self.new_seeds);
+        self.sides.new.tables = tables;
         Cone {
             scoped: self,
             old,

@@ -798,14 +798,15 @@ impl Session {
             let l = self.loads.counters;
             eprintln!(
                 "counters: cache hits {} ({} bytes), held {} records ({} bytes), evictions {}; \
-                 revisions loaded {}, reused {}",
+                 revisions loaded {}, reused {}; walks built the uses of {} names",
                 io.cache_hits - io0.cache_hits,
                 io.cache_hit_bytes - io0.cache_hit_bytes,
                 io.cache_records,
                 io.cache_bytes,
                 io.cache_evictions - io0.cache_evictions,
                 l.built,
-                l.reused
+                l.reused,
+                l.walk_names
             );
         }
     }
@@ -817,11 +818,14 @@ enum Load {
     Side(Box<Side>),
 }
 
-/// How many revisions [`Loads`] built and how many it served from memory, since it started.
+/// How many revisions [`Loads`] built and how many it served from memory, and for how many
+/// names the walks built their uses, since it started. A side keeps those uses for its next
+/// walk.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct LoadCounters {
     pub built: u64,
     pub reused: u64,
+    pub walk_names: u64,
 }
 
 /// The revisions that recent commands loaded, by tree, oldest first. A load is a pure function
@@ -885,7 +889,9 @@ impl Loads {
 
     /// Holds the two sides of a finished walk again.
     pub fn give_back(&mut self, selection: Selection) {
-        let sides = selection.cone.scoped.sides;
+        let cone = selection.cone;
+        self.counters.walk_names += cone.old.counters.names + cone.new.counters.names;
+        let sides = cone.scoped.sides;
         for side in [sides.old, sides.new] {
             let tree = side.tree.clone();
             if !self.held.iter().any(|(t, _)| *t == tree) {
@@ -1328,7 +1334,7 @@ fn write_item_diff_text(out: &mut impl Write, diff: &ItemDiff) -> io::Result<()>
                     writeln!(out)?;
                 }
                 Change::Changed { old, new, .. } => {
-                    write!(out, "  ~ {} [{}]", label(new), changed_parts(c).join(", "))?;
+                    write!(out, "  ~ {} [{}]", label(new), c.parts().join(", "))?;
                     if old.signature != new.signature {
                         write!(out, "  `{}` -> `{}`", old.signature, new.signature)?;
                     }
@@ -1336,7 +1342,7 @@ fn write_item_diff_text(out: &mut impl Write, diff: &ItemDiff) -> io::Result<()>
                 }
                 Change::Moved { from, old, new, .. } => {
                     write!(out, "  > {}", label(new))?;
-                    let parts = changed_parts(c);
+                    let parts = c.parts();
                     if !parts.is_empty() {
                         write!(out, " [{}]", parts.join(", "))?;
                     }
@@ -1348,12 +1354,7 @@ fn write_item_diff_text(out: &mut impl Write, diff: &ItemDiff) -> io::Result<()>
                 Change::UseAdded(u) => writeln!(out, "  + use {}", use_text(u))?,
                 Change::UseRemoved(u) => writeln!(out, "  - use {}", use_text(u))?,
                 Change::UseChanged { old, new, .. } => {
-                    write!(
-                        out,
-                        "  ~ use {} [{}]",
-                        use_text(new),
-                        changed_parts(c).join(", ")
-                    )?;
+                    write!(out, "  ~ use {} [{}]", use_text(new), c.parts().join(", "))?;
                     if old.vis != new.vis {
                         write!(
                             out,
@@ -1438,7 +1439,7 @@ fn write_item_diff_json(
                         js(&old.signature),
                         new.line,
                         new.generated,
-                        js_list(changed_parts(c))
+                        js_list(c.parts())
                     ),
                     Change::Moved { from, old, new, .. } => format!(
                         "{{\"op\":\">\",{},\"from\":{},\"old_qualified_name\":{},\"signature\":{},\"old_signature\":{},\"line\":{},\"old_line\":{},\"generated\":{},\"changed\":{}}}",
@@ -1450,7 +1451,7 @@ fn write_item_diff_json(
                         new.line,
                         old.line,
                         new.generated,
-                        js_list(changed_parts(c))
+                        js_list(c.parts())
                     ),
                     Change::UseAdded(u) | Change::UseRemoved(u) => format!(
                         "{{\"op\":\"{}\",\"kind\":\"use\",\"path\":{},\"alias\":{},\"glob\":{},\"container\":{},\"line\":{},\"vis\":{}}}",
@@ -1471,7 +1472,7 @@ fn write_item_diff_json(
                         u.line,
                         js(&u.vis),
                         js(&old.vis),
-                        js_list(changed_parts(c))
+                        js_list(c.parts())
                     ),
                     Change::TopLevelAdded(t)
                     | Change::TopLevelRemoved(t)
@@ -2111,33 +2112,6 @@ fn status_str(s: &FileStatus) -> &'static str {
         FileStatus::Modified => "modified",
         FileStatus::Renamed { .. } => "renamed",
     }
-}
-
-/// The parts of a changed item that differ: `signature`, `body` and `attrs`, in that order.
-fn changed_parts(c: &Change) -> Vec<&'static str> {
-    let (signature, body, attrs) = match c {
-        Change::Changed {
-            signature,
-            body,
-            attrs,
-            ..
-        } => (signature, body, attrs),
-        Change::Moved {
-            signature, attrs, ..
-        }
-        | Change::UseChanged {
-            signature, attrs, ..
-        } => (signature, &false, attrs),
-        _ => return Vec::new(),
-    };
-    [
-        (*signature, "signature"),
-        (*body, "body"),
-        (*attrs, "attrs"),
-    ]
-    .into_iter()
-    .filter_map(|(on, s)| on.then_some(s))
-    .collect()
 }
 
 /// The `kind`, `name`, `qualified_name` and `container` members of an item, without braces.

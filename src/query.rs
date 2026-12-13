@@ -562,6 +562,36 @@ pub struct FileDiff {
     pub macros_changed: bool,
 }
 
+impl Change {
+    /// The parts of a changed item that differ: `signature`, `body` and `attrs`, in that
+    /// order. Empty for an added or removed item.
+    pub fn parts(&self) -> Vec<&'static str> {
+        let (signature, body, attrs) = match self {
+            Change::Changed {
+                signature,
+                body,
+                attrs,
+                ..
+            } => (signature, body, attrs),
+            Change::Moved {
+                signature, attrs, ..
+            }
+            | Change::UseChanged {
+                signature, attrs, ..
+            } => (signature, &false, attrs),
+            _ => return Vec::new(),
+        };
+        [
+            (*signature, "signature"),
+            (*body, "body"),
+            (*attrs, "attrs"),
+        ]
+        .into_iter()
+        .filter_map(|(on, s)| on.then_some(s))
+        .collect()
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ItemDiff {
     pub files: Vec<FileDiff>,

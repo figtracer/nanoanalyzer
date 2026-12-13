@@ -496,6 +496,23 @@ fn context_holds_what_an_edit_needs() {
 }
 
 #[test]
+fn context_lists_functions_named_as_values() {
+    let repo = Repo::new();
+    let lib = LIB.replace("s.w * 2", "s.w + s.w") + "\npub mod v;\n";
+    let v = "pub fn via_value() -> Option<u32> {\n    Some(&crate::Shape { w: 1 }).map(crate::helper)\n}\n";
+    repo.commit(&[("src/lib.rs", &lib), ("src/v.rs", v)], "v");
+    // `map(helper)` may call `helper`: the function that names it depends on it.
+    let text = repo.cli(&["context", "HEAD", "helper"]);
+    let caller = "  k::v::via_value  (fn, src/v.rs:1)  `pub fn via_value() -> Option<u32>`  \
+                  names it as a value at 2:45\n";
+    assert!(text.contains(caller), "{text}");
+    assert!(!text.contains("## possible callers"), "{text}");
+    let text = repo.cli(&["context", "HEAD", "via_value"]);
+    let callee = "## callees\n  k::helper  (fn, src/lib.rs:6)  `pub fn helper(s: &Shape) -> u32`  as a value\n";
+    assert!(text.contains(callee), "{text}");
+}
+
+#[test]
 fn context_cuts_whole_entries_to_the_budget() {
     let repo = Repo::new();
     let full = repo.cli(&["--format", "json", "context", "HEAD", "helper"]);
@@ -842,7 +859,8 @@ fn warm_calls_reuse_records_and_revisions() {
         "{}",
         calls[3].1
     );
-    // The second context reads no record from disk either.
+    // The second context reads no record from disk either, and its walk builds the uses of
+    // no name again: the side kept them.
     assert!(
         calls[5]
             .0
@@ -850,6 +868,12 @@ fn warm_calls_reuse_records_and_revisions() {
         "{}",
         calls[5].0
     );
+    let names = |line: &str| -> u64 {
+        let n = line.split("walks built the uses of ").nth(1).expect(line);
+        n.trim_end_matches(" names").parse().expect(line)
+    };
+    assert!(names(calls[4].1) > 0, "{}", calls[4].1);
+    assert_eq!(names(calls[5].1), names(calls[4].1), "{}", calls[5].1);
 }
 
 #[test]

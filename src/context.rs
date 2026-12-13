@@ -14,9 +14,10 @@ use crate::{
     facts::SiteKind,
     impact::{Level, Side},
     json::js,
-    outline::{Item, Kind},
+    layout,
+    outline::{Item, Kind, Outline},
     query::{self, Change},
-    resolve::{DefId, Outcome, World},
+    resolve::{DefId, Outcome, Reason, World},
     source::ObjectId,
 };
 
@@ -353,8 +354,16 @@ impl Found {
                     continue;
                 }
                 let distance = depth(&reached.next, unit);
+                // Possible callers spread wide; only the near ones are worth a place.
+                let far = match level {
+                    Level::Certain => MAX_DISTANCE,
+                    _ => 2,
+                };
+                if !(2..=far).contains(&distance) {
+                    continue;
+                }
                 let path = side.unit_path(unit);
-                if !(2..=MAX_DISTANCE).contains(&distance) || listed.contains(&path) {
+                if listed.contains(&path) {
                     continue;
                 }
                 let place = format!("{}:{}", side.path_of(unit), side.unit_line(unit));
@@ -381,8 +390,19 @@ impl Found {
         }
         s.loads.give_back(selection);
         for f in &self.focus {
-            if let Some(it) = &f.item {
-                history(s, &self.rev, &f.path, it, &mut entries)?;
+            if let Some(it) = &f.item
+                && let Err(e) = history(s, &self.rev, &f.path, it, &mut entries)
+            {
+                // The history is a help, not the answer: say why it is missing.
+                entries.push(Entry {
+                    section: Section::History,
+                    distance: 2,
+                    item: it.qualified_name(),
+                    path: f.path.clone(),
+                    line: it.line,
+                    text: format!("unavailable: {e}"),
+                    short: None,
+                });
             }
         }
         Ok(Gathered {
@@ -463,39 +483,65 @@ fn related(s: &mut Session, world: &World, id: DefId, entries: &mut Vec<Entry>) 
             push(s, entries, Section::Callees, t, String::new())?;
         }
     }
-    let mut types = Vec::new();
+    // The types that the item names, and the functions that it names as values: `map(f)`.
+    let (mut types, mut values) = (Vec::new(), Vec::new());
     edges::occurrences(world, id.file..id.file + 1, None, |o| {
         let named = o.owner == id.def && o.last && o.kind != OccKind::Site(SiteKind::Call);
-        if let (true, Outcome::Resolved(t)) = (named, o.outcome)
-            && !matches!(
-                world.def(t).kind,
-                Kind::Fn | Kind::Mod | Kind::Field | Kind::Variant
-            )
-            && !types.contains(&t)
-        {
-            types.push(t);
+        let Outcome::Resolved(t) = o.outcome else {
+            return;
+        };
+        match world.def(t).kind {
+            Kind::Fn if named && o.kind == OccKind::Site(SiteKind::Value) => values.push(t),
+            Kind::Fn | Kind::Mod | Kind::Field | Kind::Variant => {}
+            _ if named => types.push(t),
+            _ => {}
         }
     });
-    for t in types {
-        if !seen.contains(&t) {
-            seen.push(t);
-            push(s, entries, Section::Types, t, String::new())?;
+    let values = values.into_iter().map(|t| (t, "  as a value".to_string()));
+    let types = types.into_iter().map(|t| (t, String::new()));
+    for (section, list) in [
+        (Section::Callees, values.collect::<Vec<_>>()),
+        (Section::Types, types.collect()),
+    ] {
+        for (t, extra) in list {
+            if !seen.contains(&t) {
+                seen.push(t);
+                push(s, entries, section, t, extra)?;
+            }
         }
     }
     let refs = edges::refs(world, &spec, true);
-    let mut by_owner: Vec<(u32, u32, Vec<String>)> = Vec::new();
-    for (at, _) in refs.targets.iter().filter(|t| t.0 == id).flat_map(|t| &t.1) {
+    // Each caller with its calls, and the places where it names the item as a value, which
+    // `refs` lists as not called: the caller depends on the item all the same.
+    let mut by_owner: Vec<(u32, u32, [Vec<String>; 2])> = Vec::new();
+    let calls = refs.targets.iter().filter(|t| t.0 == id).flat_map(|t| &t.1);
+    let values = refs.unknown.iter().filter(|u| u.1 == Reason::NotCalled);
+    let sites = calls
+        .map(|(at, _)| (at, 0))
+        .chain(values.map(|(at, _)| (at, 1)));
+    for (at, how) in sites {
         let place = format!("{}:{}", at.line, at.col + 1);
         match by_owner
             .iter_mut()
             .find(|o| (o.0, o.1) == (at.file, at.owner))
         {
-            Some(o) => o.2.push(place),
-            None => by_owner.push((at.file, at.owner, vec![place])),
+            Some(o) => o.2[how].push(place),
+            None => {
+                let mut places = [Vec::new(), Vec::new()];
+                places[how].push(place);
+                by_owner.push((at.file, at.owner, places));
+            }
         }
     }
-    for (file, owner, places) in by_owner {
-        let calls = format!("  calls at {}", places.join(", "));
+    for (file, owner, [calls, values]) in by_owner {
+        let mut text = String::new();
+        if !calls.is_empty() {
+            text += &format!("  calls at {}", calls.join(", "));
+        }
+        if !values.is_empty() {
+            text += &format!("  names it as a value at {}", values.join(", "));
+        }
+        let calls = text;
         match owner {
             u32::MAX => {
                 let path = &world.files()[file as usize].path;
@@ -512,7 +558,7 @@ fn related(s: &mut Session, world: &World, id: DefId, entries: &mut Vec<Entry>) 
             def => push(s, entries, Section::Callers, DefId { file, def }, calls)?,
         }
     }
-    for (at, reason) in &refs.unknown {
+    for (at, reason) in refs.unknown.iter().filter(|u| u.1 != Reason::NotCalled) {
         let path = &world.files()[at.file as usize].path;
         let from = match at.owner {
             u32::MAX => String::new(),
@@ -546,41 +592,25 @@ fn history(
 ) -> io::Result<()> {
     let commit = s.ix.source.resolve_commit(rev)?;
     let name = it.qualified_name();
-    for (n, c) in
-        s.ix.source
-            .path_log(&commit, path, HISTORY)?
-            .into_iter()
-            .enumerate()
-    {
-        let new = s.ix.source.commit_tree(&c.commit)?;
-        let old = match &c.parent {
-            Some(p) => s.ix.source.commit_tree(p)?,
-            None => empty_tree(&new).to_string(),
+    let log = s.ix.source.path_log(&commit, path, HISTORY)?;
+    for (n, c) in log.into_iter().enumerate() {
+        let mut outline = |commit: Option<&String>| -> io::Result<Outline> {
+            let Some(commit) = commit else {
+                return Ok(Outline::default());
+            };
+            let tree = s.ix.source.commit_tree(commit)?;
+            match layout::blob_at(&mut s.ix.source, &tree, path)? {
+                Some(blob) => s.ix.outline_at(&blob, path),
+                None => Ok(Outline::default()),
+            }
         };
-        let diff = query::item_diff(&mut s.ix, &old, &new)?;
-        let change = diff
-            .files
-            .iter()
-            .filter(|f| f.path == path)
-            .flat_map(|f| &f.changes)
-            .find_map(|ch| match ch {
+        let (old, new) = (outline(c.parent.as_ref())?, outline(Some(&c.commit))?);
+        let change = query::diff_outlines(&old, &new)
+            .into_iter()
+            .find_map(|ch| match &ch {
                 Change::Added(i) if i.qualified_name() == name => Some("added".to_string()),
-                Change::Changed {
-                    new,
-                    signature,
-                    body,
-                    attrs,
-                    ..
-                } if new.qualified_name() == name => {
-                    let parts: Vec<&str> = [
-                        (*signature, "signature"),
-                        (*body, "body"),
-                        (*attrs, "attrs"),
-                    ]
-                    .into_iter()
-                    .filter_map(|(on, p)| on.then_some(p))
-                    .collect();
-                    Some(parts.join(", "))
+                Change::Changed { new, .. } if new.qualified_name() == name => {
+                    Some(ch.parts().join(", "))
                 }
                 _ => None,
             });
