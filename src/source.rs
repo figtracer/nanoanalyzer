@@ -149,7 +149,12 @@ impl GitSource {
             }
             Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
         };
-        let index = run(git(&self.repo).args(["rev-parse", "--path-format=absolute", "--git-path", "index"]))?;
+        let index = run(git(&self.repo).args([
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "index",
+        ]))?;
         let copy = std::env::temp_dir().join(format!("nanoanalyzer-index-{}", std::process::id()));
         // A copy keeps the cached file times, so only changed files are hashed. A repository
         // with no index yet starts from an empty one.
@@ -157,8 +162,14 @@ impl GitSource {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
             _ => {}
         }
-        let tree = run(git(&self.repo).env("GIT_INDEX_FILE", &copy).args(["add", "-A"]))
-            .and_then(|_| run(git(&self.repo).env("GIT_INDEX_FILE", &copy).arg("write-tree")));
+        let tree = run(git(&self.repo)
+            .env("GIT_INDEX_FILE", &copy)
+            .args(["add", "-A"]))
+        .and_then(|_| {
+            run(git(&self.repo)
+                .env("GIT_INDEX_FILE", &copy)
+                .arg("write-tree"))
+        });
         let _ = std::fs::remove_file(&copy);
         tree
     }

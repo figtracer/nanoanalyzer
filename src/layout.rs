@@ -169,7 +169,9 @@ impl Layout {
         let inside = |dir: &str| dir.is_empty() || path.starts_with(&format!("{dir}/"));
         let found = self.packages.iter().enumerate();
         let found = found.filter(|(_, p)| inside(&p.dir));
-        found.max_by_key(|(_, p)| p.dir.len()).map(|(i, _)| i as u32)
+        found
+            .max_by_key(|(_, p)| p.dir.len())
+            .map(|(i, _)| i as u32)
     }
 
     /// Reads the manifests among `files` and lays out the crates.
