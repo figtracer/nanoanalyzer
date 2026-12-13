@@ -1585,6 +1585,129 @@ fn a_parse_process_that_dies_after_an_outline_does_not_fail_the_next_file() {
     assert_eq!(got.stderr, want.stderr);
 }
 
+/// A repository whose `HEAD` holds `top.rs` and `a.rs` under `depth` nested directories `d`,
+/// and whose `HEAD~1` holds `top.rs` only. Written with `git fast-import`: a work tree that
+/// deep may not fit the paths of the file system.
+fn nested_dirs(depth: usize) -> Repo {
+    use std::io::Write as _;
+    let repo = Repo::new();
+    let file =
+        |path: &str, text: &str| format!("M 100644 inline {path}\ndata {}\n{text}\n", text.len());
+    // Each commit of the stream goes on top of the one before.
+    let commit = |files: &str| {
+        format!("commit refs/heads/main\ncommitter t <t@t> 0 +0000\ndata 1\nc\n{files}\n")
+    };
+    let top = file("top.rs", "pub fn top() {}\n");
+    let deep = file(&format!("{}a.rs", "d/".repeat(depth)), "pub fn a() {}\n");
+    let stream = commit(&top) + &commit(&deep);
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(repo.path())
+        .args(["fast-import", "--quiet"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stream.as_bytes())
+        .unwrap();
+    assert!(child.wait().unwrap().success());
+    repo
+}
+
+/// Runs the CLI on `repo` with a fresh store, under `ulimit -s <stack_kb>` if given.
+fn cli(repo: &Repo, stack_kb: Option<u32>, args: &[&str]) -> std::process::Output {
+    let store = TempDir::new().unwrap();
+    let limit = stack_kb.map_or(String::new(), |kb| format!("ulimit -s {kb} && "));
+    Command::new("sh")
+        .arg("-c")
+        .arg(format!(r#"{limit}exec "$@""#))
+        .arg("sh")
+        .arg(env!("CARGO_BIN_EXE_nanoanalyzer"))
+        .arg("-C")
+        .arg(repo.path())
+        .args(args)
+        .env("NANOANALYZER_STORE", store.path())
+        .output()
+        .unwrap()
+}
+
+/// Deriving and querying recursed once per directory level on the main thread. Directories
+/// 20000 deep overflowed its 8 MB stack and aborted the command (SIGABRT). Git itself stops at
+/// 2048 levels (`core.maxTreeDepth`); deeper directories now fail with one line.
+#[test]
+fn directories_nested_over_the_limit_fail_with_one_line() {
+    let failed: Vec<String> = [2_049, 20_000]
+        .into_iter()
+        .flat_map(|depth| {
+            let repo = nested_dirs(depth);
+            [vec!["index", "HEAD"], vec!["item-diff", "HEAD~1", "HEAD"]]
+                .into_iter()
+                .filter_map(move |args| {
+                    let out = cli(&repo, None, &args);
+                    let stderr = String::from_utf8_lossy(&out.stderr);
+                    let clean = out.status.code() == Some(1)
+                        && out.stdout.is_empty()
+                        && stderr == "nanoanalyzer: directories nest deeper than 2048 levels\n";
+                    (!clean).then(|| format!("{depth} {args:?}: {:?}: {stderr}", out.status))
+                })
+        })
+        .collect();
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// Directories 2048 deep, the limit, work in every command, also under `ulimit -s 256`, where
+/// 300 levels overflowed the main thread.
+#[test]
+fn directories_nested_to_the_limit_do_not_overflow_the_stack() {
+    let repo = nested_dirs(2_048);
+    let path = format!("{}a.rs", "d/".repeat(2_048));
+    let mut failed = Vec::new();
+    for stack in [None, Some(256)] {
+        for (args, want) in [
+            (
+                vec!["outline", "HEAD", &path],
+                "    1  pub fn a()\n".to_string(),
+            ),
+            (
+                vec!["symbols", "HEAD", "a"],
+                format!("{path}:1  fn a  pub fn a()\n"),
+            ),
+            (
+                vec!["refs", "HEAD", "a"],
+                format!(
+                    "# syntactic candidates: identifier matches, names not resolved\n\
+                     {path}:1: pub fn a() {{}}\n"
+                ),
+            ),
+            (
+                vec!["item-diff", "HEAD~1", "HEAD"],
+                format!(
+                    "{path} (added)\n  + fn a  pub fn a()\n\
+                     # 1 files: 1 added, 0 removed, 0 changed items\n"
+                ),
+            ),
+        ] {
+            let out = cli(&repo, stack, &args);
+            if !out.status.success() || String::from_utf8_lossy(&out.stdout) != want {
+                failed.push(format!(
+                    "{stack:?} {:?}: {:?}: {}{}",
+                    &args[..1],
+                    out.status,
+                    String::from_utf8_lossy(&out.stderr),
+                    String::from_utf8_lossy(&out.stdout)
+                        .chars()
+                        .filter(|c| *c != '/' && *c != 'd')
+                        .collect::<String>(),
+                ));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
 /// Under an address-space limit (`ulimit -v`), a thread with a 1 GB stack may not start. Each
 /// command ran on such a thread, and the thread on which `ra_ap_syntax` frees trees took
 /// another 1 GB first, so every command failed below about 2.1 GB. The deep macro expansion is
