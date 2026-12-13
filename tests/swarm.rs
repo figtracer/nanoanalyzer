@@ -431,3 +431,17 @@ fn two_branches_adding_one_file_collide() {
         "{c:?}"
     );
 }
+
+/// na-swarm-3: a ref named twice, as by a positional argument and a `--refs` pattern that also
+/// matches it, was two branches that collide on every item they change.
+#[test]
+fn a_ref_named_twice_is_one_branch() {
+    let repo = Repo::new(&[("src/lib.rs", LIB)]);
+    repo.branch(
+        "agent/x",
+        &[("src/lib.rs", &LIB.replace("{ x }", "{ x + 1 }"))],
+    );
+    let r = repo.swarm(&["agent/x", "refs/heads/agent/x"]);
+    assert_eq!(r.joined.diffed.branches.len(), 1);
+    assert!(r.joined.collisions.is_empty());
+}
