@@ -19,7 +19,7 @@ import argparse, hashlib, os, re, shlex, shutil, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from harness import bounded, emit, fresh, git, na_counters, run  # noqa: E402
-from speed import sem_env  # noqa: E402
+from speed import engine_env  # noqa: E402
 
 
 def revisions(repo, rev, n, step):
