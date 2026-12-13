@@ -31,6 +31,18 @@ use crate::{
     symtree::{Index, deeper, join},
 };
 
+/// What a changed `Cargo.lock` or `Cargo.toml` can change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BuildChange {
+    /// Any build: a version does not parse, or the change is of another kind.
+    Any,
+    /// The builds of these packages of the repository, whose locked dependencies changed.
+    Locked(Vec<String>),
+    /// The builds of the packages that use these workspace dependencies; none if only keys
+    /// that describe the package changed.
+    Deps(Vec<String>),
+}
+
 /// The two trees to compare.
 pub struct Range {
     pub from: ObjectId,
@@ -66,6 +78,9 @@ pub struct Side {
     roots: Vec<(u32, u32)>,
     /// For each crate, a row of bits: the crates whose items its code can name.
     sees: Vec<u64>,
+    /// The same rows by dependencies only: a procedural macro's row has the crates that its
+    /// own code can call, not those that the code it writes names.
+    calls: Vec<u64>,
     /// `(hash of a name, global unit)` for each name in the code of a documentation file
     /// that a `#[doc = include_str!(..)]` unit reads, sorted.
     doc_names: Vec<(u64, u32)>,
@@ -132,6 +147,9 @@ pub enum Step {
     /// The next unit is in a file that no crate holds, and a string of this one names the
     /// file: it compiles or reads it, as `trybuild` does.
     Reads,
+    /// The next unit is in a procedural macro whose written code may name it, and this unit
+    /// calls one of the package's macros.
+    Expands,
 }
 
 /// How sure the walk is that a unit reaches a change.
@@ -248,6 +266,8 @@ pub struct Seed {
 pub struct Sides {
     pub diff: ItemDiff,
     pub paths: Vec<PathChange>,
+    /// What each changed `Cargo.lock` and `Cargo.toml` can change, by path.
+    pub builds: Vec<(String, BuildChange)>,
     pub old: Side,
     pub new: Side,
 }
@@ -289,9 +309,31 @@ impl Range {
             0,
             &mut paths,
         )?;
+        let mut builds = Vec::new();
+        for p in &paths {
+            let name = p.path.rsplit('/').next().unwrap_or(&p.path);
+            let diff = match name {
+                "Cargo.lock" => layout::lock_changed,
+                "Cargo.toml" => layout::manifest_changed,
+                _ => continue,
+            };
+            let mut text = |tree: &str| -> io::Result<Option<String>> {
+                let blob = layout::blob_at(&mut ix.source, tree, &p.path)?;
+                let bytes = blob.map(|b| ix.blob(&b)).transpose()?;
+                Ok(bytes.map(|b| String::from_utf8_lossy(&b).into_owned()))
+            };
+            let (old, new) = (text(&self.from)?, text(&self.to)?);
+            let change = match (name, diff(old.as_deref(), new.as_deref())) {
+                (_, None) => BuildChange::Any,
+                ("Cargo.lock", Some(names)) => BuildChange::Locked(names),
+                (_, Some(names)) => BuildChange::Deps(names),
+            };
+            builds.push((p.path.clone(), change));
+        }
         Ok(Sides {
             diff,
             paths,
+            builds,
             old: Side::load(ix, &self.from)?,
             new: Side::load(ix, &self.to)?,
         })
@@ -394,12 +436,14 @@ impl Side {
             aliased: Vec::new(),
             roots: Vec::new(),
             sees: Vec::new(),
+            calls: Vec::new(),
             doc_names: Vec::new(),
             doc_paths: Vec::new(),
             open_docs: Vec::new(),
         };
         side.index();
-        side.sees = sees(side.layout());
+        side.sees = sees(side.layout(), true);
+        side.calls = sees(side.layout(), false);
         side.read_docs(ix, tree)?;
         Ok(side)
     }
@@ -448,18 +492,38 @@ impl Side {
         Ok(())
     }
 
-    /// The units in crates whose strings name the file `file`, as global units.
+    /// The units in crates that may compile or read the `.rs` file `file`, which no crate
+    /// holds: those whose strings name it, and tests and build scripts whose strings name a
+    /// directory of it. As global units, sorted.
     fn readers(&self, file: u32) -> Vec<u32> {
         let path = &self.world.files()[file as usize].path;
-        let namers = self.namers(path).into_iter();
-        let in_crate = namers.filter(|&(f, _)| self.crates_of(f).next().is_some());
-        in_crate.map(|(f, local)| self.global(f, local)).collect()
+        let layout = self.layout();
+        let tests = |f: u32, unit: u32| {
+            let build = |c: u32| layout.crates[c as usize].kind == TargetKind::Build;
+            self.test_code(unit) || self.crates_of(f).any(build)
+        };
+        let by_dir = self
+            .namers(path, true)
+            .into_iter()
+            .map(|(f, l)| (f, self.global(f, l)));
+        let by_dir = by_dir.filter(|&(f, unit)| tests(f, unit));
+        let by_name = self
+            .namers(path, false)
+            .into_iter()
+            .map(|(f, l)| (f, self.global(f, l)));
+        let in_crate = by_dir
+            .chain(by_name)
+            .filter(|&(f, _)| self.crates_of(f).next().is_some());
+        let mut out: Vec<u32> = in_crate.map(|(_, unit)| unit).collect();
+        out.sort_unstable();
+        out.dedup();
+        out
     }
 
     /// The units whose strings name a part of `path`, as `(file, local unit)`: its file name,
-    /// or a directory of it below its package's directory. A `#[doc = include_str!(..)]` of
-    /// a known file names that file only.
-    fn namers(&self, path: &str) -> Vec<(u32, u32)> {
+    /// and with `dirs` a directory of it below its package's directory. A
+    /// `#[doc = include_str!(..)]` of a known file names that file only.
+    fn namers(&self, path: &str, dirs: bool) -> Vec<(u32, u32)> {
         let layout = self.layout();
         let dir = layout
             .package_of(path)
@@ -470,10 +534,14 @@ impl Side {
                 .strip_prefix(dir)
                 .map_or(path, |r| r.trim_start_matches('/')),
         };
+        let parts: Vec<&str> = match dirs {
+            true => rel.split('/').collect(),
+            false => rel.rsplit('/').take(1).collect(),
+        };
         let mut out = Vec::new();
         for file in 0..self.world.files().len() as u32 {
             let m = self.marks(file);
-            for sym in rel.split('/').filter_map(|part| m.sym(part)) {
+            for sym in parts.iter().filter_map(|part| m.sym(part)) {
                 for at in m.strs_named(sym) {
                     let doc = m.units.iter().position(|u| {
                         u.flags & marks::DOC_FILE != 0 && u.start <= at && at < u.end
@@ -606,15 +674,107 @@ impl Side {
     /// Whether code in file `from` can name an item of file `to`: a crate of `from` is a
     /// crate of `to` or depends on one. A file in no crate can name anything.
     fn can_name(&self, from: u32, to: u32) -> bool {
+        self.reaches(&self.sees, from, to)
+    }
+
+    /// Whether code in file `from` can call an item of file `to` when it runs: as
+    /// [`Side::can_name`], but a procedural macro only by its dependencies.
+    fn can_call(&self, from: u32, to: u32) -> bool {
+        self.reaches(&self.calls, from, to)
+    }
+
+    fn reaches(&self, rows: &[u64], from: u32, to: u32) -> bool {
+        // Only the crate of a procedural macro names its items.
+        if let Some(package) = self.proc_macro_package(to) {
+            return self.proc_macro_package(from) == Some(package);
+        }
         let words = self.layout().crates.len().div_ceil(64);
         if self.crates_of(from).next().is_none() || self.crates_of(to).next().is_none() {
             return true;
         }
         self.crates_of(from).any(|c| {
-            let row = &self.sees[c as usize * words..][..words];
+            let row = &rows[c as usize * words..][..words];
             self.crates_of(to)
                 .any(|t| row[t as usize / 64] >> (t % 64) & 1 != 0)
         })
+    }
+
+    /// Whether a unit is a test or `#[cfg(test)]`, or inside one: code that only tests
+    /// build, with the development dependencies.
+    fn test_code(&self, unit: u32) -> bool {
+        let (file, mut local) = self.place(unit);
+        let m = self.marks(file);
+        while local != NONE {
+            let u = &m.units[local as usize];
+            if u.flags & (marks::TEST | marks::CFG_TEST) != 0 {
+                return true;
+            }
+            local = u.parent;
+        }
+        false
+    }
+
+    /// The package of the procedural macro crate that holds a file, if every crate of the
+    /// file is one and there is one.
+    fn proc_macro_package(&self, file: u32) -> Option<u32> {
+        let layout = self.layout();
+        let mut package = None;
+        for c in self.crates_of(file) {
+            if !is_proc_macro(layout, c) {
+                return None;
+            }
+            package = Some(layout.crates[c as usize].package);
+        }
+        package
+    }
+
+    /// The units that call a macro of a procedural macro package, by name, in crates whose
+    /// code can see it: the code that the macros write is theirs.
+    fn expansion_sites(&self, package: u32) -> Vec<u32> {
+        let layout = self.layout();
+        let mut names: Vec<u64> = Vec::new();
+        for file in 0..self.world.files().len() as u32 {
+            if self.proc_macro_package(file) != Some(package) {
+                continue;
+            }
+            let m = self.marks(file);
+            for u in m.units.iter().filter(|u| u.flags & marks::PROC_MACRO != 0) {
+                if u.name != NONE {
+                    names.push(id_hash(m.name(u.name)));
+                }
+                // The names in its attributes: a derive's and its helpers'.
+                let attrs = m
+                    .toks
+                    .iter()
+                    .filter(|t| t.class == Class::Loose && u.start <= t.at && t.at < u.name_at);
+                names.extend(attrs.map(|t| id_hash(m.name(t.name))));
+            }
+        }
+        let users = layout.dependents(&[package]);
+        let sees_macro = |file: u32| {
+            self.crates_of(file).any(|c| {
+                let p = layout.crates[c as usize].package;
+                p != package && users[p as usize]
+            })
+        };
+        let mut sites = Vec::new();
+        for name in names.iter().flat_map(|&n| self.spellings(n)) {
+            let from = self.by_name.partition_point(|n| n.0 < name);
+            for &(_, file) in self.by_name[from..].iter().take_while(|n| n.0 == name) {
+                if !sees_macro(file) {
+                    continue;
+                }
+                let m = self.marks(file);
+                let Some(sym) = m.names.iter().position(|n| id_hash(n) == name) else {
+                    continue;
+                };
+                let toks = m.toks_named(sym as u32).iter();
+                sites.extend(toks.map(|t| self.global(file, m.unit_at(t.at))));
+            }
+        }
+        sites.sort_unstable();
+        sites.dedup();
+        sites
     }
 
     /// The module path of a file in each crate that holds it: `(crate, [a, b])`.
@@ -756,15 +916,17 @@ impl Side {
 
 /// For each crate, the bits of the crates whose items its code can name: itself, its
 /// dependencies (the build dependencies for a build script, the others for the other
-/// targets), and theirs, through any number of steps. A procedural macro writes code that
-/// names items of the crates that call it, and a crate with a dependency that was not found
-/// or a manifest that was not read may depend on any crate, so their rows have every bit.
-fn sees(layout: &Layout) -> Vec<u64> {
+/// targets), and theirs, through any number of steps. With `written`, a procedural macro
+/// writes code that names items of the crates that call it, so its row has every bit; a
+/// crate with a dependency that was not found or a manifest that was not read may depend
+/// on any crate, so its row has every bit too.
+fn sees(layout: &Layout, written: bool) -> Vec<u64> {
     let n = layout.crates.len();
     let words = n.div_ceil(64);
     let mut rows = vec![0u64; n * words];
     for (c, k) in layout.crates.iter().enumerate() {
-        let open = k.opaque || (k.lib && layout.packages[k.package as usize].proc_macro);
+        let proc_macro = is_proc_macro(layout, c as u32);
+        let open = k.opaque || (written && proc_macro);
         let row = &mut rows[c * words..][..words];
         if open {
             row.fill(u64::MAX);
@@ -777,8 +939,10 @@ fn sees(layout: &Layout) -> Vec<u64> {
                 continue;
             }
             row[w] |= bit;
+            // The code of a procedural macro runs without its development dependencies.
             let tables = match (d == c as u32, k.kind) {
                 (true, TargetKind::Build) => layout::BUILD,
+                (true, _) if proc_macro && !written => layout::NORMAL,
                 (true, _) => layout::NORMAL | layout::DEV,
                 (false, _) => layout::NORMAL,
             };
@@ -786,6 +950,9 @@ fn sees(layout: &Layout) -> Vec<u64> {
             let own = layout.deps[from..].iter().take_while(|x| x.krate == d);
             for dep in own.filter(|x| x.tables & tables != 0) {
                 match dep.target {
+                    // A procedural macro crate gives other crates its macros only, which
+                    // `Builds` covers: none of its items can be named.
+                    DepTarget::Crate(lib) if is_proc_macro(layout, lib) => {}
                     DepTarget::Crate(lib) => todo.push(lib),
                     DepTarget::External => {}
                     DepTarget::Unknown => row.fill(u64::MAX),
@@ -794,6 +961,11 @@ fn sees(layout: &Layout) -> Vec<u64> {
         }
     }
     rows
+}
+
+fn is_proc_macro(layout: &Layout, krate: u32) -> bool {
+    let k = &layout.crates[krate as usize];
+    k.lib && layout.packages[k.package as usize].proc_macro
 }
 
 /// Whether a token in a macro call can be the name of an item that the call declares.
@@ -865,6 +1037,9 @@ struct Walk<'a> {
     foreign: Option<Vec<u32>>,
     /// For each file in no crate that was asked, the units that name it.
     readers: Vec<Option<Vec<u32>>>,
+    /// `(package, units)`: the expansion sites of each procedural macro package that was
+    /// asked.
+    expansions: Vec<(u32, Vec<u32>)>,
     out: Reached,
 }
 
@@ -879,6 +1054,7 @@ impl<'a> Walk<'a> {
             occs: Vec::new(),
             foreign: None,
             readers: vec![None; files],
+            expansions: Vec::new(),
             out: Reached {
                 level: vec![Level::No; units],
                 next: vec![NONE; units],
@@ -1061,8 +1237,12 @@ impl<'a> Walk<'a> {
                 match *t {
                     Target::Unit(u) => found.push(u),
                     Target::Wild(_) | Target::WildIn(_) | Target::WildPat => {
+                        // The unit's crate names only what it can see.
                         let name = id_hash(m.name(tok.name));
-                        found.extend(side.definers_of(name).filter(|&d| self.admits(*t, d, true)));
+                        let seen = side.definers_of(name).filter(|&d| {
+                            side.can_name(file, side.place(d).0) && self.admits(*t, d, true)
+                        });
+                        found.extend(seen.collect::<Vec<u32>>());
                     }
                 }
             }
@@ -1187,11 +1367,34 @@ impl<'a> Walk<'a> {
                     // A name with no exact answer can be the unit's only where the
                     // unit's crate is visible, unless macro rules name it, which expand in
                     // the crates that call them.
+                    let pred_file = side.place(occ.pred).0;
                     let visible = exact
                         || side.unit(occ.pred).kind == UnitKind::MacroDef
-                        || side.can_name(side.place(occ.pred).0, file);
-                    if visible && self.admits(occ.target, unit, own) {
-                        out.push((occ.pred, step, matches!(step, Step::Exact(_))));
+                        || side.can_name(pred_file, file);
+                    if !visible || !self.admits(occ.target, unit, own) {
+                        continue;
+                    }
+                    // A procedural macro names what it cannot call only in the code that it
+                    // writes, which runs where its macros are called.
+                    let callable =
+                        side.crates_of(file).next().is_some() && side.can_call(pred_file, file);
+                    let written = (!exact && !callable && !side.test_code(occ.pred))
+                        .then(|| side.proc_macro_package(pred_file))
+                        .flatten();
+                    match written {
+                        Some(package) => {
+                            let i = match self.expansions.iter().position(|e| e.0 == package) {
+                                Some(i) => i,
+                                None => {
+                                    let sites = side.expansion_sites(package);
+                                    self.expansions.push((package, sites));
+                                    self.expansions.len() - 1
+                                }
+                            };
+                            let sites = self.expansions[i].1.iter();
+                            out.extend(sites.map(|&s| (s, Step::Expands, false)));
+                        }
+                        None => out.push((occ.pred, step, exact)),
                     }
                 }
             }
@@ -1228,9 +1431,17 @@ impl<'a> Walk<'a> {
                 out.extend(kids.map(|(i, _)| (side.global(file, i as u32), Step::Inside, true)));
             }
             // A macro call may implement a trait for what its tokens name, or register it.
-            UnitKind::MacroCall => {
+            UnitKind::MacroCall if side.macro_call(unit).impls => {
                 let named = self.named_in(unit, u.start, u.end);
                 out.extend(named.into_iter().map(|n| (n, Step::Generated, false)));
+            }
+            // In an impl, it may declare items under names that are not written: whoever
+            // names the impl's type or trait may use them.
+            UnitKind::MacroCall if side.associated(unit) && side.macro_call(unit).names => {
+                let p = side.global(file, u.parent);
+                let pu = *side.unit(p);
+                let named = self.named_in(p, pu.start, pu.body);
+                out.extend(named.into_iter().map(|n| (n, Step::Implicit, false)));
             }
             _ => {}
         }
@@ -1362,7 +1573,15 @@ impl Sides {
                                 true => (&sides.new, &mut new_seeds),
                                 false => (&sides.old, &mut old_seeds),
                             };
-                            if !side.seed_line(path, line, seeds) {
+                            // The documentation of the module runs as its doc tests only;
+                            // `#![doc(..)]` may change how every doc test runs.
+                            let doc_value = label
+                                .strip_prefix("#![doc")
+                                .is_some_and(|rest| rest.trim_start().starts_with('='));
+                            let doc = label == "inner doc comments" || doc_value;
+                            if doc {
+                                side.seed_inner_docs(path, seeds);
+                            } else if !side.seed_line(path, line, seeds) {
                                 let w = Widen::TopLevel(path.to_string(), label.to_string());
                                 widened.push((w, side.reach_of(path), new_side));
                             }
@@ -1384,6 +1603,14 @@ impl Sides {
             let sides_of = [(&sides.old, p.old, false), (&sides.new, p.new, true)];
             let there = sides_of.iter().filter(|s| s.1);
             let name = p.path.rsplit('/').next().unwrap_or(&p.path);
+            let build = sides.builds.iter().find(|b| b.0 == p.path).map(|b| &b.1);
+            if let Some(hit) = build.and_then(|b| sides.new.build_reach(&p.path, b)) {
+                for package in hit {
+                    let reach = Reach::Dependents(package);
+                    widened.push((Widen::Manifest(p.path.clone()), reach, true));
+                }
+                continue;
+            }
             if name == "Cargo.toml" || build_input(&p.path) {
                 for &(side, _, new_side) in there {
                     let reach = match name {
@@ -1411,7 +1638,7 @@ impl Sides {
             // compiled in.
             let namers = match hidden(&p.path) {
                 true => Vec::new(),
-                false => sides.new.namers(&p.path),
+                false => sides.new.namers(&p.path, true),
             };
             if namers.is_empty() && (rs || hidden(&p.path)) {
                 for &(side, _, new_side) in there {
@@ -1458,6 +1685,39 @@ impl Side {
         self.layout()
             .package_of(path)
             .map_or(Reach::All, Reach::Dependents)
+    }
+
+    /// The packages that a changed lockfile or manifest reaches by what changed in it, or
+    /// `None` if any build may change. A lockfile reaches the packages of its directory whose
+    /// locked dependencies changed; a manifest, those that use a changed workspace
+    /// dependency.
+    fn build_reach(&self, path: &str, change: &BuildChange) -> Option<Vec<u32>> {
+        let layout = self.layout();
+        let dir = path.rsplit_once('/').map_or("", |(d, _)| d);
+        let under = |k: &layout::Package| {
+            dir.is_empty() || k.dir == dir || k.dir.starts_with(&format!("{dir}/"))
+        };
+        let packages = layout.packages.iter().enumerate().filter(|(_, k)| under(k));
+        let hit: Vec<u32> = match change {
+            BuildChange::Any => return None,
+            BuildChange::Locked(names) => packages
+                .filter(|(_, k)| names.binary_search(&k.name).is_ok())
+                .map(|(i, _)| i as u32)
+                .collect(),
+            BuildChange::Deps(keys) => {
+                let names: Vec<String> = keys.iter().map(|k| k.replace('-', "_")).collect();
+                let uses = |p: u32| {
+                    layout.deps.iter().any(|d| {
+                        layout.crates[d.krate as usize].package == p && names.contains(&d.name)
+                    })
+                };
+                packages
+                    .map(|(i, _)| i as u32)
+                    .filter(|&p| uses(p))
+                    .collect()
+            }
+        };
+        Some(hit)
     }
 
     /// A manifest of a package that is not the root of the tree reaches the package; any
@@ -1509,6 +1769,18 @@ impl Side {
             .iter()
             .find(|u| u.start == it.start && u.end == it.end)?;
         (unit.flags & marks::CFG != 0).then(|| self.reach_of(path))
+    }
+
+    /// Seeds the documentation units of the file's module: its inner documentation.
+    fn seed_inner_docs(&self, path: &str, seeds: &mut Vec<Seed>) {
+        let Some(file) = self.file(path) else { return };
+        let m = self.marks(file);
+        let docs = m.units.iter().enumerate();
+        let docs = docs.filter(|(_, u)| u.parent == 0 && u.flags & marks::INNER_DOC != 0);
+        seeds.extend(docs.map(|(i, _)| Seed {
+            unit: self.global(file, i as u32),
+            why: SeedWhy::Changed,
+        }));
     }
 
     /// Seeds the file-level macro call at a line, if there is one.
@@ -1762,6 +2034,20 @@ const TEST_WORDS: &[&str] = &[
     "quickcheck",
 ];
 
+/// The identifiers in the tokens of a macro that make it one that may register code that runs
+/// without being named: attributes of startup code, and the common registries.
+const REGISTERS: &[&str] = &[
+    "ctor",
+    "dtor",
+    "used",
+    "link_section",
+    "global_allocator",
+    "no_mangle",
+    "export_name",
+    "submit",
+    "distributed_slice",
+];
+
 /// Macros that build names: what they declare is not written in their tokens.
 const NAME_MACROS: &[&str] = &["paste", "concat_idents", "seq", "duplicate", "item"];
 
@@ -1773,6 +2059,10 @@ struct MacroTraits {
     /// It may declare items under names that are not written: a macro of another crate
     /// that is not known, or one that builds names.
     names: bool,
+    /// It may implement a trait or register code that runs without being named: its tokens
+    /// have `impl` or a registering attribute, or it is a macro of another crate that is not
+    /// known.
+    impls: bool,
 }
 
 impl Side {
@@ -1783,10 +2073,30 @@ impl Side {
         let m = self.marks(file);
         let u = &m.units[local as usize];
         let name = if u.name == NONE { "" } else { m.name(u.name) };
+        // A macro imported under another name is the macro of its own name.
+        let sym = (u.name != NONE).then_some(u.name);
+        let from = m.aliases.partition_point(|a| Some(a.0) < sym);
+        let original = m.aliases[from..]
+            .iter()
+            .take_while(|a| Some(a.0) == sym)
+            .next();
+        let name = original.map_or(name, |a| m.name(a.1));
         let mut seen = Vec::new();
         let mut traits = self.macro_named(name, &mut seen);
         self.macro_tokens(unit, &mut seen, &mut traits);
+        // In an impl or a trait a macro declares associated items only: no test, no impl.
+        if self.associated(unit) {
+            (traits.tests, traits.impls) = (false, false);
+        }
         traits
+    }
+
+    /// Whether a unit is an item of an impl or a trait.
+    fn associated(&self, unit: u32) -> bool {
+        let (file, local) = self.place(unit);
+        let m = self.marks(file);
+        let parent = m.units.get(m.units[local as usize].parent as usize);
+        parent.is_some_and(|p| matches!(p.kind, UnitKind::Impl | UnitKind::Trait))
     }
 
     /// Adds what the tokens of a macro call or definition show.
@@ -1794,12 +2104,16 @@ impl Side {
         let (file, local) = self.place(unit);
         let m = self.marks(file);
         let u = &m.units[local as usize];
+        traits.impls |= u.flags & marks::HAS_IMPL != 0;
         for t in m.toks.iter().filter(|t| t.at >= u.start && t.at < u.end) {
             let text = m.name(t.name);
             traits.tests |= TEST_WORDS.contains(&text);
+            traits.impls |= REGISTERS.contains(&text);
             if t.flags & marks::BANG != 0 {
                 traits.names |= NAME_MACROS.contains(&text);
-                traits.tests |= self.macro_named(text, seen).tests;
+                let inner = self.macro_named(text, seen);
+                traits.tests |= inner.tests;
+                traits.impls |= inner.impls;
             }
         }
     }
@@ -1829,6 +2143,7 @@ impl Side {
             return MacroTraits {
                 tests: true,
                 names: true,
+                impls: true,
             };
         }
         for d in defs {
@@ -1864,6 +2179,7 @@ impl Side {
                 Step::Generated => 1 << GENERATED,
                 Step::Exported => 1 << EXPORTED,
                 Step::Reads => 1 << READS,
+                Step::Expands => 1 << EXPANDS,
                 Step::Seed if reached.level[at as usize] == Level::Possible => 1 << IMPORT,
                 Step::Seed | Step::Exact(_) | Step::Inside => 0,
             };
@@ -1918,15 +2234,17 @@ impl Side {
             if u.kind == UnitKind::MacroCall {
                 let traits = self.macro_call(unit);
                 tests |= traits.tests;
-                if traits.names {
+                // An associated item that a macro declares reaches whoever names the impl.
+                if traits.names && !self.associated(unit) {
                     let w = Widen::Foreign(self.unit_path(unit));
                     widened.push((w, self.reach_of(path), new_side));
                 }
             }
             for (krate, _) in &crates {
                 let c = &layout.crates[*krate as usize];
-                let builds =
-                    c.kind == TargetKind::Build || layout.packages[c.package as usize].proc_macro;
+                // A test of a procedural macro does not change what the macro writes.
+                let builds = c.kind == TargetKind::Build
+                    || (layout.packages[c.package as usize].proc_macro && !self.test_code(unit));
                 if builds && !built.contains(&c.package) {
                     built.push(c.package);
                     let w = Widen::Builds(self.unit_path(unit));
@@ -2270,7 +2588,7 @@ impl Selection {
 
 /// The causes of a possible selection, for the census of `--stats`: a name step for each
 /// [`Reason`], then the other steps that are not exact.
-pub const CAUSES: [&str; 28] = [
+pub const CAUSES: [&str; 29] = [
     "name: qualified path",
     "name: generic parameter or local",
     "name: several definitions",
@@ -2299,6 +2617,7 @@ pub const CAUSES: [&str; 28] = [
     "import or named file changed",
     "integration test runs the binary",
     "names a file in no crate",
+    "procedural macro expansion",
 ];
 const IMPLICIT: u32 = 22;
 const GENERATED: u32 = 23;
@@ -2306,6 +2625,7 @@ const EXPORTED: u32 = 24;
 const IMPORT: u32 = 25;
 const RUNS_BINARY: u32 = 26;
 const READS: u32 = 27;
+const EXPANDS: u32 = 28;
 
 /// The test functions of the new revision's member packages, and why the selection runs
 /// them: for `--stats`.
@@ -2404,5 +2724,6 @@ pub fn step_text(side: &Side, unit: u32, step: Step) -> String {
         Step::Inside => "its impl or trait".to_string(),
         Step::Exported => "an exported name".to_string(),
         Step::Reads => "it names the file".to_string(),
+        Step::Expands => "it calls a procedural macro that may write the name".to_string(),
     }
 }

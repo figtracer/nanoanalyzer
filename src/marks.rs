@@ -112,6 +112,11 @@ pub const INNER_DOC: u16 = 512;
 /// A [`UnitKind::Doc`] whose text is in another file, `#[doc = include_str!(..)]`: its span
 /// is the attribute's, and [`Marks::doc_files`] has the path if it is known.
 pub const DOC_FILE: u16 = 4096;
+/// A function that is a procedural macro: `#[proc_macro]`, `#[proc_macro_attribute]` or
+/// `#[proc_macro_derive]`.
+pub const PROC_MACRO: u16 = 8192;
+/// `#[cfg(test)]`: only tests build the unit.
+pub const CFG_TEST: u16 = 16384;
 /// A macro definition or call with `impl` in its tokens: it may implement a trait.
 pub const HAS_IMPL: u16 = 1024;
 /// A macro definition that declares an item named by an argument: `fn $name`.
@@ -204,6 +209,8 @@ pub struct Marks {
     /// directory, or with a leading `/` to the package's, as
     /// `concat!(env!("CARGO_MANIFEST_DIR"), "/README.md")` gives it. Sorted.
     pub doc_files: Vec<(u32, String)>,
+    /// `(alias, name)` of each `use .. name as alias`, sorted.
+    pub aliases: Vec<(u32, u32)>,
 }
 
 impl Marks {
@@ -291,7 +298,7 @@ impl Marks {
             w.u8(t.class as u8 | t.flags << 3);
             last = (t.name, t.at);
         }
-        for pairs in [&self.variants, &self.doc_toks, &self.strs] {
+        for pairs in [&self.variants, &self.doc_toks, &self.strs, &self.aliases] {
             w.varint(pairs.len() as u64);
             for &(name, unit) in pairs {
                 w.varint(name.into());
@@ -353,7 +360,12 @@ impl Marks {
             });
             last = (name, at);
         }
-        for pairs in [&mut m.variants, &mut m.doc_toks, &mut m.strs] {
+        for pairs in [
+            &mut m.variants,
+            &mut m.doc_toks,
+            &mut m.strs,
+            &mut m.aliases,
+        ] {
             for _ in 0..r.count()? {
                 pairs.push((r.u32()?, r.u32()?));
             }
@@ -389,6 +401,8 @@ impl Marks {
             || !pairs_ok(&self.doc_toks)
             || !self.strs.iter().all(|&(n, _)| name_ok(n))
             || !self.strs.is_sorted()
+            || !self.aliases.iter().all(|&(a, n)| name_ok(a) && name_ok(n))
+            || !self.aliases.is_sorted()
             || !self.doc_files.iter().all(|&(u, _)| u < units)
         {
             return Err(invalid("marks record out of range"));
@@ -707,6 +721,7 @@ impl Build {
                     // A `use` names nothing by itself: the resolver follows it.
                     // Neither does the predicate of a `cfg`.
                     K::USE | K::EXTERN_CRATE | K::CFG_ATOM | K::CFG_COMPOSITE => {
+                        self.aliases(&node);
                         walk.skip_subtree()
                     }
                     K::TOKEN_TREE => self.trees += 1,
@@ -814,6 +829,24 @@ impl Build {
         });
     }
 
+    /// Notes the renames of a `use`, as [`Marks::aliases`].
+    fn aliases(&mut self, node: &SyntaxNode) {
+        for tree in node.descendants().filter_map(ast::UseTree::cast) {
+            let Some(rename) = tree.rename().and_then(|r| r.name()) else {
+                continue;
+            };
+            let Some(name) = tree
+                .path()
+                .and_then(|p| p.segment())
+                .and_then(|s| s.name_ref())
+            else {
+                continue;
+            };
+            let pair = (self.sym(rename.text()), self.sym(name.text()));
+            self.out.aliases.push(pair);
+        }
+    }
+
     fn variant(&mut self, node: &SyntaxNode) {
         let name = ast::Variant::cast(node.clone()).and_then(|v| v.name());
         if let Some(name) = name {
@@ -871,9 +904,18 @@ impl Build {
                 }
                 return;
             }
-            ast::Meta::CfgMeta(_) => {
+            ast::Meta::CfgMeta(c) => {
+                let test = c
+                    .syntax()
+                    .text()
+                    .to_string()
+                    .replace(char::is_whitespace, "");
                 if own {
-                    self.flag(CFG);
+                    self.flag(if test == "cfg(test)" {
+                        CFG | CFG_TEST
+                    } else {
+                        CFG
+                    });
                 }
                 return;
             }
@@ -890,9 +932,18 @@ impl Build {
             .to_string()
             .replace(char::is_whitespace, "");
         let kind = attr_of(&path);
-        *strings |= matches!(kind, Attr::Macro | Attr::Unknown);
+        // The names in a `derive`, and in a `proc_macro_derive` the macro's own and those of
+        // its helper attributes, are names of procedural macros.
+        let derives = matches!(path.as_str(), "derive" | "proc_macro_derive");
+        *strings |= matches!(kind, Attr::Macro | Attr::Unknown) || derives;
         if !own {
             return;
+        }
+        if matches!(
+            path.as_str(),
+            "proc_macro" | "proc_macro_attribute" | "proc_macro_derive"
+        ) {
+            self.flag(PROC_MACRO);
         }
         match kind {
             Attr::Inert | Attr::Cfg => {}
@@ -1212,6 +1263,9 @@ impl Build {
         {
             *name = rank[*name as usize];
         }
+        for (alias, name) in &mut m.aliases {
+            (*alias, *name) = (rank[*alias as usize], rank[*name as usize]);
+        }
         // Units were pushed when they opened, but a documentation test when its unit closed.
         let mut order: Vec<u32> = (0..m.units.len() as u32).collect();
         order.sort_by_key(|&i| (m.units[i as usize].start, i));
@@ -1243,6 +1297,8 @@ impl Build {
         m.strs.sort_unstable();
         m.strs.dedup();
         m.doc_files.sort_unstable();
+        m.aliases.sort_unstable();
+        m.aliases.dedup();
         self.out
     }
 }

@@ -226,10 +226,62 @@ fn manifests_and_build_scripts_select_whole_packages() {
             change.0
         );
     }
-    // A workspace manifest or the lockfile selects everything.
+    // A workspace manifest that changes the members selects everything.
     let repo = Repo::new(&files);
-    repo.commit(&[("Cargo.lock", "# x\n")]);
+    repo.commit(&[("Cargo.toml", "[workspace]\nmembers = [\"a\", \"b\"]\n")]);
     assert_eq!(cargo_lines(&repo), ["cargo test --workspace"]);
+}
+
+/// A lockfile of packages `a` (on `dep` of `version`), `b` (on `a`) and `c`.
+fn lock(version: &str) -> String {
+    let local = |name: &str, deps: &str| {
+        format!("[[package]]\nname = \"{name}\"\nversion = \"0.1.0\"\ndependencies = [{deps}]\n\n")
+    };
+    format!(
+        "version = 4\n\n{}{}{}[[package]]\nname = \"dep\"\nversion = \"{version}\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n",
+        local("a", "\"dep\""),
+        local("b", "\"a\""),
+        local("c", ""),
+    )
+}
+
+#[test]
+fn lockfiles_and_workspace_dependencies_select_the_packages_that_use_them() {
+    let pkg = |n: &str, dep: &str| {
+        format!(
+            "[package]\nname = \"{n}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n{dep}"
+        )
+    };
+    let root =
+        "[workspace]\nmembers = [\"a\", \"b\", \"c\"]\n[workspace.dependencies]\ndep = \"1\"\n";
+    let (a, b, c) = (
+        pkg("a", "dep = { workspace = true }\n"),
+        pkg("b", "a = { path = \"../a\" }\n"),
+        pkg("c", ""),
+    );
+    let lock_1 = lock("1.0.0");
+    let files = [
+        ("Cargo.toml", root),
+        ("Cargo.lock", lock_1.as_str()),
+        ("a/Cargo.toml", a.as_str()),
+        ("a/src/lib.rs", "pub fn x() {}\n"),
+        ("b/Cargo.toml", b.as_str()),
+        ("b/src/lib.rs", "pub fn y() {}\n"),
+        ("c/Cargo.toml", c.as_str()),
+        ("c/src/lib.rs", "pub fn z() {}\n"),
+    ];
+    let a_and_b = ["cargo test -p a", "cargo test -p b"];
+    let repo = Repo::new(&files);
+    repo.commit(&[("Cargo.lock", &lock("1.0.1"))]);
+    assert_eq!(cargo_lines(&repo), a_and_b, "a locked version");
+    let repo = Repo::new(&files);
+    repo.commit(&[("Cargo.toml", &root.replace("\"1\"", "\"1.0.1\""))]);
+    assert_eq!(cargo_lines(&repo), a_and_b, "a workspace dependency");
+    // Keys that only describe a package select nothing.
+    let repo = Repo::new(&files);
+    let described = c.replace("edition", "description = \"z\"\nedition");
+    repo.commit(&[("c/Cargo.toml", &described)]);
+    assert_eq!(cargo_lines(&repo), Vec::<String>::new(), "a description");
 }
 
 #[test]
@@ -519,4 +571,116 @@ fn a_file_in_no_crate_selects_the_tests_that_name_it() {
     let repo = Repo::new(&files);
     repo.commit(&[("tests/ui/case.rs", "fn main() {}\n")]);
     assert_eq!(cargo_lines(&repo), ["cargo test -p k --test ui -- 'ui'"]);
+}
+
+#[test]
+fn inner_documentation_selects_the_doc_tests_of_its_module_only() {
+    let lib = "//! Adds.\n//!\n//! ```\n//! assert_eq!(k::a(), 1);\n//! ```\n\npub fn a() -> u32 { 1 }\n\n#[test]\nfn t() { assert_eq!(a(), 1); }\n";
+    let repo = Repo::new(&[("Cargo.toml", MANIFEST), ("src/lib.rs", lib)]);
+    repo.commit(&[("src/lib.rs", &lib.replace("Adds.", "Adds one."))]);
+    let lines = cargo_lines(&repo);
+    assert!(lines.iter().all(|l| l.contains("--doc")), "{lines:?}");
+    assert!(!lines.is_empty(), "{lines:?}");
+    // `#![doc(..)]` may change how every doc test runs.
+    let repo = Repo::new(&[("Cargo.toml", MANIFEST), ("src/lib.rs", lib)]);
+    let attr = format!("#![doc(test(attr(deny(warnings))))]\n{lib}");
+    repo.commit(&[("src/lib.rs", &attr)]);
+    assert_eq!(cargo_lines(&repo), ["cargo test -p k"]);
+}
+
+#[test]
+fn a_macro_imported_under_another_name_is_the_macro_it_names() {
+    let lib = "
+macro_rules! mk { ($n:ident, $f:ident) => { pub fn $n() -> u32 { $f() } } }
+pub(crate) use mk as make;
+pub fn a() -> u32 { 1 }
+pub fn b() -> u32 { 2 }
+make!(x, a);
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn uses_x() { assert_eq!(super::x(), 1); }
+    #[test]
+    fn uses_b() { assert_eq!(super::b(), 2); }
+}
+";
+    let repo = Repo::new(&[("Cargo.toml", MANIFEST), ("src/lib.rs", lib)]);
+    repo.commit(&[("src/lib.rs", &lib.replace("{ 1 }", "{ 3 }"))]);
+    assert_eq!(
+        cargo_lines(&repo),
+        ["cargo test -p k --lib -- 'tests::uses_x'"]
+    );
+}
+
+#[test]
+fn a_foreign_macro_in_an_impl_declares_no_test() {
+    let lib = "
+pub struct S;
+pub fn a() -> u32 { 1 }
+impl S { forward! { a } }
+pub fn b() -> u32 { 2 }
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn uses_s() { let _ = super::S; }
+    #[test]
+    fn uses_b() { assert_eq!(super::b(), 2); }
+}
+";
+    let repo = Repo::new(&[("Cargo.toml", MANIFEST), ("src/lib.rs", lib)]);
+    repo.commit(&[("src/lib.rs", &lib.replace("{ 1 }", "{ 3 }"))]);
+    assert_eq!(
+        cargo_lines(&repo),
+        ["cargo test -p k --lib -- 'tests::uses_s'"]
+    );
+}
+
+#[test]
+fn a_procedural_macro_names_other_crates_only_where_it_is_called() {
+    let pkg =
+        |n: &str, rest: &str| format!("[package]\nname = \"{n}\"\nedition = \"2021\"\n{rest}");
+    let m = pkg("m", "[lib]\nproc-macro = true\n");
+    let (a, u, w) = (
+        pkg("a", ""),
+        pkg(
+            "u",
+            "[dependencies]\na = { path = \"../a\" }\nm = { path = \"../m\" }\n",
+        ),
+        pkg(
+            "w",
+            "[dependencies]\na = { path = \"../a\" }\nm = { path = \"../m\" }\n",
+        ),
+    );
+    let macro_lib = "
+extern crate proc_macro;
+use proc_macro::TokenStream;
+#[proc_macro_derive(Helper)]
+pub fn helper(_: TokenStream) -> TokenStream {
+    quote::quote! { impl Thing { pub fn go() -> u32 { ::a::helper() } } }.into()
+}
+";
+    let user = "#[derive(m::Helper)]\npub struct Thing;\n#[test]\nfn derived() { assert_eq!(Thing::go(), 1); }\n";
+    let other = "#[test]\nfn plain() { assert_eq!(1, 1); }\n";
+    let files = [
+        (
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"a\", \"m\", \"u\", \"w\"]\n",
+        ),
+        ("a/Cargo.toml", a.as_str()),
+        ("a/src/lib.rs", "pub fn helper() -> u32 { 1 }\n"),
+        ("m/Cargo.toml", m.as_str()),
+        ("m/src/lib.rs", macro_lib),
+        ("u/Cargo.toml", u.as_str()),
+        ("u/src/lib.rs", user),
+        ("w/Cargo.toml", w.as_str()),
+        ("w/src/lib.rs", other),
+    ];
+    let repo = Repo::new(&files);
+    repo.commit(&[("a/src/lib.rs", "pub fn helper() -> u32 { 2 }\n")]);
+    assert_eq!(cargo_lines(&repo), ["cargo test -p u --lib -- 'derived'"]);
+    // A change of the macro itself may change any code that calls it.
+    let repo = Repo::new(&files);
+    repo.commit(&[("m/src/lib.rs", &macro_lib.replace("go()", "run()"))]);
+    let lines = cargo_lines(&repo);
+    assert!(lines.contains(&"cargo test -p u".to_string()), "{lines:?}");
 }

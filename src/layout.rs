@@ -75,6 +75,137 @@ pub fn blob_at<S: ObjectSource>(
     Ok(None)
 }
 
+/// One package of a `Cargo.lock`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Locked {
+    name: String,
+    version: String,
+    /// Empty for a package of the repository.
+    source: String,
+    checksum: String,
+    /// As written: `name`, `name version` or `name version (source)`.
+    deps: Vec<String>,
+}
+
+/// The packages of a `Cargo.lock`, sorted, or `None` if it does not parse.
+fn lock_packages(text: &str) -> Option<Vec<Locked>> {
+    let mut out: Vec<Locked> = Vec::new();
+    for (table, key, value) in toml::parse(text)? {
+        if table.first().map(String::as_str) != Some("package") {
+            continue;
+        }
+        if key.is_empty() {
+            out.push(Locked::default());
+            continue;
+        }
+        let Some(p) = out.last_mut() else { continue };
+        match (key[0].as_str(), value) {
+            ("name", toml::Value::Str(v)) => p.name = v,
+            ("version", toml::Value::Str(v)) => p.version = v,
+            ("source", toml::Value::Str(v)) => p.source = v,
+            ("checksum", toml::Value::Str(v)) => p.checksum = v,
+            ("dependencies", toml::Value::Array(items)) => {
+                p.deps = items.iter().filter_map(toml::Value::str).collect()
+            }
+            _ => {}
+        }
+    }
+    out.sort_unstable_by(|a, b| {
+        (&a.name, &a.version, &a.source).cmp(&(&b.name, &b.version, &b.source))
+    });
+    Some(out)
+}
+
+/// The packages of the repository whose dependencies in a `Cargo.lock` changed between two
+/// versions of it: a package in their closure is new, gone or different. Sorted names, or
+/// `None` if a version does not parse. A missing lockfile is an empty one.
+pub fn lock_changed(old: Option<&str>, new: Option<&str>) -> Option<Vec<String>> {
+    let read = |t: Option<&str>| t.map_or(Some(Vec::new()), lock_packages);
+    let (old, new) = (read(old)?, read(new)?);
+    let mut hit = Vec::new();
+    for (lock, other) in [(&old, &new), (&new, &old)] {
+        let changed: Vec<bool> = lock
+            .iter()
+            .map(|p| {
+                other
+                    .binary_search_by(|o| {
+                        (&o.name, &o.version, &o.source).cmp(&(&p.name, &p.version, &p.source))
+                    })
+                    .map_or(true, |i| other[i] != *p)
+            })
+            .collect();
+        for (i, p) in lock.iter().enumerate().filter(|(_, p)| p.source.is_empty()) {
+            // The closure of the package, through any kind of dependency.
+            let mut seen = vec![false; lock.len()];
+            let mut todo = vec![i];
+            let mut reached = false;
+            while let Some(at) = todo.pop() {
+                if std::mem::replace(&mut seen[at], true) {
+                    continue;
+                }
+                reached |= changed[at];
+                for dep in &lock[at].deps {
+                    let mut parts = dep.split(' ');
+                    let name = parts.next().unwrap_or("");
+                    let version = parts.next();
+                    let from = lock.partition_point(|q| q.name.as_str() < name);
+                    let named = lock[from..].iter().take_while(|q| q.name == name);
+                    let matching = named
+                        .enumerate()
+                        .filter(|(_, q)| version.is_none_or(|v| q.version == v));
+                    todo.extend(matching.map(|(k, _)| from + k));
+                }
+            }
+            if reached {
+                hit.push(p.name.clone());
+            }
+        }
+    }
+    hit.sort_unstable();
+    hit.dedup();
+    Some(hit)
+}
+
+/// The keys of `[package]` that only describe it: no build reads them.
+const DESCRIBES: &[&str] = &[
+    "authors",
+    "categories",
+    "description",
+    "documentation",
+    "exclude",
+    "homepage",
+    "include",
+    "keywords",
+    "license",
+    "license-file",
+    "metadata",
+    "publish",
+    "readme",
+    "repository",
+];
+
+/// What a change of a manifest can change: the keys of the workspace dependencies whose
+/// entries changed, sorted, if nothing else changed but keys that describe the package.
+/// `None` if a version does not parse or anything else changed.
+pub fn manifest_changed(old: Option<&str>, new: Option<&str>) -> Option<Vec<String>> {
+    let read = |t: Option<&str>| t.map_or(Some(Vec::new()), toml::parse);
+    let (old, new) = (read(old)?, read(new)?);
+    let mut deps = Vec::new();
+    let differ = old.iter().filter(|e| !new.contains(e));
+    for (table, key, _) in differ.chain(new.iter().filter(|e| !old.contains(e))) {
+        let path: Vec<&str> = table.iter().chain(key).map(String::as_str).collect();
+        match path.as_slice() {
+            ["package", key, ..] if DESCRIBES.contains(key) => {}
+            ["workspace", "metadata", ..] => {}
+            ["workspace", "dependencies", name, ..] => deps.push(name.to_string()),
+            _ => return None,
+        }
+    }
+    deps.sort_unstable();
+    deps.dedup();
+    Some(deps)
+}
+
 /// The index of the file at `path` in a list that [`files`] gave.
 pub fn find(files: &[File], path: &str) -> Option<usize> {
     files.binary_search_by(|f| f.path.as_str().cmp(path)).ok()
@@ -678,7 +809,8 @@ mod toml {
         Bool(bool),
         /// An inline table: each key path with its value.
         Table(Vec<(Vec<String>, Value)>),
-        /// A number, a date or an array.
+        Array(Vec<Value>),
+        /// A number or a date.
         Other,
     }
 
@@ -842,12 +974,13 @@ mod toml {
                 }
                 '[' => {
                     self.eat("[");
+                    let mut items = Vec::new();
                     loop {
                         self.skip(true);
                         if self.eat("]") {
-                            return Some(Value::Other);
+                            return Some(Value::Array(items));
                         }
-                        self.value()?;
+                        items.push(self.value()?);
                         self.skip(true);
                         if !self.eat(",") && !self.rest.starts_with(']') {
                             return None;
