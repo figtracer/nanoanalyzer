@@ -2418,12 +2418,8 @@ impl<'w> Resolver<'w> {
             || facts
                 .owners
                 .get(def.owner as usize)
-                .is_some_and(|o| o.has_trait);
-        let by_ref = facts
-            .owners
-            .get(def.owner as usize)
-            .is_some_and(|o| o.kind == OwnerKind::Impl && o.by_ref);
-        let within = match through(by_ref, facts.self_kind(def)) {
+                .is_some_and(|o| o.has_trait || o.kind == OwnerKind::Trait);
+        let within = match self.receiver(ty, method) {
             SelfKind::Ref | SelfKind::Mut => 1,
             SelfKind::Value | SelfKind::Other => 0,
         };
@@ -2491,9 +2487,29 @@ impl<'w> Resolver<'w> {
     /// Whether a method of the standard library may come before the method `m` of the type
     /// `ty`: one of its name that takes `self` in another way, so at another step.
     fn outrun(&self, ty: DefId, m: DefId, name: &str) -> bool {
-        let facts = self.facts(m.file);
-        let own = 1 << facts.self_kind(&facts.defs[m.def as usize]) as u8;
+        let own = 1 << self.receiver(ty, m) as u8;
         self.given_selves(ty, name) & !own != 0
+    }
+
+    /// How the method `m` of an impl for `ty`, or the default of its trait, takes `ty`.
+    fn receiver(&self, ty: DefId, m: DefId) -> SelfKind {
+        let facts = self.facts(m.file);
+        let def = &facts.defs[m.def as usize];
+        let Some(owner) = facts.owners.get(def.owner as usize) else {
+            return facts.self_kind(def);
+        };
+        let by_ref = match owner.kind {
+            OwnerKind::Trait => {
+                let of = DefId {
+                    file: m.file,
+                    def: owner.def,
+                };
+                self.impls_of(ty)
+                    .any(|r| r.trait_ == of && self.facts(r.file).owners[r.owner as usize].by_ref)
+            }
+            _ => owner.by_ref,
+        };
+        through(by_ref, facts.self_kind(def))
     }
 
     /// Whether the method `m` of a trait impl for the type `ty` may not be the one at
