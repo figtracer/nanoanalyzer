@@ -1330,3 +1330,28 @@ fn local_macro_calls_take_the_rule_rustc_takes_in_every_edition() {
     assert_eq!(wrong, Vec::<String>::new());
     assert_eq!((expanded, declined), (7250, 1600));
 }
+
+#[test]
+fn a_unicode_name_that_is_not_alphanumeric_is_a_name() {
+    // rustc reads names by the Unicode classes XID_Start and XID_Continue. `℘` and `℮` start
+    // a name and are not alphabetic; `·`, `‿` and a combining mark continue one and are not
+    // alphanumeric. With rustc 1.98 each call below takes `One` in editions 2015 to 2024.
+    for (frag, calls) in [
+        ("ident", &["℘", "℮", "_℘", "a·b", "a‿b", "x\u{303}"][..]),
+        ("path", &["℘", "a::℘", "a·b::c"][..]),
+        ("pat", &["℘", "a·b"][..]),
+        ("pat_param", &["℘"][..]),
+    ] {
+        let rules = format!(
+            "macro_rules! m {{\n    ($x:{frag}) => {{ pub struct One; }};\n    \
+             ($($t:tt)*) => {{ pub struct Two; }};\n}}\n"
+        );
+        for call in calls {
+            assert_eq!(
+                generated(&format!("{rules}m!({call});\n")),
+                ["One"],
+                "${frag} m!({call})"
+            );
+        }
+    }
+}
