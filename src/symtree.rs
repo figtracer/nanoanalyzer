@@ -451,6 +451,16 @@ impl<S: ObjectSource> Index<S> {
         Ok(())
     }
 
+    /// Whether a record is in the store. In a partial clone the record is read and checked,
+    /// so that a damaged one counts as missing and its blobs are fetched; elsewhere only its
+    /// file is looked up, and a damaged record is parsed again when it is read.
+    fn stored(&self, space: Space, id: &str) -> bool {
+        match self.source.partial() {
+            true => self.store.contains(space, id),
+            false => self.store.exists(space, id),
+        }
+    }
+
     /// The `.rs` blobs that deriving `tree` will read: those whose outlines are not in the
     /// store, under trees that are not in the store. With `want_names`, as for a subdirectory,
     /// a stored tree whose names record is not in the store counts too, because
@@ -462,18 +472,14 @@ impl<S: ObjectSource> Index<S> {
         out: &mut Vec<ObjectId>,
         depth: usize,
     ) -> io::Result<()> {
-        if self.store.contains(Space::Symtree, tree)
-            && (!want_names || self.store.contains(Space::Names, tree))
-        {
+        if self.stored(Space::Symtree, tree) && (!want_names || self.stored(Space::Names, tree)) {
             return Ok(());
         }
         let entries = self.tree_entries(tree)?;
         for e in &entries {
             match e.kind {
                 EntryKind::Tree => self.needed_blobs(&e.id, true, out, deeper(depth)?)?,
-                EntryKind::Blob if !self.store.contains(Space::Outline, &e.id) => {
-                    out.push(e.id.clone())
-                }
+                EntryKind::Blob if !self.stored(Space::Outline, &e.id) => out.push(e.id.clone()),
                 EntryKind::Blob => {}
             }
         }

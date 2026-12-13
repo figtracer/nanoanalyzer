@@ -121,6 +121,11 @@ impl Store {
     }
 
     /// Whether [`Store::get`] would return the record: a damaged record counts as missing.
+    /// Whether a record file exists, without reading or checking it.
+    pub fn exists(&self, space: Space, id: &str) -> bool {
+        self.path(space, id).is_file()
+    }
+
     pub fn contains(&self, space: Space, id: &str) -> bool {
         matches!(self.get(space, id), Ok(Some(_)))
     }

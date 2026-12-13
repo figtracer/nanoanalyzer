@@ -2074,6 +2074,47 @@ fn a_parsed_outline_is_not_read_back_from_the_store() {
     );
 }
 
+/// Indexing a commit after its parent reads from the store only the records it uses. Listing
+/// the files to parse ahead reads none.
+#[test]
+fn checking_for_a_record_does_not_read_it() {
+    let repo = Repo::new();
+    let store = TempDir::new().unwrap();
+    for i in 0..200 {
+        repo.write(
+            &format!("src/m{}/f{i}.rs", i % 10),
+            &format!("pub fn f{i}() {{}}\n"),
+        );
+    }
+    repo.commit();
+    repo.write("src/m0/f0.rs", "pub fn f0() { g(); }\n");
+    repo.commit();
+    let run = |rev: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_nanoanalyzer"))
+            .arg("-C")
+            .arg(repo.path())
+            .args(["index", rev])
+            .env("NANOANALYZER_STORE", store.path())
+            .env("NANOANALYZER_COUNTERS", "1")
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    run("HEAD~1");
+    let err = run("HEAD");
+    let reads: u64 = err
+        .lines()
+        .find_map(|l| l.strip_prefix("counters: store reads "))
+        .and_then(|l| l.split(' ').next())
+        .unwrap_or_else(|| panic!("no counters in {err}"))
+        .parse()
+        .unwrap();
+    // The nodes and names records of the 9 unchanged directories, and the outlines of the
+    // changed directory's 19 unchanged files, which build its names record.
+    assert_eq!(reads, 9 + 9 + 19, "{err}");
+}
+
 /// The CLI parses the files of a cold derivation in several processes at once. Its records are
 /// byte-identical to those of a derivation that parses each file in this process, one after
 /// another, and its work counters are the same.
