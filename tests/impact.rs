@@ -388,3 +388,28 @@ fn a_name_reaches_only_crates_that_can_see_the_item() {
     assert!(out.contains("cargo test -p c"), "{out}");
     assert!(!out.contains("cargo test -p b"), "{out}");
 }
+
+#[test]
+fn a_package_with_an_empty_workspace_table_is_not_a_member() {
+    let guest = "[workspace]\n\n[package]\nname = \"guest\"\nedition = \"2021\"\n";
+    let files = [
+        ("Cargo.toml", "[workspace]\nmembers = [\"a\"]\n"),
+        (
+            "a/Cargo.toml",
+            "[package]\nname = \"a\"\nedition = \"2021\"\n",
+        ),
+        ("a/src/lib.rs", "pub fn x() {}\n"),
+        ("bin/guest/Cargo.toml", guest),
+        (
+            "bin/guest/src/main.rs",
+            "fn main() {}\n#[test]\nfn t() {}\n",
+        ),
+    ];
+    let repo = Repo::new(&files);
+    repo.commit(&[(
+        "bin/guest/Cargo.toml",
+        &format!("{guest}[features]\nf = []\n"),
+    )]);
+    let lines = cargo_lines(&repo);
+    assert!(lines.iter().all(|l| !l.contains("guest")), "{lines:?}");
+}
