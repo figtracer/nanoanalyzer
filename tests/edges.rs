@@ -1515,3 +1515,19 @@ fn a_macro_statement_may_bind_the_names_that_it_is_given() {
     );
     assert_eq!(calls(&w, "go"), ["unknown: method call", "k::A::go"]);
 }
+
+#[test]
+fn an_item_of_a_macro_statement_is_in_the_block_of_the_call() {
+    // rustc: `beside!(free())` in a body declares `fn free` in the block of the call, and
+    // the argument calls it. At the top of a module, the same call is code of the module.
+    let w = typed(
+        "macro_rules! beside { ($x:expr) => { fn free() -> A { A } let _ = $x; }; }\n\
+         macro_rules! at_top { ($x:expr) => { fn made() -> A { $x } }; }\n\
+         macro_rules! twice { ($x:expr) => { fn other() -> A { A } fn made2() -> A { $x } }; }\n\
+         fn f() { beside!(free()); }\nat_top!(free());\ntwice!(free());\n",
+    );
+    assert_eq!(
+        calls(&w, "free"),
+        ["unknown: macro arguments", "k::free", "k::free"]
+    );
+}
