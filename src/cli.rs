@@ -456,8 +456,8 @@ impl Session {
                     base: base.clone(),
                     refs: refs.clone(),
                 }
-                .resolve(&ix.source)?;
-                let trees = GitSource::open(&self.repo)?;
+                .resolve(&mut ix.source)?;
+                let mut trees = GitSource::open(&self.repo)?;
                 let report = resolved
                     .diff(ix, |commit| trees.resolve_tree(commit))?
                     .join()
@@ -737,8 +737,8 @@ impl Session {
 
     /// The two revisions of `impact` and `tests`: `a..b`, `a...b` (from the merge base),
     /// `a b`, or `a` against the working tree. Returns them as given and their trees.
-    fn range(&self, args: &[String]) -> io::Result<(String, Option<String>, impact::Range)> {
-        let source = &self.ix.source;
+    fn range(&mut self, args: &[String]) -> io::Result<(String, Option<String>, impact::Range)> {
+        let source = &mut self.ix.source;
         let (from, to) = match args {
             [range] => match range.split_once("...") {
                 Some((a, b)) => {

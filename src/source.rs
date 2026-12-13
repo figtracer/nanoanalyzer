@@ -72,6 +72,15 @@ pub struct GitSource {
     /// Objects read through `cat-file`, and their bytes.
     objects: u64,
     object_bytes: u64,
+    /// The process that resolves names, once one was asked.
+    names: Option<Names>,
+}
+
+/// A `git cat-file --batch-check` that resolves revision names, replace objects followed.
+struct Names {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
 }
 
 impl GitSource {
@@ -112,39 +121,81 @@ impl GitSource {
             stdout,
             objects: 0,
             object_bytes: 0,
+            names: None,
         })
     }
 
     /// Resolves any revision to the id of its root tree. Unlike object reads, this follows
     /// replace objects, as `git log` does, so a revision across `git replace --graft` resolves.
     /// It only picks an id; the content of that id is still read without replacements.
-    pub fn resolve_tree(&self, rev: impl AsRef<OsStr>) -> io::Result<ObjectId> {
+    pub fn resolve_tree(&mut self, rev: impl AsRef<OsStr>) -> io::Result<ObjectId> {
         let mut spec = rev.as_ref().to_os_string();
         spec.push("^{tree}");
         self.rev_parse(rev.as_ref(), &spec)
     }
 
     /// Resolves a revision to a commit id, as [`GitSource::resolve_tree`] resolves a tree.
-    pub fn resolve_commit(&self, rev: impl AsRef<OsStr>) -> io::Result<ObjectId> {
+    pub fn resolve_commit(&mut self, rev: impl AsRef<OsStr>) -> io::Result<ObjectId> {
         let mut spec = rev.as_ref().to_os_string();
         spec.push("^{commit}");
         self.rev_parse(rev.as_ref(), &spec)
     }
 
-    fn rev_parse(&self, rev: &OsStr, spec: &OsStr) -> io::Result<ObjectId> {
-        let out = Command::new("git")
-            .arg("-C")
-            .arg(&self.repo)
-            .args(["rev-parse", "--verify", "--quiet", "--end-of-options"])
-            .arg(spec)
-            .output()?;
-        if !out.status.success() {
-            return Err(io::Error::new(
+    /// The id that `spec` names, through one long-lived `git cat-file --batch-check` that
+    /// follows replace objects, started on first use: a session resolves many revisions, and
+    /// a process for each costs milliseconds. It reads the refs again for each name, so a
+    /// moved branch resolves to its new commit. A name that holds a line break, which no line
+    /// of the batch can carry, goes to `git rev-parse`.
+    fn rev_parse(&mut self, rev: &OsStr, spec: &OsStr) -> io::Result<ObjectId> {
+        let unknown = || {
+            io::Error::new(
                 io::ErrorKind::NotFound,
                 format!("unknown revision `{}`", name_text(rev.as_encoded_bytes())),
-            ));
+            )
+        };
+        let bytes = spec.as_encoded_bytes();
+        if bytes.contains(&b'\n') || bytes.contains(&b'\r') {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(&self.repo)
+                .args(["rev-parse", "--verify", "--quiet", "--end-of-options"])
+                .arg(spec)
+                .output()?;
+            if !out.status.success() {
+                return Err(unknown());
+            }
+            return Ok(String::from_utf8_lossy(&out.stdout).trim().to_string());
         }
-        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+        if self.names.is_none() {
+            let mut child = Command::new("git")
+                .arg("-C")
+                .arg(&self.repo)
+                .args(["cat-file", "--batch-check=%(objectname) %(objecttype)"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()?;
+            let stdin = child.stdin.take().expect("piped stdin");
+            let stdout = BufReader::new(child.stdout.take().expect("piped stdout"));
+            self.names = Some(Names {
+                child,
+                stdin,
+                stdout,
+            });
+        }
+        let names = self.names.as_mut().expect("started");
+        names.stdin.write_all(bytes)?;
+        names.stdin.write_all(b"\n")?;
+        names.stdin.flush()?;
+        let mut line = String::new();
+        if names.stdout.read_line(&mut line)? == 0 {
+            return Err(io::Error::other("git cat-file --batch-check exited"));
+        }
+        // `<id> <type>`, or `<name> missing` and `<name> ambiguous`, whose name may hold
+        // spaces: the last word says which.
+        match line.trim_end().rsplit_once(' ') {
+            Some((id, "commit" | "tree" | "blob" | "tag")) => Ok(id.to_string()),
+            _ => Err(unknown()),
+        }
     }
 
     /// The tree of the working tree: the tracked files as they are on disk, and the
@@ -577,5 +628,9 @@ impl Drop for GitSource {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        if let Some(names) = &mut self.names {
+            let _ = names.child.kill();
+            let _ = names.child.wait();
+        }
     }
 }

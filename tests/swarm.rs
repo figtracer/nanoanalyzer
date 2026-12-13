@@ -70,12 +70,12 @@ impl Repo {
 
     fn swarm(&self, refs: &[&str]) -> Report {
         let store = TempDir::new().unwrap();
-        let git = GitSource::open(self.path()).unwrap();
+        let mut git = GitSource::open(self.path()).unwrap();
         let resolved = Refs {
             base: "main".into(),
             refs: refs.iter().map(|r| r.to_string()).collect(),
         }
-        .resolve(&git)
+        .resolve(&mut git)
         .unwrap();
         let mut ix = Index::new(
             GitSource::open(self.path()).unwrap(),
@@ -346,12 +346,12 @@ fn a_ref_with_no_common_history_is_an_error() {
     repo.git(&["checkout", "-q", "--orphan", "lone"]);
     repo.commit(&[("src/lib.rs", "pub fn z() {}\n")]);
     repo.git(&["checkout", "-q", "main"]);
-    let git = GitSource::open(repo.path()).unwrap();
+    let mut git = GitSource::open(repo.path()).unwrap();
     let err = Refs {
         base: "main".into(),
         refs: vec!["lone".into()],
     }
-    .resolve(&git)
+    .resolve(&mut git)
     .err()
     .unwrap();
     assert_eq!(err.to_string(), "`lone` has no common history with `main`");

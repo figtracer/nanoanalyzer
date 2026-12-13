@@ -171,7 +171,7 @@ pub struct Report {
 impl Refs {
     /// Resolves each branch to its head commit and its merge base with the base. A ref named
     /// twice is one branch, at its first place.
-    pub fn resolve(mut self, git: &GitSource) -> io::Result<Resolved> {
+    pub fn resolve(mut self, git: &mut GitSource) -> io::Result<Resolved> {
         // Each ref by its full name where it has one: `x` and `refs/heads/x` are one ref.
         let mut seen: Vec<(String, usize)> = Vec::new();
         for (i, r) in self.refs.iter().enumerate() {
@@ -214,7 +214,7 @@ impl Resolved {
     pub fn diff<S: ObjectSource>(
         self,
         ix: &mut Index<S>,
-        trees: impl Fn(&str) -> io::Result<ObjectId>,
+        mut trees: impl FnMut(&str) -> io::Result<ObjectId>,
     ) -> io::Result<Diffed> {
         let mut d = Diffed {
             branches: Vec::new(),
