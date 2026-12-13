@@ -56,6 +56,9 @@ pub struct Key {
     /// The long id of the container: the module, the impl, trait or inline module, or the
     /// `use` group.
     pub container: String,
+    /// The item's container inside its file, as written: `Foo<T>`, `<Foo as Tr>` or
+    /// `tests`. Empty in the file's module.
+    pub within: String,
     pub scope: Scope,
     /// The file, base side for an item that exists at the base.
     pub path: String,
@@ -292,6 +295,7 @@ fn file_rows(f: &FileDiff, branch: u16, rows: &mut Vec<Touch>, keys: &mut Vec<Ke
             Key {
                 id: format!("{container}#file"),
                 container,
+                within: String::new(),
                 scope: Scope::File,
                 path: f.path.clone(),
                 line: 0,
@@ -356,6 +360,7 @@ fn file_rows(f: &FileDiff, branch: u16, rows: &mut Vec<Touch>, keys: &mut Vec<Ke
                     Key {
                         id: format!("{group}::{name}"),
                         container: group,
+                        within: u.container.join("::"),
                         scope: Scope::Use,
                         path: path.to_string(),
                         line: u.line,
@@ -381,6 +386,7 @@ fn file_rows(f: &FileDiff, branch: u16, rows: &mut Vec<Touch>, keys: &mut Vec<Ke
                     Key {
                         id: format!("{container}::{}#toplevel", t.label),
                         container,
+                        within: String::new(),
                         scope: Scope::File,
                         path: path.to_string(),
                         line: t.line,
@@ -520,23 +526,25 @@ impl Diffed {
                 continue;
             }
             let h = id_hash(unqualified(&key.name));
-            let owner = owner(key);
+            let own = owners(key);
             let from = self.mentions.partition_point(|m| m.name < h);
             for m in self.mentions[from..].iter().take_while(|m| m.name == h) {
                 let user = &self.keys[m.key as usize];
                 // The other branch's own change to the same item is a same-item collision.
-                // An associated item also needs its owner in the item or its container.
+                // An associated item also needs its type or trait in the item, or must sit in
+                // an impl of it.
+                let owned = |o: &str| {
+                    self.mentions
+                        .binary_search(&Mention {
+                            name: id_hash(o),
+                            ..*m
+                        })
+                        .is_ok()
+                        || owners(user).contains(&Some(o))
+                };
                 if m.branch != t.branch
                     && user.id != key.id
-                    && owner.is_none_or(|o| {
-                        self.mentions
-                            .binary_search(&Mention {
-                                name: id_hash(o),
-                                ..*m
-                            })
-                            .is_ok()
-                            || user.container.split("::").any(|seg| segment_name(seg) == o)
-                    })
+                    && (own == [None, None] || own.iter().flatten().any(|o| owned(o)))
                 {
                     out.push(Collision {
                         class: Class::Semantic,
@@ -668,21 +676,28 @@ fn changes_signature(key: &Key) -> bool {
         && !matches!(key.kind, "use" | "toplevel" | "impl" | "file")
 }
 
-/// The type or trait that owns an associated item: the name of its last container segment.
-fn owner(key: &Key) -> Option<&str> {
-    (key.scope == Scope::Item)
-        .then(|| key.container.rsplit("::").next())
-        .flatten()
-        .map(segment_name)
+/// The type and the trait that own an associated item, from the last segment of its
+/// container: `Foo` for `Foo<T>`, `Foo` and `Tr` for `<Foo<T> as a::Tr<U>>`.
+fn owners(key: &Key) -> [Option<&str>; 2] {
+    if key.scope != Scope::Item {
+        return [None, None];
+    }
+    let segs = query::split_path(&key.within);
+    let seg = segs.last().copied().unwrap_or("");
+    let seg = match seg.strip_prefix('<').and_then(|s| s.strip_suffix('>')) {
+        Some(inner) => inner,
+        None => seg,
+    };
+    match seg.split_once(" as ") {
+        Some((ty, tr)) => [Some(type_name(ty)), Some(type_name(tr))],
+        None => [Some(type_name(seg)), None],
+    }
 }
 
-/// The name of a container segment: `Foo` for `Foo` and `<Foo as Tr>`.
-fn segment_name(seg: &str) -> &str {
-    let seg = seg.strip_prefix('<').unwrap_or(seg);
-    seg.split(" as ")
-        .next()
-        .unwrap_or(seg)
-        .trim_end_matches('>')
+/// The last name of a path without generic arguments: `Tr` for `a::Tr<U>`.
+fn type_name(s: &str) -> &str {
+    let s = s.split('<').next().unwrap_or(s);
+    s.rsplit("::").next().unwrap_or(s).trim()
 }
 
 /// The bits for a changed item.
@@ -706,6 +721,7 @@ fn item_key(path: &str, it: &Item, exists_at_branch: bool) -> Key {
             it.kind.as_str()
         ),
         container,
+        within: it.container.join("::"),
         scope,
         path: path.to_string(),
         line: it.line,

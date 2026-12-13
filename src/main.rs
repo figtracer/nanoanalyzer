@@ -783,7 +783,10 @@ fn write_swarm_text(out: &mut impl Write, r: &Report) -> io::Result<()> {
                 },
                 c.a,
                 c.b,
-                ka.container,
+                match ka.within.as_str() {
+                    "" => ka.path.clone(),
+                    within => format!("{} {within}", ka.path),
+                },
                 swarm_label(ka),
                 swarm_label(kb)
             )?,
