@@ -1521,3 +1521,48 @@ fn a_repetition_operator_is_never_a_separator() {
         assert_eq!(generated(&src), ["One"], "{rep} {call}");
     }
 }
+
+#[test]
+fn a_macro_whose_definition_rustc_rejects_is_not_expanded() {
+    // rustc 1.98 rejects each of these definitions in editions 2015 to 2024, so no call of the
+    // macro expands, whichever rule it would take.
+    for rules in [
+        // A fragment followed by a token outside its follow set.
+        "($e:expr $t:tt) => { pub struct One; };",
+        "($t:ty $u:ident) => { pub struct One; };",
+        "($($e:expr),* $t:tt) => { pub struct One; };",
+        "($($e:expr)? x) => { pub struct One; };",
+        "($v:vis priv) => { pub struct One; };",
+        "($p:pat r#if) => { pub struct One; };",
+        // `?` with a separator.
+        "($($e:ident),?) => { pub struct One; };",
+        // A binding named twice.
+        "($a:ident $a:ident) => { pub struct One; };",
+        "($($a:ident)* ; $a:ident) => { pub struct One; };",
+        // A repetition that matches no tokens.
+        "($($($a:ident)*)*) => { pub struct One; };",
+        "($($v:vis)*) => { pub struct One; };",
+        // An unknown fragment, a missing one, or a repetition without an operator.
+        "(a) => { pub struct One; }; ($x:foo) => {};",
+        "(a) => { pub struct One; }; ($x) => {};",
+        "(a) => { pub struct One; }; ($(x)) => {};",
+        // Rules without a `;` between them.
+        "(a) => { pub struct One; } (b) => {}",
+    ] {
+        let src = format!("macro_rules! m {{\n    {rules}\n}}\nm!(a);\nm!(a a);\nm!(1 a);\n");
+        assert_eq!(generated(&src), Vec::<String>::new(), "{rules}");
+    }
+    // rustc 1.98 accepts these, and the call takes the first rule.
+    for (rules, call) in [
+        ("($($e:expr)*) => { pub struct One; };", "a"),
+        ("($e:expr $(, $f:expr)*) => { pub struct One; };", "a, b"),
+        ("($e:expr $(=> $f:ident)*) => { pub struct One; };", "a => b"),
+        ("($v:vis r#priv) => { pub struct One; };", "r#priv"),
+        ("($v:vis struct) => { pub struct One; };", "pub struct"),
+        ("($($v:vis),*) => { pub struct One; };", "pub"),
+        ("($t:ty | $b:block) => { pub struct One; };", "u8 | {}"),
+    ] {
+        let src = format!("macro_rules! m {{\n    {rules}\n}}\nm!({call});\n");
+        assert_eq!(generated(&src), ["One"], "{rules}");
+    }
+}
