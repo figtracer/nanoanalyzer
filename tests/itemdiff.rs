@@ -671,6 +671,65 @@ fn a_qualified_path_after_a_mut_borrow_a_raw_borrow_or_a_label_does_not_end_an_e
 }
 
 #[test]
+fn a_stmt_fragment_reads_let_types_and_items_as_rustc_does() {
+    // A `stmt` is a `let`, whose type after `:` has generic arguments, an item, whose
+    // generics and `;` belong to it, or an expression. Each rule below is the one rustc 1.98
+    // takes.
+    let rules = "macro_rules! m {\n    ($s:stmt) => { pub struct One; };\n    \
+                 ($a:stmt, $b:stmt) => { pub struct Two; };\n}\n";
+    let one = [
+        "let x: HashMap<K, V> = y",
+        "let x: HashMap<K, V>",
+        "let x: fn(A, B) -> Pair<C, D> = y",
+        "let x: &dyn Tr<A, B> = y",
+        "let x: <T as Tr<A, B>>::Out = y",
+        "let x: Pair<A, B> = y else { return }",
+        "let x: Pair<A, B> = y as Pair<C, D>",
+        "#[cfg(x)] let x: Pair<A, B> = y",
+        "let Foo::<A, B> { x, y } = z",
+        "fn f<A, B>() {}",
+        "pub fn f<A, B>() {}",
+        "#[cfg(x)] fn f<A, B>() {}",
+        "fn f() -> Pair<A, B> {}",
+        "fn f() where A: Tr<B, C> {}",
+        "const fn f<A, B>() {}",
+        "async fn f<A, B>() {}",
+        "unsafe fn f<A, B>() {}",
+        "extern \"C\" fn f<A, B>() {}",
+        "trait T<A, B> {}",
+        "trait T: Tr<A, B> {}",
+        "enum E<A, B> { X }",
+        "union U<A, B> { a: A }",
+        "impl<A, B> Tr for S<A, B> {}",
+        "struct S<A, B>(A, B);",
+        "struct S;",
+        "type X = Pair<A, B>;",
+        "type X<A, B> where A: Tr = Pair<A, B>;",
+        "const C: Pair<A, B> = x;",
+        "const C: u8 = a < b;",
+        "static C: u8 = a < b;",
+        "use a::{b, c};",
+        "extern crate a;",
+        "mod q {}",
+        "x = Pair::<A, B>::new()",
+        "const { a < b }",
+    ];
+    let two = [
+        "let x: u8 = y, z",
+        "let x: u8, z",
+        "let x: Vec<u8> = y, z",
+        "let x: u8 = a < b, c > d",
+        "let x: Pair<A, B> = y < z, w",
+        "let x: Pair<A, B>, y",
+        "fn f<A, B>() {}, x",
+        "impl<A, B> Tr for S<A, B> {}, x",
+        "x < y, z",
+        "unsafe { a < b }, c",
+    ];
+    check_rules(rules, &one, &two);
+}
+
+#[test]
 fn a_macro_is_expanded_only_in_its_textual_scope() {
     // `m` is defined in `mod Foo` and is not visible in `impl Foo`, which only shares the name.
     let src = "mod Foo {\n    macro_rules! m { () => { fn invented() {} }; }\n}\n\
