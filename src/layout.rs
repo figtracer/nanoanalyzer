@@ -689,10 +689,9 @@ mod toml {
                 if !p.eat("]") || (array && !p.eat("]")) {
                     return None;
                 }
-                // The header of an array element is an entry with no key.
-                if array {
-                    out.push((table.clone(), Vec::new(), Value::Other));
-                }
+                // A header is an entry with no key: an empty `[workspace]` still makes a
+                // workspace, and the header of an array element starts an element.
+                out.push((table.clone(), Vec::new(), Value::Other));
             } else {
                 let key = p.key()?;
                 if !p.eat("=") {
