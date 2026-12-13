@@ -556,6 +556,57 @@ fn a_fragment_cut_short_does_not_select_a_later_rule() {
 }
 
 #[test]
+fn generic_arguments_of_a_cast_or_a_qualified_path_do_not_end_an_expr_or_a_pat() {
+    // After `as`, rustc parses a type, so a `<` there opens generic arguments, and so does a
+    // `<` where an operand starts (a qualified path). The comma in them does not end
+    // `$e:expr`: each call below defines `One`, as checked with rustc 1.98.
+    let rules = "macro_rules! m {\n    ($e:expr) => { pub struct One; };\n    \
+                 ($a:expr, $b:expr) => { pub struct Two; };\n}\n";
+    for call in [
+        "m!(x as HashMap<K, V>);",
+        "m!(&x as &dyn Tr<A, B>);",
+        "m!(x as Result<u8, E>);",
+        "m!(x as <T as Tr<A, B>>::Out);",
+        "m!(x as foo::Bar<A, B>::Out);",
+        "m!(x as *const Pair<A, B>);",
+        "m!(x as fn(A, B) -> Pair<C, D>);",
+        "m!(a + <HashMap<K, V>>::new());",
+        "m!(a * <T as Tr<A, B>>::f());",
+        "m!(!<T as Tr<A, B>>::C);",
+    ] {
+        assert_eq!(generated(&format!("{rules}{call}\n")), ["One"], "{call}");
+    }
+    // The type ends where rustc ends it, and these define `Two`.
+    for call in [
+        "m!(x as u8 + y < z, w);",
+        "m!(x as Vec<u8>, y);",
+        "m!(x as u8, y);",
+        "m!(x as u64 > y, z);",
+        "m!(x as Box<T> << y, z);",
+        "m!(f::<A>() < b, c > d);",
+        "m!(a < b, c > d);",
+    ] {
+        assert_eq!(generated(&format!("{rules}{call}\n")), ["Two"], "{call}");
+    }
+
+    // The same in patterns, where a subpattern starts after `|`, `@`, `&` or `..=`.
+    let rules = "macro_rules! m {\n    ($p:pat) => { pub struct One; };\n    \
+                 ($a:pat, $b:pat) => { pub struct Two; };\n}\n";
+    for call in [
+        "m!(A | <T as Tr<A, B>>::C);",
+        "m!(x @ <T as Tr<A, B>>::C);",
+        "m!(&<T as Tr<A, B>>::C);",
+        "m!(0..=<T as Tr<A, B>>::MAX);",
+        "m!(<HashMap<K, V>>::C | A);",
+    ] {
+        assert_eq!(generated(&format!("{rules}{call}\n")), ["One"], "{call}");
+    }
+    for call in ["m!(A, B);", "m!(A | <T>::C, B);"] {
+        assert_eq!(generated(&format!("{rules}{call}\n")), ["Two"], "{call}");
+    }
+}
+
+#[test]
 fn a_macro_is_expanded_only_in_its_textual_scope() {
     // `m` is defined in `mod Foo` and is not visible in `impl Foo`, which only shares the name.
     let src = "mod Foo {\n    macro_rules! m { () => { fn invented() {} }; }\n}\n\
