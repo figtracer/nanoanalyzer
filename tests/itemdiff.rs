@@ -1462,3 +1462,21 @@ fn a_name_in_a_matcher_is_compared_as_rustc_compares_names() {
                ($($t:tt)*) => { pub struct Two; };\n}\nm!(\u{e9});\n";
     assert_eq!(generated(src), ["One"]);
 }
+
+#[test]
+fn an_empty_vis_fragment_does_not_match_at_the_end_of_its_group() {
+    // rustc tries a fragment only where the next token may start it, and no token is not one,
+    // so an empty `vis` does not match at the end of the call or of a group. With rustc 1.98
+    // each call below takes `Two` in editions 2015 to 2024.
+    for (rule, call) in [("$v:vis", ""), ("[$v:vis] $($t:tt)*", "[] x")] {
+        let src = format!(
+            "macro_rules! m {{\n    ({rule}) => {{ pub struct One; }};\n    \
+             ($($t:tt)*) => {{ pub struct Two; }};\n}}\nm!({call});\n"
+        );
+        assert_eq!(generated(&src), ["Two"], "({rule}) m!({call})");
+    }
+    // An empty `vis` before a name matches.
+    let src = "macro_rules! m {\n    ($v:vis $i:ident) => { pub struct One; };\n    \
+               ($($t:tt)*) => { pub struct Two; };\n}\nm!(x);\n";
+    assert_eq!(generated(src), ["One"]);
+}
