@@ -249,9 +249,16 @@ the exact name sets of its subdirectories, so each node has a name record beside
   generic arguments, as in `m!(Vec<u8>= x)`. On the registry sources of 3,528 crate versions,
   99.4% of the calls that the earlier reader expanded still expand, and all of reth's and
   stateless's do. A call also does not expand if a rule uses another fragment (such as `item` or
-  `meta`), if no rule matches, or if the expansion does not parse. Calls inside an expansion or
-  a function body are not expanded, and a `macro_rules!` defined in a function body is not used
-  outside it. A `#[cfg]` on a `macro_rules!` is not evaluated: a call uses the last definition
+  `meta`), if no rule matches, or if the expansion does not parse. No call expands of a macro
+  whose definition rustc rejects: an unknown or missing fragment specifier, a binding named
+  twice, `?` with a separator, a repetition without an operator or one that matches no tokens,
+  rules without a `;` between them, or a fragment followed by a token outside its follow set.
+  The follow set of `pat` is taken from edition 2021, which does not allow `|`, since the
+  edition is unknown. A call names its macro as rustc reads names: `r#m` is `m`. Where the
+  name of a definition differs from the call's and either one is not ASCII, the call is not
+  expanded, since the names may be the same in normal form C. Calls inside an expansion (also
+  of a macro that the expansion defines) or a function body are not expanded, and a
+  `macro_rules!` defined in a function body is not used outside it. A `#[cfg]` on a `macro_rules!` is not evaluated: a call uses the last definition
   in scope before it, as for any other item whose `cfg` is not evaluated.
 - Other items made by macros are not listed. Items inside function bodies and other
   expressions, named fields and enum variants are recorded for `defs` only: `outline` and `item-diff` do not list
