@@ -9,7 +9,7 @@
   "conflict_pairs_flagged": 172,
   "conflict_pairs_flagged_with_file": 173,
   "pairs": 928,
-  "semantic_pairs": 233
+  "semantic_pairs": 254
  },
  "misses": [
   "27438 27436 crates/engine/tree/tests/e2e-testsuite/main.rs (pair not flagged)"
@@ -157,7 +157,8 @@
    "semantic"
   ],
   "25453 25454": [
-   "same_container"
+   "same_container",
+   "semantic"
   ],
   "25453 25460": [],
   "25454 25738": [
@@ -228,7 +229,8 @@
    "semantic"
   ],
   "25752 25774": [
-   "same_item"
+   "same_item",
+   "semantic"
   ],
   "25774 26049": [
    "same_container",
@@ -413,7 +415,8 @@
    "semantic"
   ],
   "26367 25002": [
-   "same_container"
+   "same_container",
+   "semantic"
   ],
   "26368 25463": [],
   "26370 26339": [
@@ -478,7 +481,8 @@
    "semantic"
   ],
   "26421 26439": [
-   "same_container"
+   "same_container",
+   "semantic"
   ],
   "26431 26433": [
    "same_container",
@@ -507,7 +511,8 @@
    "same_file"
   ],
   "26439 26406": [
-   "same_file"
+   "same_file",
+   "semantic"
   ],
   "26439 26433": [
    "same_container",
@@ -758,7 +763,8 @@
   "26698 26660": [
    "same_container",
    "same_file",
-   "same_item"
+   "same_item",
+   "semantic"
   ],
   "26701 26694": [
    "same_container",
@@ -1099,7 +1105,8 @@
   "26986 26923": [
    "same_container",
    "same_file",
-   "same_use"
+   "same_use",
+   "semantic"
   ],
   "26987 26842": [
    "same_container",
@@ -1191,10 +1198,12 @@
    "same_use"
   ],
   "27114 26923": [
-   "same_container"
+   "same_container",
+   "semantic"
   ],
   "27114 27109": [
-   "same_container"
+   "same_container",
+   "semantic"
   ],
   "27129 25002": [
    "same_container",
@@ -1204,10 +1213,12 @@
    "semantic"
   ],
   "27129 26923": [
-   "same_container"
+   "same_container",
+   "semantic"
   ],
   "27129 27109": [
-   "same_container"
+   "same_container",
+   "semantic"
   ],
   "27129 27270": [],
   "27137 26846": [
@@ -1406,7 +1417,8 @@
   ],
   "27319 26923": [
    "same_container",
-   "same_use"
+   "same_use",
+   "semantic"
   ],
   "27319 27247": [
    "same_container"
@@ -1673,7 +1685,8 @@
    "same_container",
    "same_file",
    "same_item",
-   "same_use"
+   "same_use",
+   "semantic"
   ],
   "27457 27539": [
    "same_container"
@@ -1850,7 +1863,8 @@
   ],
   "27604 27541": [],
   "27614 25002": [
-   "same_container"
+   "same_container",
+   "semantic"
   ],
   "27614 27615": [
    "same_container",
@@ -1998,7 +2012,8 @@
   ],
   "27769 27615": [],
   "27770 25002": [
-   "same_container"
+   "same_container",
+   "semantic"
   ],
   "27770 27712": [],
   "27772 27771": [],
@@ -2034,7 +2049,9 @@
    "same_file"
   ],
   "27781 27790": [],
-  "27784 25002": [],
+  "27784 25002": [
+   "semantic"
+  ],
   "27785 25002": [
    "same_file",
    "same_use",
@@ -2043,7 +2060,8 @@
   "27786 27792": [],
   "27788 27790": [],
   "27790 25002": [
-   "same_container"
+   "same_container",
+   "semantic"
   ],
   "27790 27784": [],
   "27790 27785": [],
@@ -2074,7 +2092,8 @@
    "same_item"
   ],
   "27811 25002": [
-   "same_container"
+   "same_container",
+   "semantic"
   ],
   "27822 27617": [
    "same_container"
@@ -2236,7 +2255,8 @@
    "semantic"
   ],
   "28089 25002": [
-   "same_container"
+   "same_container",
+   "semantic"
   ],
   "28091 25002": [
    "semantic"
@@ -2358,7 +2378,9 @@
    "same_item",
    "semantic"
   ],
-  "28270 28201": [],
+  "28270 28201": [
+   "semantic"
+  ],
   "28270 28238": [
    "same_container",
    "same_item",
@@ -2508,7 +2530,8 @@
   ],
   "28452 28453": [],
   "28453 28290": [
-   "same_file"
+   "same_file",
+   "semantic"
   ],
   "28454 28290": [
    "same_container",
