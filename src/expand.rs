@@ -536,8 +536,10 @@ fn fragment_len(frag: Frag, toks: &[Tt], pos: usize, unsure: &Cell<bool>) -> Opt
             // lists nested in them. Another `<` is a comparison.
             let mut depth = 0i32;
             // In an expression, inside the type after `as`: rustc parses a type there, so a
-            // `<` opens generic arguments, as in `x as HashMap<K, V>`.
-            let mut cast = false;
+            // `<` opens generic arguments, as in `x as HashMap<K, V>`. `Some(true)` where the
+            // type needs more tokens, as after `as`, `&` or `::`, and `Some(false)` after a
+            // whole type, as after `u8`, `Vec<u8>` or `[u8; 4]`. See [`cast_step`].
+            let mut cast: Option<bool> = None;
             // In an expression or a pattern, whether an operand or a subpattern starts here,
             // where a `<` can only open a qualified path, as in `a + <HashMap<K, V>>::new()`
             // or `A | <T as Tr<A, B>>::C`.
@@ -557,7 +559,7 @@ fn fragment_len(frag: Frag, toks: &[Tt], pos: usize, unsure: &Cell<bool>) -> Opt
                         unsure.set(true);
                         return None;
                     }
-                    if frag == Frag::Expr && !cast && t.is("->") {
+                    if frag == Frag::Expr && cast.is_none() && t.is("->") {
                         // The return type of a closure, as in `|x| -> Pair<A, B> { x }`.
                         end = closure_body_end(toks, end + 1, unsure)?;
                         operand = false;
@@ -566,16 +568,17 @@ fn fragment_len(frag: Frag, toks: &[Tt], pos: usize, unsure: &Cell<bool>) -> Opt
                 }
                 let prev = end.checked_sub(1).filter(|&p| p >= pos).map(|p| &toks[p]);
                 if frag == Frag::Expr && depth == 0 {
-                    // A `<` continues the type only after a path segment or a prefix such as
-                    // `&` or `dyn`: after `Box<T>` or `[u8; 4]` it is an operator.
-                    let after_args = prev.is_some_and(|p| {
-                        p.is(">") || p.is(">>") || p.group('(').is_some() || p.group('[').is_some()
-                    });
-                    let less = t.is("<") || t.is("<<");
-                    cast = t.is("as") || (cast && in_cast_type(t) && !(less && after_args));
+                    cast = if t.is("as") {
+                        Some(true)
+                    } else {
+                        cast.and_then(|more| cast_step(more, t, prev))
+                    };
                 }
-                let generic =
-                    ty || depth > 0 || operand || prev.is_some_and(|p| p.is("::")) || cast;
+                let generic = ty
+                    || depth > 0
+                    || operand
+                    || prev.is_some_and(|p| p.is("::"))
+                    || cast.is_some();
                 let open = depth;
                 match t.text() {
                     Some("<") if generic => depth += 1,
@@ -589,8 +592,10 @@ fn fragment_len(frag: Frag, toks: &[Tt], pos: usize, unsure: &Cell<bool>) -> Opt
                 }
                 if !ty && depth == 0 {
                     // A `>` that closes generic arguments ends an operand; an operator, or a
-                    // keyword such as `return`, starts one.
+                    // keyword such as `return`, starts one. A `&`, `*` or `!` of the type after
+                    // `as` is not an operator.
                     operand = open == 0
+                        && cast.is_none()
                         && t.text().is_some_and(|s| match frag {
                             Frag::Expr => {
                                 starts_operand(s)
@@ -835,38 +840,45 @@ fn continues_prefix(t: &Tt, prev: Option<&Tt>, next: Option<&Tt>) -> bool {
     }
 }
 
-/// Whether `t` can continue the type after `as` in an expression, such as `&dyn Tr<A, B>`,
-/// `*const T`, `<T as Tr>::Out` or `fn(A) -> B`. A token that cannot, such as `+` or `>`
-/// outside generic arguments, ends the type.
-fn in_cast_type(t: &Tt) -> bool {
+/// The state of the type after `as` in an expression once it takes `t` (which follows
+/// `prev`), or `None` if `t` ends it. `more` says whether the type needs more tokens, as after
+/// `as`, `&`, `*const`, `dyn` or `::`; then a prefix, a path segment, a group, `!` or the `<`
+/// of a qualified path can come. After a whole type, as after `u8`, `Vec<u8>` or `[u8; 4]`,
+/// only `::`, the generic arguments or `(..)` of a path segment, and the `->` after `(..)`
+/// continue it, as in `foo::Bar<A>::Out` or `fn(A) -> B`. So in `x as u8 & y < z` the `&` is
+/// an operator and the `<` a comparison.
+fn cast_step(more: bool, t: &Tt, prev: Option<&Tt>) -> Option<bool> {
+    let segment = |p: Option<&Tt>| {
+        matches!(p, Some(Tt::Leaf { kind, .. }) if *kind == SyntaxKind::IDENT)
+            || p.is_some_and(|p| ["Self", "self", "super", "crate"].iter().any(|s| p.is(s)))
+    };
     match t {
-        Tt::Group { open, .. } => matches!(open, '(' | '['),
-        Tt::Leaf { text, kind, .. } => {
-            matches!(kind, SyntaxKind::IDENT | SyntaxKind::LIFETIME_IDENT)
-                || matches!(
-                    text.as_str(),
-                    "::" | "<"
-                        | "<<"
-                        | "&"
-                        | "&&"
-                        | "*"
-                        | "->"
-                        | "!"
-                        | "mut"
-                        | "const"
-                        | "dyn"
-                        | "fn"
-                        | "unsafe"
-                        | "extern"
-                        | "for"
-                        | "Self"
-                        | "self"
-                        | "super"
-                        | "crate"
-                        | "_"
-                )
-                || kind == &SyntaxKind::STRING
-        }
+        Tt::Group { open, .. } => match open {
+            '(' | '[' if more => Some(false),
+            // `Fn(A) -> B`.
+            '(' if segment(prev) => Some(false),
+            _ => None,
+        },
+        Tt::Leaf { text, kind, .. } if more => match text.as_str() {
+            "&" | "&&" | "*" | "mut" | "const" | "dyn" | "impl" | "unsafe" | "extern" | "fn"
+            | "for" | "::" => Some(true),
+            // `for<'a> fn(&'a u8)`: a type still follows the lifetimes.
+            "<" | "<<" if prev.is_some_and(|p| p.is("for")) => Some(true),
+            // A qualified path, `<T as Tr>::Out`.
+            "<" | "<<" => Some(false),
+            "!" | "_" | "Self" | "self" | "super" | "crate" => Some(false),
+            _ => match kind {
+                SyntaxKind::IDENT => Some(false),
+                SyntaxKind::LIFETIME_IDENT | SyntaxKind::STRING => Some(true),
+                _ => None,
+            },
+        },
+        Tt::Leaf { text, .. } => match text.as_str() {
+            "::" => Some(true),
+            "<" | "<<" if segment(prev) => Some(false),
+            "->" if prev.is_some_and(|p| p.group('(').is_some()) => Some(true),
+            _ => None,
+        },
     }
 }
 

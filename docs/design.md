@@ -220,7 +220,8 @@ the exact name sets of its subdirectories, so each node has a name record beside
   by the `macro_rules!` follow-set rules, outside groups, generic lists (in an `expr` or a
   `pat`, those of a turbofish and of a qualified path where an operand or a subpattern starts,
   also after `&mut`, `&raw const`, `&raw mut` or `break 'label`,
-  and in an `expr` those of the type after `as` and of the return type of a closure) and the
+  and in an `expr` those of the type after `as`, which ends where rustc ends it, as at the `&` of
+  `x as u8 & y`, and of the return type of a closure) and the
   parameters of a closure that starts an `expr`. A `stmt` is a `let`, whose type after `:` is
   read as a `ty` and whose value as an `expr`, an item, which ends after its body or its `;`, or
   an `expr`. A `>=` or `>>` glued to the end of a `ty`, as in `m!(Vec<u8>= x)`, is not split,
