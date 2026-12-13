@@ -1381,7 +1381,12 @@ impl<'a> Walk<'a> {
                     let written = (!exact && !callable && !side.test_code(occ.pred))
                         .then(|| side.proc_macro_package(pred_file))
                         .flatten();
+                    // Its own code outside macro calls runs in the compiler, where only
+                    // its dependencies are.
+                    let in_tokens = matches!(step, Step::Name(_, Reason::MacroArgs))
+                        || side.unit(occ.pred).kind == UnitKind::MacroDef;
                     match written {
+                        Some(_) if !in_tokens => {}
                         Some(package) => {
                             let i = match self.expansions.iter().position(|e| e.0 == package) {
                                 Some(i) => i,
@@ -1391,8 +1396,10 @@ impl<'a> Walk<'a> {
                                     self.expansions.len() - 1
                                 }
                             };
+                            // The code it writes names what the caller's crate sees.
                             let sites = self.expansions[i].1.iter();
-                            out.extend(sites.map(|&s| (s, Step::Expands, false)));
+                            let seen = sites.filter(|&&s| side.can_name(side.place(s).0, file));
+                            out.extend(seen.map(|&s| (s, Step::Expands, false)));
                         }
                         None => out.push((occ.pred, step, exact)),
                     }

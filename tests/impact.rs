@@ -640,6 +640,7 @@ fn a_procedural_macro_names_other_crates_only_where_it_is_called() {
     let pkg =
         |n: &str, rest: &str| format!("[package]\nname = \"{n}\"\nedition = \"2021\"\n{rest}");
     let m = pkg("m", "[lib]\nproc-macro = true\n");
+    let v = pkg("v", "[dependencies]\nm = { path = \"../m\" }\n");
     let (a, u, w) = (
         pkg("a", ""),
         pkg(
@@ -664,7 +665,7 @@ pub fn helper(_: TokenStream) -> TokenStream {
     let files = [
         (
             "Cargo.toml",
-            "[workspace]\nmembers = [\"a\", \"m\", \"u\", \"w\"]\n",
+            "[workspace]\nmembers = [\"a\", \"m\", \"u\", \"v\", \"w\"]\n",
         ),
         ("a/Cargo.toml", a.as_str()),
         ("a/src/lib.rs", "pub fn helper() -> u32 { 1 }\n"),
@@ -672,6 +673,9 @@ pub fn helper(_: TokenStream) -> TokenStream {
         ("m/src/lib.rs", macro_lib),
         ("u/Cargo.toml", u.as_str()),
         ("u/src/lib.rs", user),
+        // `v` calls the macro but cannot see `a`: the code written there names no item of it.
+        ("v/Cargo.toml", v.as_str()),
+        ("v/src/lib.rs", user),
         ("w/Cargo.toml", w.as_str()),
         ("w/src/lib.rs", other),
     ];
