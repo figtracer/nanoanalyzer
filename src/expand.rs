@@ -1841,8 +1841,8 @@ fn rejected(matcher: &[Tt]) -> bool {
         .is_none()
 }
 
-/// A `macro_rules!` definition: each rule's matcher, or `None` if it does not parse, and its
-/// transcriber.
+/// A `macro_rules!` definition: each rule's matcher, or `None` if it does not parse or holds a
+/// token that the editions lex apart, and its transcriber.
 #[derive(Clone, Debug)]
 pub struct MacroRules {
     rules: Vec<(Option<Vec<Pat>>, Vec<Tt>)>,
@@ -1870,7 +1870,14 @@ impl MacroRules {
             if rejected(matcher) {
                 return None;
             }
-            rules.push((parse_matcher(matcher), transcriber));
+            // The edition is unknown, so a matcher with a token that the editions lex apart
+            // matches nothing for certain.
+            let pats = if edition_lexed(matcher) {
+                None
+            } else {
+                parse_matcher(matcher)
+            };
+            rules.push((pats, transcriber));
             i += 3;
             // rustc needs a `;` between rules, and allows one after the last.
             if tts.get(i).is_some_and(|t| t.is(";")) {
