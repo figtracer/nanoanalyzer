@@ -1512,6 +1512,327 @@ fn transcriber_names(tts: &[Tt], out: &mut Vec<String>) {
     }
 }
 
+/// A matcher as rustc checks it when it reads a definition: every fragment specifier, as
+/// opposed to [`Pat`], which holds only those the expander matches.
+enum Shape {
+    Tok(Tt),
+    Var(String),
+    Seq {
+        inner: Vec<Shape>,
+        sep: Option<Tt>,
+        op: char,
+    },
+    Delim(char, Vec<Shape>),
+}
+
+/// One element of the FIRST and LAST sets of rustc's follow-set check: a token, an opening
+/// or closing delimiter, or a fragment of the given kind.
+#[derive(Clone)]
+enum Elem {
+    Tok(Tt),
+    Open(char),
+    Close,
+    Var(String),
+}
+
+/// A set of [`Elem`], and whether the sequence it belongs to may be empty.
+#[derive(Clone)]
+struct ElemSet {
+    elems: Vec<Elem>,
+    maybe_empty: bool,
+}
+
+impl ElemSet {
+    fn empty() -> ElemSet {
+        ElemSet {
+            elems: Vec::new(),
+            maybe_empty: true,
+        }
+    }
+
+    fn add_all(&mut self, other: &ElemSet) {
+        self.elems.extend(other.elems.iter().cloned());
+        if !other.maybe_empty {
+            self.maybe_empty = false;
+        }
+    }
+}
+
+const FRAGMENTS: &[&str] = &[
+    "ident",
+    "lifetime",
+    "literal",
+    "tt",
+    "block",
+    "vis",
+    "ty",
+    "path",
+    "expr",
+    "expr_2021",
+    "stmt",
+    "pat",
+    "pat_param",
+    "item",
+    "meta",
+];
+
+/// Reads a matcher as rustc does when it checks a definition. `None` if rustc rejects it.
+fn shape(tts: &[Tt], names: &mut Vec<String>) -> Option<Vec<Shape>> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < tts.len() {
+        let t = &tts[i];
+        i += 1;
+        match t {
+            // A doc comment is a token here, which no restricted fragment allows after it.
+            Tt::Leaf { text, .. } if text == "$" => match tts.get(i) {
+                Some(Tt::Group {
+                    open: '(', inner, ..
+                }) => {
+                    let inner = shape(inner, names)?;
+                    let op = |t: Option<&Tt>| match t.and_then(Tt::text) {
+                        Some("*") => Some('*'),
+                        Some("+") => Some('+'),
+                        Some("?") => Some('?'),
+                        _ => None,
+                    };
+                    let (sep, op) = match op(tts.get(i + 1)) {
+                        Some(o) => {
+                            i += 2;
+                            (None, o)
+                        }
+                        None => {
+                            // "expected one of: `*`, `+`, or `?`"
+                            let sep = tts.get(i + 1).filter(|t| t.text().is_some())?;
+                            let o = op(tts.get(i + 2))?;
+                            // "the `?` macro repetition operator does not take a separator"
+                            if o == '?' {
+                                return None;
+                            }
+                            i += 3;
+                            (Some(sep.clone()), o)
+                        }
+                    };
+                    // "repetition matches empty token tree"; rustc does not count a doc
+                    // comment there.
+                    if sep.is_none()
+                        && inner.iter().all(|s| match s {
+                            Shape::Var(k) => k == "vis",
+                            Shape::Seq { op, .. } => *op != '+',
+                            Shape::Tok(Tt::Leaf { kind, .. }) => doc_comment(*kind),
+                            _ => false,
+                        })
+                    {
+                        return None;
+                    }
+                    out.push(Shape::Seq { inner, sep, op });
+                }
+                Some(Tt::Group { .. }) => return None,
+                // `$crate` is a token, even before a `:`.
+                Some(n) if n.is("crate") => {
+                    out.push(Shape::Tok(Tt::Leaf {
+                        text: "$crate".to_string(),
+                        kind: SyntaxKind::IDENT,
+                        space: false,
+                        shown: None,
+                    }));
+                    i += 1;
+                }
+                Some(n @ Tt::Leaf { text: name, .. }) if word(n) || n.is("_") => {
+                    // "missing fragment specifier"
+                    if !tts.get(i + 1).is_some_and(|t| t.is(":")) {
+                        return None;
+                    }
+                    let kind = tts.get(i + 2).and_then(Tt::text)?;
+                    // `$x:r#ident` is read as `ident`.
+                    let kind = kind.strip_prefix("r#").unwrap_or(kind);
+                    // "invalid fragment specifier"
+                    if !FRAGMENTS.contains(&kind) {
+                        return None;
+                    }
+                    // "duplicate matcher binding"
+                    let name = name.strip_prefix("r#").unwrap_or(name).to_string();
+                    if names.contains(&name) {
+                        return None;
+                    }
+                    names.push(name);
+                    out.push(Shape::Var(kind.to_string()));
+                    i += 3;
+                }
+                // A `$` at the end of its group is a token.
+                None => out.push(Shape::Tok(t.clone())),
+                // "unexpected token: $", "expected identifier"
+                Some(_) => return None,
+            },
+            Tt::Leaf { .. } => out.push(Shape::Tok(t.clone())),
+            Tt::Group { open, inner, .. } => out.push(Shape::Delim(*open, shape(inner, names)?)),
+        }
+    }
+    Some(out)
+}
+
+/// The FIRST set of a matcher sequence, as rustc computes it.
+fn first(shapes: &[Shape]) -> ElemSet {
+    let mut set = ElemSet::empty();
+    for s in shapes {
+        match s {
+            Shape::Tok(t) => {
+                set.elems.push(Elem::Tok(t.clone()));
+                set.maybe_empty = false;
+                return set;
+            }
+            Shape::Var(k) => {
+                set.elems.push(Elem::Var(k.clone()));
+                set.maybe_empty = false;
+                return set;
+            }
+            Shape::Delim(open, _) => {
+                set.elems.push(Elem::Open(*open));
+                set.maybe_empty = false;
+                return set;
+            }
+            Shape::Seq { inner, sep, op } => {
+                let sub = first(inner);
+                if let Some(sep) = sep
+                    && sub.maybe_empty
+                {
+                    set.elems.push(Elem::Tok(sep.clone()));
+                }
+                if sub.maybe_empty || *op != '+' {
+                    set.elems.extend(sub.elems);
+                } else {
+                    set.add_all(&sub);
+                    return set;
+                }
+            }
+        }
+    }
+    set
+}
+
+/// Whether rustc allows `next` after a fragment of kind `kind` (`is_in_follow`). `pat` takes
+/// the follow set of editions 2021 and 2024, which do not allow `|`: the edition is unknown.
+fn in_follow(next: &Elem, kind: &str) -> bool {
+    let tok = match next {
+        Elem::Close => return true,
+        Elem::Tok(t) => Some(t),
+        _ => None,
+    };
+    let is = |ss: &[&str]| tok.is_some_and(|t| ss.iter().any(|s| t.is(s)));
+    match kind {
+        "item" | "block" | "ident" | "literal" | "meta" | "lifetime" | "tt" => true,
+        "stmt" | "expr" | "expr_2021" => is(&["=>", ",", ";"]),
+        "pat_param" => is(&["=>", ",", "=", "|", "if", "in"]),
+        "pat" => is(&["=>", ",", "=", "if", "in"]),
+        "path" | "ty" => {
+            matches!(next, Elem::Open('{' | '['))
+                || matches!(next, Elem::Var(k) if k == "block")
+                || is(&[",", "=>", ":", "=", ">", ">>", ";", "|", "as", "where"])
+        }
+        "vis" => match next {
+            Elem::Var(k) => ["ident", "ty", "path"].contains(&k.as_str()),
+            Elem::Open(c) => *c != '{',
+            Elem::Close => true,
+            Elem::Tok(t) => {
+                // A name other than `priv`, or a token that can start a type.
+                ((word(t) || t.is("_")) && !t.is("priv"))
+                    || t.is("$crate")
+                    || lifetime(t)
+                    || ["!", "*", "&", "&&", "?", "<", "<<", "::", ","]
+                        .iter()
+                        .any(|s| t.is(s))
+            }
+        },
+        _ => true,
+    }
+}
+
+/// rustc's follow-set check (`check_matcher_core`): whether every fragment in `shapes` is
+/// followed only by tokens that rustc allows after it, given that `follow` comes after them.
+/// Returns the LAST set, or `None` if rustc rejects the matcher.
+fn check_follow(shapes: &[Shape], follow: &ElemSet) -> Option<ElemSet> {
+    let mut last = ElemSet::empty();
+    for (i, s) in shapes.iter().enumerate() {
+        let suffix_first = || {
+            let mut f = first(&shapes[i + 1..]);
+            if f.maybe_empty {
+                f.add_all(follow);
+            }
+            f
+        };
+        let next = match s {
+            Shape::Tok(_) => {
+                last = ElemSet {
+                    elems: Vec::new(),
+                    maybe_empty: false,
+                };
+                continue;
+            }
+            Shape::Var(k) => {
+                if [
+                    "item", "block", "ident", "literal", "meta", "lifetime", "tt",
+                ]
+                .contains(&k.as_str())
+                {
+                    last = ElemSet {
+                        elems: Vec::new(),
+                        maybe_empty: false,
+                    };
+                    continue;
+                }
+                last = ElemSet {
+                    elems: vec![Elem::Var(k.clone())],
+                    maybe_empty: false,
+                };
+                suffix_first()
+            }
+            Shape::Delim(_, inner) => {
+                let close = ElemSet {
+                    elems: vec![Elem::Close],
+                    maybe_empty: false,
+                };
+                check_follow(inner, &close)?;
+                last = ElemSet {
+                    elems: Vec::new(),
+                    maybe_empty: false,
+                };
+                continue;
+            }
+            Shape::Seq { inner, sep, .. } => {
+                let mut my = suffix_first();
+                if let Some(sep) = sep {
+                    my.elems.push(Elem::Tok(sep.clone()));
+                }
+                let next = check_follow(inner, &my)?;
+                if next.maybe_empty {
+                    last.add_all(&next);
+                } else {
+                    last = next;
+                }
+                continue;
+            }
+        };
+        for l in &last.elems {
+            if let Elem::Var(k) = l
+                && !next.elems.iter().all(|n| in_follow(n, k))
+            {
+                return None;
+            }
+        }
+    }
+    Some(last)
+}
+
+/// Whether rustc rejects a matcher when it reads the definition: an unknown or missing
+/// fragment specifier, a binding named twice, a repetition without an operator, `?` with a
+/// separator, a repetition that matches no tokens, or a fragment followed by a token outside
+/// its follow set. Such a macro has no rules: no call of it expands.
+fn rejected(matcher: &[Tt]) -> bool {
+    shape(matcher, &mut Vec::new())
+        .and_then(|shapes| check_follow(&shapes, &ElemSet::empty()))
+        .is_none()
+}
+
 /// A `macro_rules!` definition: each rule's matcher, or `None` if it does not parse, and its
 /// transcriber.
 #[derive(Clone, Debug)]
@@ -1538,10 +1859,16 @@ impl MacroRules {
                 Tt::Group { inner, .. } => inner.clone(),
                 _ => return None,
             };
+            if rejected(matcher) {
+                return None;
+            }
             rules.push((parse_matcher(matcher), transcriber));
             i += 3;
+            // rustc needs a `;` between rules, and allows one after the last.
             if tts.get(i).is_some_and(|t| t.is(";")) {
                 i += 1;
+            } else if i < tts.len() {
+                return None;
             }
         }
         Some(MacroRules { rules })

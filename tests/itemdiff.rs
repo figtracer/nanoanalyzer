@@ -1556,7 +1556,10 @@ fn a_macro_whose_definition_rustc_rejects_is_not_expanded() {
     for (rules, call) in [
         ("($($e:expr)*) => { pub struct One; };", "a"),
         ("($e:expr $(, $f:expr)*) => { pub struct One; };", "a, b"),
-        ("($e:expr $(=> $f:ident)*) => { pub struct One; };", "a => b"),
+        (
+            "($e:expr $(=> $f:ident)*) => { pub struct One; };",
+            "a => b",
+        ),
         ("($v:vis r#priv) => { pub struct One; };", "r#priv"),
         ("($v:vis struct) => { pub struct One; };", "pub struct"),
         ("($($v:vis),*) => { pub struct One; };", "pub"),
