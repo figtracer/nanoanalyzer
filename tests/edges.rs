@@ -1308,3 +1308,18 @@ fn a_raw_pointer_is_no_reference() {
     assert_eq!(calls(&w, "add"), ["external"]);
     assert_eq!(calls(&w, "go"), ["k::A::go"]);
 }
+
+#[test]
+fn an_index_that_may_be_a_range_gives_no_element() {
+    // rustc: `v[r]` with `let r = 0..1` is a slice, and `len` is the slice's.
+    let w = typed(
+        "impl A { pub fn len(&self) -> usize { 0 } }\nfn at() -> std::ops::Range<usize> { 0..1 }\n\
+         fn f(v: Vec<A>, i: usize) {\n  let r = 0..1;\n  v[r].len(); v[(0..1)].len(); v[at()].len();\n\
+           let k = at(); v[k].len();\n\
+           v[0].len(); v[i + 1].len(); v[k.start as usize].len(); v[i].len();\n\
+           for j in 0..2 { v[j].len(); }\n  let n = i - 1; v[n].len();\n}\n",
+    );
+    let mut want = vec!["unknown: method call"; 4];
+    want.extend(["k::A::len"; 6]);
+    assert_eq!(calls(&w, "len"), want);
+}
