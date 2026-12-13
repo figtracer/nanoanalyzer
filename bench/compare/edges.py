@@ -104,7 +104,8 @@ def score(truth, rows):
         c["scored"] += 1
         items = {s for s in syms if truth.item(s)}
         if outcome in ("resolved", "dispatch"):
-            ok = any(place(target) in truth.defined[s] for s in syms)
+            # `get`: a lookup must not add the symbol to the definitions of the index.
+            ok = any(place(target) in truth.defined.get(s, ()) for s in syms)
             if kind == "method" and not ok and detail.endswith(")") and " (impl " in detail:
                 trait = detail[:-1].rsplit(" (impl ", 1)[1]
                 ok = any(s.endswith(f"{trait}#{name}().") for s in syms)
