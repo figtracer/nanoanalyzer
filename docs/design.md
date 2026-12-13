@@ -88,7 +88,8 @@ fits, and adds or removes the `;` after a `return`, `break` or `continue` that e
 (`match_block_trailing_comma`), so a match arm `=> { x }` hashes like `=> x,`, a closure
 `|v| { x }` like `|v| x`, and that `;` and the commas that end match arms are not hashed. A block with a statement, an attribute, a label or a
 modifier such as `unsafe` or `async` keeps its braces. The outline
-also lists the `mod` declarations, the `use` edges (one per leaf of a use tree), the file-level
+also lists the `mod` declarations, the `use` edges (one per leaf of a use tree, with the
+visibility and the attribute hash of its `use` item), the file-level
 code outside every item (each inner attribute, `extern crate`, macro call and extern block, with
 a label and a token hash), the items that calls of the file's own `macro_rules!` generate, and
 the sorted set of identifiers in the file. For `defs`, it also lists the named fields, the enum

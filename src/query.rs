@@ -533,6 +533,14 @@ pub enum Change {
     },
     UseAdded(UseEdge),
     UseRemoved(UseEdge),
+    /// A `use` edge whose path stays, with a new visibility (`signature`) or new attributes
+    /// or doc comments (`attrs`), such as `use a::B` that became `pub use a::B`.
+    UseChanged {
+        old: UseEdge,
+        new: UseEdge,
+        signature: bool,
+        attrs: bool,
+    },
     TopLevelAdded(TopLevel),
     TopLevelRemoved(TopLevel),
     TopLevelChanged {
@@ -573,7 +581,10 @@ impl ItemDiff {
                 Change::Added(_) | Change::TopLevelAdded(_) => n.0 += 1,
                 Change::Removed(_) | Change::TopLevelRemoved(_) => n.1 += 1,
                 Change::Changed { .. } | Change::TopLevelChanged { .. } => n.2 += 1,
-                Change::Moved { .. } | Change::UseAdded(_) | Change::UseRemoved(_) => {}
+                Change::Moved { .. }
+                | Change::UseAdded(_)
+                | Change::UseRemoved(_)
+                | Change::UseChanged { .. } => {}
             }
         }
         n
@@ -935,8 +946,8 @@ fn sides<S: ObjectSource>(
 /// Items left over then match by the same key without generic arguments, so `impl Foo` and
 /// `impl<T> Foo<T>` are one impl with a changed signature.
 pub fn diff_outlines(old: &Outline, new: &Outline) -> Vec<Change> {
-    // Groups in order: use edges removed, use edges added, items removed (by old line), items
-    // added and items changed (by new line).
+    // Groups in order: use edges removed, use edges added, use edges changed, items removed (by
+    // old line), items added and items changed (by new line).
     let mut out: Vec<(u8, u32, Change)> = Vec::new();
     let mut changed = |o: &Item, n: &Item| {
         let signature = o.signature != n.signature;
@@ -944,7 +955,7 @@ pub fn diff_outlines(old: &Outline, new: &Outline) -> Vec<Change> {
         let attrs = o.attr_hash != n.attr_hash;
         if signature || body || attrs {
             out.push((
-                4,
+                5,
                 n.line,
                 Change::Changed {
                     old: o.clone(),
@@ -971,10 +982,10 @@ pub fn diff_outlines(old: &Outline, new: &Outline) -> Vec<Change> {
     };
     let (old_left, new_left) = pair_groups(old_left, new_left, loose, ITEM_PASSES, &mut changed);
     for it in old_left {
-        out.push((2, it.line, Change::Removed(it.clone())));
+        out.push((3, it.line, Change::Removed(it.clone())));
     }
     for it in new_left {
-        out.push((3, it.line, Change::Added(it.clone())));
+        out.push((4, it.line, Change::Added(it.clone())));
     }
 
     let label = |t: &TopLevel| t.label.clone();
@@ -987,7 +998,7 @@ pub fn diff_outlines(old: &Outline, new: &Outline) -> Vec<Change> {
         |o, n| {
             if o.hash != n.hash {
                 out.push((
-                    4,
+                    5,
                     n.line,
                     Change::TopLevelChanged {
                         old: o.clone(),
@@ -998,24 +1009,46 @@ pub fn diff_outlines(old: &Outline, new: &Outline) -> Vec<Change> {
         },
     );
     for t in old_left {
-        out.push((2, t.line, Change::TopLevelRemoved(t.clone())));
+        out.push((3, t.line, Change::TopLevelRemoved(t.clone())));
     }
     for t in new_left {
-        out.push((3, t.line, Change::TopLevelAdded(t.clone())));
+        out.push((4, t.line, Change::TopLevelAdded(t.clone())));
     }
 
+    // Edges with the same path pair by visibility and attributes first, then by order, so
+    // `#[cfg]` variants of one import pair with themselves.
     let key = |u: &UseEdge| (u.container.clone(), u.path.clone(), u.alias.clone(), u.glob);
-    let old_uses: BTreeMap<_, &UseEdge> = old.uses.iter().map(|u| (key(u), u)).collect();
-    let new_uses: BTreeMap<_, &UseEdge> = new.uses.iter().map(|u| (key(u), u)).collect();
-    for (k, u) in &old_uses {
-        if !new_uses.contains_key(k) {
-            out.push((0, u.line, Change::UseRemoved((*u).clone())));
-        }
+    let passes: &[fn(&UseEdge, &UseEdge) -> bool] = &[
+        |a, b| a.vis == b.vis && a.attr_hash == b.attr_hash,
+        |_, _| true,
+    ];
+    let (old_left, new_left) = pair_groups(
+        old.uses.iter().collect(),
+        new.uses.iter().collect(),
+        key,
+        passes,
+        |o, n| {
+            let signature = o.vis != n.vis;
+            let attrs = o.attr_hash != n.attr_hash;
+            if signature || attrs {
+                out.push((
+                    2,
+                    n.line,
+                    Change::UseChanged {
+                        old: o.clone(),
+                        new: n.clone(),
+                        signature,
+                        attrs,
+                    },
+                ));
+            }
+        },
+    );
+    for u in old_left {
+        out.push((0, u.line, Change::UseRemoved(u.clone())));
     }
-    for (k, u) in &new_uses {
-        if !old_uses.contains_key(k) {
-            out.push((1, u.line, Change::UseAdded((*u).clone())));
-        }
+    for u in new_left {
+        out.push((1, u.line, Change::UseAdded(u.clone())));
     }
     out.sort_by_key(|(group, line, _)| (*group, *line));
     out.into_iter().map(|(_, _, c)| c).collect()

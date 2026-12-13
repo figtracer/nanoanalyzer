@@ -591,6 +591,7 @@ fn summary(diff: &ItemDiff) -> Vec<(String, FileStatus, Vec<String>)> {
                     ),
                     Change::UseAdded(u) => format!("+use {}", u.path),
                     Change::UseRemoved(u) => format!("-use {}", u.path),
+                    Change::UseChanged { new, .. } => format!("~use {}", new.path),
                     Change::TopLevelAdded(t) => format!("+toplevel {}", t.label),
                     Change::TopLevelRemoved(t) => format!("-toplevel {}", t.label),
                     Change::TopLevelChanged { new, .. } => format!("~toplevel {}", new.label),
@@ -1045,7 +1046,7 @@ fn cli_json_output() {
         concat!(
             r#"{"version":2,"command":"item-diff","from":"HEAD~1","to":"HEAD","files":["#,
             r#"{"path":"src/lib.rs","status":"modified","renamed_from":null,"kept":null,"changes":["#,
-            r#"{"op":"+","kind":"use","path":"std::fmt","alias":null,"glob":false,"container":[],"line":2},"#,
+            r#"{"op":"+","kind":"use","path":"std::fmt","alias":null,"glob":false,"container":[],"line":2,"vis":""},"#,
             r#"{"op":"-","kind":"fn","name":"gone","qualified_name":"gone","container":[],"signature":"pub fn gone()","line":2,"generated":false,"may_be_macro_generated":false},"#,
             r##"{"op":"+","kind":"toplevel","label":"#![allow(dead_code)]","line":1},"##,
             r#"{"op":"+","kind":"fn","name":"b","qualified_name":"b","container":[],"signature":"pub fn b()","line":4,"generated":false},"#,
