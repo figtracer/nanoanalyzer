@@ -191,7 +191,8 @@ the exact name sets of its subdirectories, so each node has a name record beside
 - `refs` matches identifier tokens by name. Comments and strings do not match. A qualified
   `Type::name` keeps paths through `Type`, method calls and the definitions; it cannot tell
   which type a method call is on, and it drops paths through a type alias or a renamed import.
-- `item-diff` matches items by container, kind and name. Items that share all three, such as
+- `item-diff` matches items by container, kind and name. Names are compared as written; rustc
+  compares them in Unicode normal form C, so a name respelled in another form is a rename. Items that share all three, such as
   `#[cfg]` variants of one function, match by attributes and body first, then by order. Items
   left over then match with generic arguments removed from the key, so `impl Foo` and
   `impl<T> Foo<T>` are one impl. This can also pair `impl Foo<A>` with `impl Foo<B>` when one
@@ -219,19 +220,29 @@ the exact name sets of its subdirectories, so each node has a name record beside
   rustfmt's layout changes inside macro arguments, such as a closure in `assert!(..)`, and
   inside `macro_rules!` bodies count as body changes.
 - A call of a `macro_rules!` defined earlier in the same file, in the same module or an
-  enclosing one, is expanded to list the items it generates, and `item-diff` compares them like
-  written items. The expander handles literal tokens, groups, repetitions, and the fragments
-  `ident`, `lifetime`, `literal`, `tt`, `block`, `vis`, `ty`, `path`, `expr`, `stmt`, `pat` and
-  `pat_param`. A rule does not match where rustc does not start its fragment (as `+` for an
-  `expr`, `&` for a `path`). A `vis` takes the group after `pub` only if it is `(crate)`,
-  `(self)`, `(super)` or `(in path)`. Otherwise a `ty`, `path`, `expr`, `stmt` or `pat` is read
+  enclosing one, or in a `#[macro_use]` module before the call, is expanded to list the items
+  it generates, and `item-diff` compares them like written items. After a `#[macro_use] mod x;`
+  (or a module whose `cfg_attr` names `macro_use`), a call of a macro defined before it is not
+  expanded, because `x.rs` may define a macro of the same name. The expander handles literal
+  tokens, groups, repetitions, and the fragments `ident`, `lifetime`, `literal`, `tt`, `block`,
+  `vis`, `ty`, `path`, `expr`, `stmt`, `pat` and `pat_param`. It reads tokens as rustc reads
+  them in a call: a name by its token kind, so `℘` and `a·b` are names; `<-` as one token,
+  split where generic arguments open, as in `Foo<-1>`; and a doc comment as its
+  `#[doc = ".."]` attribute, two token trees (three for `//!`). It skips a doc comment in a
+  matcher, as rustc does. A rule does not match where rustc does not start its fragment (as
+  `+` for an `expr`, `&` for a `path`). A `vis` takes the group after `pub` only if it is `(crate)`,
+  `(self)`, `(super)` or `(in path)`, and an empty `vis` does not match at the end of the call
+  or of a group, where rustc does not try it. Otherwise a `ty`, `path`, `expr`, `stmt` or `pat` is read
   by a sub-grammar of Rust that takes only the tokens rustc takes, and ends only before a token
   where rustc ends it in every edition (as the name `b` after `a`, or `,` after an `expr`).
   Where the reader cannot tell, the call is not expanded at all, because a guess can select
   another rule and list items that rustc never generates. The edition is unknown, so a call is
   not expanded where the editions read a fragment differently: `async`, `dyn`, `try` and `gen`,
-  `_` and `const { .. }` in an `expr`, `|` at the top of a `pat`, and a C string literal `c".."`
-  anywhere in the call, which is two tokens before edition 2021. Nor is it where the reader
+  `_` and `const { .. }` in an `expr`, `|` at the top of a `pat`, and anywhere in the call a C
+  string literal `c".."`, a raw lifetime `'r#a` or a `k#` name, each one token from edition
+  2021 and several before. rustc compares names in Unicode normal form C, which the expander
+  does not compute, so a call where a literal name in a matcher meets a name that differs from
+  it and is not ASCII is not expanded either. Nor is it where the reader
   stops short of rustc: a `stmt` that is an item, has an attribute or starts with a keyword
   other than `let`; `break`, `return`, `while`, `for`, `if let` and a block label in an `expr`;
   a range pattern; an operator after a range; and a `>=` or `>>=` glued to the `>` that ends
@@ -240,7 +251,8 @@ the exact name sets of its subdirectories, so each node has a name record beside
   stateless's do. A call also does not expand if a rule uses another fragment (such as `item` or
   `meta`), if no rule matches, or if the expansion does not parse. Calls inside an expansion or
   a function body are not expanded, and a `macro_rules!` defined in a function body is not used
-  outside it.
+  outside it. A `#[cfg]` on a `macro_rules!` is not evaluated: a call uses the last definition
+  in scope before it, as for any other item whose `cfg` is not evaluated.
 - Other items made by macros are not listed. Items inside function bodies and other
   expressions, named fields and enum variants are recorded for `defs` only: `outline` and `item-diff` do not list
   them, because the enclosing item's hashes cover them. A macro call inside a
