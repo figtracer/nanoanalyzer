@@ -68,9 +68,6 @@
    "whole": [
     "stateless-validator-common",
     "stateless-validator-reth",
-    "stateless-validator-reth-openvm",
-    "stateless-validator-reth-sp1",
-    "stateless-validator-reth-zisk",
     "stateless-validator-tests"
    ]
   },
@@ -114,9 +111,6 @@
    "whole": [
     "stateless-validator-common",
     "stateless-validator-reth",
-    "stateless-validator-reth-openvm",
-    "stateless-validator-reth-sp1",
-    "stateless-validator-reth-zisk",
     "stateless-validator-tests"
    ]
   },
@@ -306,9 +300,6 @@
    "whole": [
     "stateless-validator-common",
     "stateless-validator-reth",
-    "stateless-validator-reth-openvm",
-    "stateless-validator-reth-sp1",
-    "stateless-validator-reth-zisk",
     "stateless-validator-tests"
    ]
   },
@@ -332,9 +323,6 @@
    "whole": [
     "stateless-validator-common",
     "stateless-validator-reth",
-    "stateless-validator-reth-openvm",
-    "stateless-validator-reth-sp1",
-    "stateless-validator-reth-zisk",
     "stateless-validator-tests"
    ]
   },
@@ -435,9 +423,6 @@
    "whole": [
     "stateless-validator-common",
     "stateless-validator-reth",
-    "stateless-validator-reth-openvm",
-    "stateless-validator-reth-sp1",
-    "stateless-validator-reth-zisk",
     "stateless-validator-tests"
    ]
   },
@@ -565,9 +550,6 @@
    "whole": [
     "stateless-validator-common",
     "stateless-validator-reth",
-    "stateless-validator-reth-openvm",
-    "stateless-validator-reth-sp1",
-    "stateless-validator-reth-zisk",
     "stateless-validator-tests"
    ]
   },
@@ -589,9 +571,6 @@
    "whole": [
     "stateless-validator-common",
     "stateless-validator-reth",
-    "stateless-validator-reth-openvm",
-    "stateless-validator-reth-sp1",
-    "stateless-validator-reth-zisk",
     "stateless-validator-tests"
    ]
   },
