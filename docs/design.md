@@ -173,8 +173,9 @@ What resolves:
   inherent one, then the one of a trait impl of the type, then the one of the `Deref`
   target, as rustc looks;
 - a receiver with bounds (`T: Trait`, a `where` clause, `impl Trait`, `dyn Trait`): a
-  dispatch to the one bound trait that declares the method, with the impls in the
-  repository;
+  dispatch to the one bound trait or supertrait that declares the method, with the impls in
+  the repository. It is unknown if a bound of another crate may have the method, or a
+  blanket impl of the standard library (`Into::into`);
 - a method on a type of the standard library (`Vec`, `Option`, `Result`, a slice, an
   iterator, a type of another crate) is `external`, unless a trait or a macro of the
   repository may declare a method of that name;

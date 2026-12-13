@@ -23,7 +23,7 @@ use crate::{
 };
 
 const MAGIC: &[u8; 4] = b"NAFX";
-const FORMAT: u8 = 10;
+const FORMAT: u8 = 11;
 
 /// No row: the file's root scope has no parent, a glob has no name, and so on.
 pub const NONE: u32 = u32::MAX;
@@ -114,8 +114,8 @@ pub struct Def {
     pub col: u32,
     /// The scope of an inline module; the [`Owner`] of a struct, enum, union or trait.
     pub link: u32,
-    /// The [`Ty`] of a field, a const or a static, the return type of a function, or the
-    /// target of a type alias.
+    /// The [`Ty`] of a field, a const or a static, the return type of a function, the
+    /// target of a type alias, or the supertraits of a trait.
     pub ty: u32,
 }
 
@@ -1736,6 +1736,18 @@ impl Extract {
         traits.into_iter().map(|t| self.ty(Some(t))).collect()
     }
 
+    /// The [`TyKind::Traits`] row of a trait's supertraits: its bounds and those of `Self` in
+    /// its `where` clause.
+    fn supertraits(&mut self, t: &ast::Trait) -> u32 {
+        let mut kids = self.bounds(t.type_bound_list());
+        for pred in t.where_clause().into_iter().flat_map(|w| w.predicates()) {
+            if matches!(pred.ty(), Some(ast::Type::PathType(p)) if p.syntax().text() == "Self") {
+                kids.extend(self.bounds(pred.type_bound_list()));
+            }
+        }
+        self.traits(TyKind::Traits, kids)
+    }
+
     fn traits(&mut self, kind: TyKind, kids: Vec<u32>) -> u32 {
         if kids.is_empty() {
             return NONE;
@@ -1927,6 +1939,9 @@ impl Extract {
                     self.out.defs[def as usize].flags |= CTOR;
                 }
                 self.open(node, def);
+                if let Some(t) = ast::Trait::cast(node.clone()) {
+                    self.out.defs[def as usize].ty = self.supertraits(&t);
+                }
                 let owner = self.owner(owner, def, node);
                 self.out.defs[def as usize].link = self.out.owners.len() as u32;
                 self.open_owner(node, owner);

@@ -428,6 +428,32 @@ fn std_selves(name: &str, has: impl Fn(&str) -> bool) -> u8 {
         .fold(0, |bits, m| bits | 1 << m.2 as u8)
 }
 
+/// The traits of the standard library with no method that takes `self`.
+const SELFLESS_TRAITS: [&str; 16] = [
+    "Copy",
+    "Default",
+    "Eq",
+    "From",
+    "FromIterator",
+    "FromStr",
+    "FusedIterator",
+    "Product",
+    "RefUnwindSafe",
+    "Send",
+    "Sized",
+    "Sum",
+    "Sync",
+    "TryFrom",
+    "Unpin",
+    "UnwindSafe",
+];
+
+/// Whether the trait `t` of the standard library is known to have no method `name`.
+fn std_lacks(t: &str, name: &str) -> bool {
+    let known = SELFLESS_TRAITS.contains(&t) || STD_METHODS.iter().any(|m| m.1 == t);
+    known && std_selves(name, |m| m == t) == 0
+}
+
 /// How deep the type of a receiver is followed through calls, aliases and dereferences.
 const MAX_TYPE_DEPTH: u32 = 64;
 
@@ -2067,9 +2093,10 @@ impl<'w> Resolver<'w> {
             let facts = self.facts(id.file);
             let def = &facts.defs[id.def as usize];
             if def.kind == Kind::Trait {
-                // `self.m()` in the trait itself names the trait's method.
-                return match self.trait_method(id, name) {
-                    Some(m) => (Outcome::Resolved(m), self.returns(m, home, depth)),
+                // `self.m()` in the trait itself names the method of the trait or of a
+                // supertrait.
+                return match self.bound_trait_method(vec![(id, home)], Vec::new(), name) {
+                    Some((m, home)) => (Outcome::Resolved(m), self.returns(m, home, depth)),
                     None => unknown,
                 };
             }
@@ -2131,22 +2158,70 @@ impl<'w> Resolver<'w> {
         name: &str,
         depth: u32,
     ) -> (Outcome, Type) {
-        let facts = self.file_of(place.module);
-        let row = &facts.types[ty as usize];
-        let mut found = None;
-        let mut count = 0;
-        for &kid in facts.kids(row).iter().filter(|&&k| k != NONE) {
-            let path = facts.types[kid as usize].path;
-            if let Step::Def(id, home) = self.type_of(place, within, path)
-                && let Some(m) = self.trait_method(id, name)
-            {
-                found = Some((m, home));
-                count += 1;
-            }
+        match self.bound_trait_method(Vec::new(), vec![(place, within, ty)], name) {
+            Some((m, home)) => (Outcome::Dispatch(m), self.returns(m, home, depth)),
+            None => (Outcome::Unknown(Reason::Method), Type::UNKNOWN),
         }
-        match (found, count) {
-            (Some((m, home)), 1) => (Outcome::Dispatch(m), self.returns(m, home, depth)),
-            _ => (Outcome::Unknown(Reason::Method), Type::UNKNOWN),
+    }
+
+    /// The method `name` of a type that has the repository traits `traits` and those of the
+    /// [`TyKind::Traits`] rows `rows`, with their supertraits. `None` unless one trait
+    /// declares it and no other trait may: a trait of another crate, or a blanket impl of
+    /// the standard library, as `Into::into(self)`, which rustc may find first.
+    fn bound_trait_method(
+        &self,
+        mut traits: Vec<(DefId, u32)>,
+        mut rows: Vec<(Place, u32, u32)>,
+        name: &str,
+    ) -> Option<(DefId, u32)> {
+        if std_selves(name, str::is_empty) != 0 {
+            return None;
+        }
+        let mut seen: Vec<DefId> = Vec::new();
+        let mut found = None;
+        loop {
+            while let Some((place, within, ty)) = rows.pop() {
+                let facts = self.file_of(place.module);
+                let row = facts.types.get(ty as usize)?;
+                for &kid in facts.kids(row).iter().filter(|&&k| k != NONE) {
+                    let path = facts.types[kid as usize].path;
+                    let last = facts.segs(path).last().map(|s| facts.name(s.name));
+                    match self.type_of(place, within, path) {
+                        Step::Def(id, home)
+                            if self.facts(id.file).defs[id.def as usize].kind == Kind::Trait =>
+                        {
+                            traits.push((id, home));
+                        }
+                        Step::External(Ext::Std | Ext::Other)
+                            if last.is_some_and(|t| std_lacks(t, name)) => {}
+                        _ => return None,
+                    }
+                }
+            }
+            let Some((id, home)) = traits.pop() else {
+                return found;
+            };
+            if seen.contains(&id) {
+                continue;
+            }
+            if seen.len() > MAX_DEPTH {
+                return None;
+            }
+            seen.push(id);
+            if let Some(m) = self.trait_method(id, name) {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some((m, home));
+            }
+            let def = &self.facts(id.file).defs[id.def as usize];
+            if def.ty != NONE && home != NONE {
+                let at = Place {
+                    module: home,
+                    scope: def.scope,
+                };
+                rows.push((at, def.link, def.ty));
+            }
         }
     }
 
