@@ -87,6 +87,8 @@ pub enum Reason {
     Depth,
     /// The function is named as a value: what calls the value is not known.
     NotCalled,
+    /// An operator: it calls the trait method only if the operand is no primitive.
+    Operator,
 }
 
 impl Reason {
@@ -113,6 +115,7 @@ impl Reason {
             Reason::Split => "differs between crates",
             Reason::Depth => "imports nest too deeply",
             Reason::NotCalled => "named as a value, not called",
+            Reason::Operator => "operator",
         }
     }
 }
@@ -879,6 +882,10 @@ impl World {
     pub fn site(&self, file: u32, index: u32, out: &mut Vec<Outcome>) {
         let facts = self.facts(file);
         let site = &facts.sites[index as usize];
+        if site.recv == Recv::Operator {
+            out.clear();
+            return out.push(Outcome::Unknown(Reason::Operator));
+        }
         let at = At {
             scope: site.scope,
             within: site.within,

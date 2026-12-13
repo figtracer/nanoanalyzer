@@ -23,7 +23,7 @@ use crate::{
 };
 
 const MAGIC: &[u8; 4] = b"NAFX";
-const FORMAT: u8 = 4;
+const FORMAT: u8 = 5;
 
 /// No row: the file's root scope has no parent, a glob has no name, and so on.
 pub const NONE: u32 = u32::MAX;
@@ -202,6 +202,47 @@ pub enum Recv {
     Tokens,
     /// The receiver, as an [`Expr`].
     Expr(u32),
+    /// Not a method call: an operator, which calls the trait method that the site names if
+    /// the type of its operand is not a primitive.
+    Operator,
+}
+
+/// The trait method that an operator of a binary or prefix expression calls.
+fn operator(token: SyntaxKind, expr: SyntaxKind) -> Option<&'static str> {
+    use SyntaxKind as K;
+    let prefix = expr == K::PREFIX_EXPR;
+    Some(match token {
+        K::MINUS if prefix => "neg",
+        K::BANG if prefix => "not",
+        _ if prefix => return None,
+        K::EQ2 => "eq",
+        K::NEQ => "ne",
+        K::L_ANGLE => "lt",
+        K::LTEQ => "le",
+        K::R_ANGLE => "gt",
+        K::GTEQ => "ge",
+        K::PLUS => "add",
+        K::MINUS => "sub",
+        K::STAR => "mul",
+        K::SLASH => "div",
+        K::PERCENT => "rem",
+        K::AMP => "bitand",
+        K::PIPE => "bitor",
+        K::CARET => "bitxor",
+        K::SHL => "shl",
+        K::SHR => "shr",
+        K::PLUSEQ => "add_assign",
+        K::MINUSEQ => "sub_assign",
+        K::STAREQ => "mul_assign",
+        K::SLASHEQ => "div_assign",
+        K::PERCENTEQ => "rem_assign",
+        K::AMPEQ => "bitand_assign",
+        K::PIPEEQ => "bitor_assign",
+        K::CARETEQ => "bitxor_assign",
+        K::SHLEQ => "shl_assign",
+        K::SHREQ => "shr_assign",
+        _ => return None,
+    })
 }
 
 /// A type as written. `kids` is a run of `ty_kids`, which holds [`Ty`] indices or [`NONE`]
@@ -588,6 +629,7 @@ impl Facts {
                 Recv::Other => (0, None),
                 Recv::Tokens => (1, None),
                 Recv::Expr(e) => (2, Some(e)),
+                Recv::Operator => (3, None),
             };
             w.u8(s.kind as u8 | tag << 2 | s.path.flags << 5);
             w.varint(s.path.len.into());
@@ -729,6 +771,7 @@ impl Facts {
                 0 => Recv::Other,
                 1 => Recv::Tokens,
                 2 => Recv::Expr(r.u32()?),
+                3 => Recv::Operator,
                 _ => return Err(invalid("unknown facts tag")),
             };
             f.sites.push(Site {
@@ -2001,6 +2044,16 @@ impl Extract {
                     let path = self.store(vec![seg], 0, true);
                     self.site(SiteKind::Method, path, Recv::Other);
                     self.frame(node).call = self.out.sites.len() as u32 - 1;
+                }
+            }
+            K::BIN_EXPR | K::PREFIX_EXPR => {
+                let mut tokens = node.children_with_tokens().filter_map(|e| e.into_token());
+                let op = tokens.find_map(|t| Some((operator(t.kind(), node.kind())?, t)));
+                if let Some((name, token)) = op {
+                    let (line, col) = self.pos(token.text_range().start().into());
+                    let name = self.sym(name);
+                    let path = self.store(vec![Seg { name, line, col }], 0, true);
+                    self.site(SiteKind::Method, path, Recv::Operator);
                 }
             }
             K::ATTR | K::VISIBILITY => return Descend::No,
