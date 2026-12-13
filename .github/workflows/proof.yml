@@ -1,0 +1,70 @@
+name: proof
+on:
+  push:
+    branches: ['proof/**']
+permissions:
+  contents: read
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal -c rustfmt,clippy && rustc -vV && git --version && uname -a && ldd --version | head -1
+      - run: cargo fmt --all --check && cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+  repro:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {rev: 'ab9876f', test: a_unicode_name_that_is_not_alphanumeric_is_a_name, want: fail}
+          - {rev: '1a5701b', test: a_doc_comment_in_a_call_matches_as_the_attribute_rustc_reads, want: fail}
+          - {rev: 'a7256cb', test: a_call_with_a_token_that_the_editions_lex_apart_is_not_expanded, want: fail}
+          - {rev: '560d2d2', test: a_left_arrow_in_a_call_is_one_token_tree, want: fail}
+          - {rev: 'd03cf2f', test: a_macro_use_module_extends_the_scope_of_its_macros, want: fail}
+          - {rev: '676639f', test: a_name_in_a_matcher_is_compared_as_rustc_compares_names, want: fail}
+          - {rev: '460bf30', test: an_empty_vis_fragment_does_not_match_at_the_end_of_its_group, want: fail}
+          - {rev: 'HEAD', test: a_unicode_name_that_is_not_alphanumeric_is_a_name, want: pass}
+          - {rev: 'HEAD', test: a_doc_comment_in_a_call_matches_as_the_attribute_rustc_reads, want: pass}
+          - {rev: 'HEAD', test: a_call_with_a_token_that_the_editions_lex_apart_is_not_expanded, want: pass}
+          - {rev: 'HEAD', test: a_left_arrow_in_a_call_is_one_token_tree, want: pass}
+          - {rev: 'HEAD', test: a_macro_use_module_extends_the_scope_of_its_macros, want: pass}
+          - {rev: 'HEAD', test: a_name_in_a_matcher_is_compared_as_rustc_compares_names, want: pass}
+          - {rev: 'HEAD', test: an_empty_vis_fragment_does_not_match_at_the_end_of_its_group, want: pass}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - run: rustup toolchain install stable --profile minimal && rustc -vV
+      - name: ${{ matrix.test }} at ${{ matrix.rev }}
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/t" "${{ matrix.rev }}"
+          git -C "$RUNNER_TEMP/t" log -1 --format='%H %s'
+          cd "$RUNNER_TEMP/t"
+          set +e
+          cargo test --locked --test itemdiff ${{ matrix.test }} 2>&1 | grep -E 'panicked|left:|right:|^test |test result'
+          code=${PIPESTATUS[0]}
+          echo "cargo test exit $code"
+          case "${{ matrix.want }}" in
+            pass) test $code = 0 ;;
+            *) test $code != 0 ;;
+          esac
+  matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        env: [none, 128M, 256M, 512M, 1024M, 2048M, '-s']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal && rustc -vV
+      - name: matrix
+        env:
+          MATRIX_ENVS: ${{ matrix.env }}
+        run: |
+          timeout 3000 cargo test --release --locked --test matrix -- --ignored --nocapture 2>&1 | grep -E '^.+ / .+: |test result|panicked'
+          exit ${PIPESTATUS[0]}
