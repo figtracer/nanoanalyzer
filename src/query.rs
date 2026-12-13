@@ -1302,8 +1302,9 @@ fn pair_groups<'a, T, K: Ord>(
     (old_left, new_left)
 }
 
-/// Drops generic arguments: `Foo<T>` becomes `Foo`, and `<Foo<T> as Tr<U>>` becomes
-/// `<Foo as Tr>`.
+/// Drops generic arguments and lifetimes, for a matching key: `Foo<T>` becomes `Foo`,
+/// `<Foo<T> as Tr<U>>` becomes `<Foo as Tr>`, and `&'a mut A` and `Tr + 'a` become `&mut A`
+/// and `Tr`, as after clippy's `needless_lifetimes` fix. Spaces are dropped too.
 fn strip_generics(s: &str) -> String {
     // A segment wrapped in `<` and `>` keeps them, and loses the generics inside. A loop, not
     // recursion, so that the depth of the wrapping needs no stack.
@@ -1316,11 +1317,20 @@ fn strip_generics(s: &str) -> String {
     let mut out = "<".repeat(wraps);
     let mut depth = 0usize;
     let mut prev = ' ';
+    let mut lifetime = false;
     for c in s.chars() {
+        lifetime &= c.is_alphanumeric() || c == '_';
         match c {
             '<' => depth += 1,
             '>' if prev != '-' => depth = depth.saturating_sub(1),
-            _ if depth == 0 => out.push(c),
+            '\'' => {
+                // `Tr + 'a`: the `+` goes with the lifetime.
+                if depth == 0 && out.ends_with('+') {
+                    out.pop();
+                }
+                lifetime = true;
+            }
+            _ if depth == 0 && !lifetime && !c.is_whitespace() => out.push(c),
             _ => {}
         }
         prev = c;
