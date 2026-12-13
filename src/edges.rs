@@ -226,6 +226,8 @@ impl At {
 /// How a call reaches its target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Via {
+    /// A path that is not called: a type, a value, a `use`.
+    Path,
     Call,
     Method,
     /// A call of an impl's function, for the trait's function that it implements.
@@ -237,6 +239,7 @@ pub enum Via {
 impl Via {
     pub fn as_str(self) -> &'static str {
         match self {
+            Via::Path => "path",
             Via::Call => "call",
             Via::Method => "method",
             Via::Impl => "impl",
@@ -282,7 +285,8 @@ pub fn refs(world: &World, spec: &str, calls: bool) -> Refs {
         }
         let via = match o.kind {
             OccKind::Site(SiteKind::Method) => Via::Method,
-            _ => Via::Call,
+            OccKind::Site(SiteKind::Call) => Via::Call,
+            _ => Via::Path,
         };
         let mut add = |id: DefId, via| {
             if let Some(t) = targets.iter_mut().find(|t| t.0 == id) {

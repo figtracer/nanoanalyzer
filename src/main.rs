@@ -639,9 +639,11 @@ impl EdgeQuery<'_> {
                 let from = owner_path(world, at).unwrap_or_default();
                 let via = match via {
                     edges::Via::Dispatch => "  [dispatch]",
+                    edges::Via::Impl => "  [impl]",
                     _ => "",
                 };
-                writeln!(out, "  {}  {from}{via}", at_text(world, at))?;
+                let line = format!("  {}  {from}{via}", at_text(world, at));
+                writeln!(out, "{}", line.trim_end())?;
             }
         }
         if !unknown.is_empty() {

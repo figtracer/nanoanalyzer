@@ -510,6 +510,10 @@ fn a_trait_function_is_called_through_its_impls() {
         refs.targets[0].1.iter().map(|(_, v)| v.as_str()).collect()
     };
     assert_eq!(via("Shape::area"), ["impl", "method", "impl"]);
+    // References that are not calls.
+    let refs = edges::refs(&w, "Shape", false);
+    let paths: Vec<&str> = refs.targets[0].1.iter().map(|(_, v)| v.as_str()).collect();
+    assert_eq!(paths, ["path"; 2]);
     assert_eq!(via("S::area"), ["method", "dispatch", "call"]);
 }
 
