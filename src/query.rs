@@ -1418,7 +1418,7 @@ fn in_module_or_body(o: &Outline, container: &[String]) -> bool {
 
 /// The segments of a path, split at `::` outside angle brackets, without empty ones:
 /// `<Foo as a::Tr>::x` is `<Foo as a::Tr>` and `x`.
-fn split_path(path: &str) -> Vec<&str> {
+pub fn split_path(path: &str) -> Vec<&str> {
     let mut segs = Vec::new();
     let (mut depth, mut start) = (0usize, 0);
     let b = path.as_bytes();
