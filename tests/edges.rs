@@ -1291,3 +1291,20 @@ fn a_file_in_two_crates_is_resolved_in_both() {
     );
     assert_eq!(one(&w, "src/shared.rs", "local"), "k::shared::local");
 }
+
+#[test]
+fn a_raw_pointer_is_no_reference() {
+    // rustc: `p.is_null()` and `p.add(1)` are the methods of the pointer, and a pointer does
+    // not dereference by itself.
+    let w = typed(
+        "impl A { pub fn is_null(&self) -> bool { false } pub fn add(&self, n: usize) {} }\n\
+         fn f(p: *const A, q: *mut A, a: &A) {\n  p.is_null(); q.is_null(); a.is_null();\n\
+           unsafe { p.add(1); (*p).go(); }\n}\n",
+    );
+    assert_eq!(
+        calls(&w, "is_null"),
+        ["external", "external", "k::A::is_null"]
+    );
+    assert_eq!(calls(&w, "add"), ["external"]);
+    assert_eq!(calls(&w, "go"), ["k::A::go"]);
+}
