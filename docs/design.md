@@ -174,7 +174,8 @@ What resolves:
   expressions is a local of unknown type after it. A method of a trait of the
   standard library that the type has (`next` of `Iterator`) is unknown on a `Box`, `Rc`,
   `Arc` or `Pin` of it: the pointer has the trait too. The method is the
-  inherent one, then the one of a trait impl of the type, then the one of the `Deref`
+  inherent one, then the one of a trait impl of the type (or the default of its trait),
+  then the one of the `Deref`
   target, as rustc looks. A method of a trait impl is unknown if its trait may be out of
   scope at the call while the type has another method of the name;
 - a receiver with bounds (`T: Trait`, a `where` clause, `impl Trait`, `dyn Trait`): a

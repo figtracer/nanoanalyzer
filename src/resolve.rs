@@ -1829,10 +1829,24 @@ impl<'w> Resolver<'w> {
         let mut selves = [0u8; 2];
         for row in self.impls_of(ty) {
             let facts = self.facts(row.file);
-            let Some(sym) = facts.sym(name) else { continue };
-            let scope = facts.owners[row.owner as usize].scope;
-            let defs = facts.defs_named(row.owner, scope, sym);
-            let first = facts.def_index(defs);
+            let owner = &facts.owners[row.owner as usize];
+            let own = facts
+                .sym(name)
+                .map_or(&[][..], |sym| facts.defs_named(row.owner, owner.scope, sym));
+            // A trait impl without the item has the default of its trait.
+            let (file, defs) = match (own, row.trait_) {
+                ([], t) if row.has_trait && t != NO_DEF && ns == Ns::Value => {
+                    let tf = self.facts(t.file);
+                    let td = &tf.defs[t.def as usize];
+                    let named = tf
+                        .sym(name)
+                        .map(|sym| tf.defs_named(td.link, td.scope, sym));
+                    (t.file, named.unwrap_or(&[]))
+                }
+                _ => (row.file, own),
+            };
+            let df = self.facts(file);
+            let first = df.def_index(defs);
             for (k, d) in defs.iter().enumerate() {
                 let fits = match (ns, d.kind) {
                     (Ns::Value, Kind::Fn) => method.is_none_or(|m| m == (d.flags & METHOD != 0)),
@@ -1844,18 +1858,18 @@ impl<'w> Resolver<'w> {
                     continue;
                 }
                 let id = DefId {
-                    file: row.file,
+                    file,
                     def: first + k as u32,
                 };
-                let owner = &facts.owners[row.owner as usize];
+                let home = if file == row.file { row.module } else { NONE };
                 let step = match (row.has_trait, d.kind) {
                     (true, _) if owner.trait_args => Step::Unknown(Reason::TraitItem),
                     (true, Kind::Type) => self.trait_type(row.trait_, name),
-                    _ => Step::Def(id, row.module),
+                    _ => Step::Def(id, home),
                 };
                 let slot = &mut found[usize::from(row.has_trait)];
                 *slot = (Some(step), slot.1 + 1);
-                selves[usize::from(row.has_trait)] |= 1 << facts.self_kind(d) as u8;
+                selves[usize::from(row.has_trait)] |= 1 << df.self_kind(d) as u8;
                 narrow |= owner.narrow;
             }
         }

@@ -388,8 +388,9 @@ fn trait_items() {
     assert_eq!(at("helper"), ["dispatch k::Shape::helper"]);
     // `Self::Unit` in a trait impl is the trait's associated type.
     assert_eq!(at("Unit"), ["k::Shape::Unit"]);
-    // A default function that the impl does not write, and a derived one.
-    assert_eq!(at("name"), ["unknown: trait or derived item"]);
+    // A default function that the impl does not write is the trait's; a derived one is
+    // unknown.
+    assert_eq!(at("name"), ["k::Shape::name"]);
     assert_eq!(at("default"), ["unknown: trait or derived item"]);
     // An impl of a trait with generic arguments: a macro can write another one.
     // `String::from` may be the impl of the repository for the type of another crate.
@@ -1546,12 +1547,14 @@ fn a_macro_of_the_repository_named_like_a_standard_one_is_not_read_as_it() {
 #[test]
 fn a_default_method_of_a_trait_impl_is_a_method_of_the_type() {
     // rustc: `impl Tr for A {}` gives `A` the default `Tr::go(self)`, found by value before
-    // the inherent `A::go(&self)`; `b.hit()` runs the default `Tr::hit`.
+    // the inherent `A::go(&self)`; `b.tap()` runs the default `Tr::tap`, and `b.hit()` the
+    // inherent `B::hit`, found at the same step.
     let w = typed(
-        "pub trait Tr { fn go(self) where Self: Sized {} fn hit(&self) {} }\n\
+        "pub trait Tr { fn go(self) where Self: Sized {} fn tap(&self) {} fn hit(&self) {} }\n\
          impl Tr for A {}\nimpl Tr for B {}\n\
-         fn f(a: A, b: B) { a.go(); b.hit(); }\n",
+         fn f(a: A, b: B) { a.go(); b.tap(); b.hit(); }\n",
     );
     assert_eq!(calls(&w, "go"), ["unknown: several definitions"]);
-    assert_eq!(calls(&w, "hit"), ["k::Tr::hit"]);
+    assert_eq!(calls(&w, "tap"), ["k::Tr::tap"]);
+    assert_eq!(calls(&w, "hit"), ["k::B::hit"]);
 }
