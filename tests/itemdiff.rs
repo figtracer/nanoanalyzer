@@ -1408,3 +1408,23 @@ fn a_call_with_a_token_that_the_editions_lex_apart_is_not_expanded() {
         assert_eq!(generated(&src), Vec::<String>::new(), "({rule}) m!({call})");
     }
 }
+
+#[test]
+fn a_left_arrow_in_a_call_is_one_token_tree() {
+    // rustc glues `<-` into one token, and splits it again where generic arguments open, as in
+    // `Foo<-1>`. With rustc 1.98 each call below takes `One` in editions 2015 to 2024.
+    for (rule, call) in [
+        ("$a:tt", "<-"),
+        ("$a:tt $b:tt", "x <-"),
+        ("$t:ty", "Foo<-1>"),
+        ("$t:ty", "Foo<-1, 2>"),
+        ("$e:expr", "Foo::<-1>"),
+        ("$p:pat", "Foo::<-1>"),
+    ] {
+        let src = format!(
+            "macro_rules! m {{\n    ({rule}) => {{ pub struct One; }};\n    \
+             ($($t:tt)*) => {{ pub struct Two; }};\n}}\nm!({call});\n"
+        );
+        assert_eq!(generated(&src), ["One"], "({rule}) m!({call})");
+    }
+}
