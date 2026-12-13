@@ -1456,29 +1456,38 @@ pub(crate) fn bare(name: &str) -> &str {
 /// The text of an expansion while [`transcribe`] writes it.
 struct Expansion {
     text: String,
-    /// The last token is the last one of a binding, and a space came after it in the call.
-    /// The space is written only before another binding, so that the tokens of a `$($t)*`
-    /// keep the layout of the call. Before a token of the transcriber it would put the layout
-    /// of the call into the signature of an item: `fn $n()` would be `fn a ()` for
-    /// `m!(a => 1)`.
-    call_space: bool,
+    after_last: Gap,
+}
+
+/// What comes in the call after the last token of the text.
+enum Gap {
+    /// The token is not the last one of a binding, or no space comes after it.
+    Tight,
+    /// The token is the last one of a binding and a space comes after it. The space is
+    /// written only before another binding, so that the tokens of a `$($t)*` keep the layout
+    /// of the call. Before a token of the transcriber it would put the layout of the call
+    /// into the signature of an item: `fn $n()` would be `fn a ()` for `m!(a => 1)`.
+    Space,
 }
 
 impl Expansion {
     /// The text, to append a token of the transcriber to it.
     fn own(&mut self) -> &mut String {
-        self.call_space = false;
+        self.after_last = Gap::Tight;
         &mut self.text
     }
 
     /// Appends the text of a binding.
     fn bound(&mut self, text: &str) {
-        if self.call_space {
+        if matches!(self.after_last, Gap::Space) {
             self.text.push(' ');
         }
-        let tokens = text.strip_suffix(' ');
-        emit(&mut self.text, tokens.unwrap_or(text));
-        self.call_space = tokens.is_some();
+        let (tokens, after_last) = match text.strip_suffix(' ') {
+            Some(tokens) => (tokens, Gap::Space),
+            None => (text, Gap::Tight),
+        };
+        emit(&mut self.text, tokens);
+        self.after_last = after_last;
     }
 }
 
@@ -2000,7 +2009,7 @@ impl MacroRules {
             if let Some(b) = found {
                 let mut out = Expansion {
                     text: String::new(),
-                    call_space: false,
+                    after_last: Gap::Tight,
                 };
                 transcribe(transcriber, &materialize(b), &mut out)?;
                 return Some(out.text);
