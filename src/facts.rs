@@ -431,6 +431,9 @@ pub struct Guard {
     pub parent: u32,
     /// The call is among items, not in a body.
     pub items: bool,
+    /// The macro is named like a standard expression macro, and the guard holds all of its
+    /// arguments: it passes if the repository has no macro of that name.
+    pub standard: bool,
 }
 
 /// What a rule of a `macro_rules!` does with one argument.
@@ -721,7 +724,7 @@ impl Facts {
             w.varint(g.arg.into());
             w.varint(g.count.into());
             opt(&mut w, g.parent);
-            w.u8(g.items.into());
+            w.u8(u8::from(g.items) | u8::from(g.standard) << 1);
         }
         w.varint(self.macro_rules.len() as u64);
         for r in &self.macro_rules {
@@ -869,16 +872,16 @@ impl Facts {
             f.macro_fns.push(r.u32()?);
         }
         for _ in 0..r.count()? {
+            let (start, len, name) = (r.u32()?, r.u32()?, unpath(&mut r)?);
+            let (arg, count, parent, bits) = (r.u32()?, r.u32()?, unopt(&mut r)?, r.u8()?);
             f.guards.push(Guard {
-                sites: Run {
-                    start: r.u32()?,
-                    len: r.u32()?,
-                },
-                name: unpath(&mut r)?,
-                arg: r.u32()?,
-                count: r.u32()?,
-                parent: unopt(&mut r)?,
-                items: r.u8()? != 0,
+                sites: Run { start, len },
+                name,
+                arg,
+                count,
+                parent,
+                items: bits & 1 != 0,
+                standard: bits & 2 != 0,
             });
         }
         for _ in 0..r.count()? {
@@ -1283,10 +1286,8 @@ impl Extract {
                 let shift = self.shift;
                 self.shift += i64::from(start) + 1 - ARGS_PREFIX.len() as i64;
                 self.macro_depth += 1;
-                match (standard, path) {
-                    (true, _) => self.walk(&args),
-                    (false, Some(path)) => self.guarded_args(&path, &args, in_items),
-                    (false, None) => {}
+                if let Some(path) = path {
+                    self.guarded_args(&path, &args, in_items, standard);
                 }
                 self.macro_depth -= 1;
                 self.shift = shift;
@@ -1399,37 +1400,46 @@ impl Extract {
 
     /// Reads the arguments of a macro that is not a standard one as expressions, each under
     /// a [`Guard`]: the resolver takes its sites only if the macro's rules allow it.
-    fn guarded_args(&mut self, path: &ast::Path, args: &SyntaxNode, items: bool) {
+    fn guarded_args(&mut self, path: &ast::Path, args: &SyntaxNode, items: bool, standard: bool) {
         let mut segs = Vec::new();
         let flags = self.segments(path, &mut segs);
         if flags & OPAQUE != 0 || segs.is_empty() {
             return;
         }
         let name = self.store(segs, flags, false);
+        let guard = |arg: usize, count: usize| Guard {
+            sites: Run::default(),
+            name,
+            arg: arg as u32,
+            count: count as u32,
+            parent: NONE,
+            items,
+            standard,
+        };
+        if standard {
+            return self.guarded(guard(0, 0), args);
+        }
         let args: Vec<SyntaxNode> = args.children().collect();
-        let (outer, env) = (self.guard, self.env.len());
         for (i, arg) in args.iter().enumerate() {
-            let at = self.out.guards.len();
-            self.out.guards.push(Guard {
-                sites: Run {
-                    start: self.out.sites.len() as u32,
-                    len: 0,
-                },
-                name,
-                arg: i as u32,
-                count: args.len() as u32,
-                parent: outer,
-                items,
-            });
-            self.guard = at as u32;
-            self.walk(arg);
-            self.env.truncate(env);
-            let len = self.out.sites.len() as u32 - self.out.guards[at].sites.start;
-            match len {
-                // No site: no guard, and none inside it.
-                0 => self.out.guards.truncate(at),
-                _ => self.out.guards[at].sites.len = len,
-            }
+            self.guarded(guard(i, args.len()), arg);
+        }
+    }
+
+    /// Reads `node` under the guard `g`.
+    fn guarded(&mut self, mut g: Guard, node: &SyntaxNode) {
+        let (outer, env) = (self.guard, self.env.len());
+        let at = self.out.guards.len();
+        g.sites.start = self.out.sites.len() as u32;
+        g.parent = outer;
+        self.out.guards.push(g);
+        self.guard = at as u32;
+        self.walk(node);
+        self.env.truncate(env);
+        let len = self.out.sites.len() as u32 - self.out.guards[at].sites.start;
+        match len {
+            // No site: no guard, and none inside it.
+            0 => self.out.guards.truncate(at),
+            _ => self.out.guards[at].sites.len = len,
         }
         self.guard = outer;
     }

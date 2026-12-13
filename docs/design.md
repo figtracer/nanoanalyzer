@@ -224,9 +224,10 @@ Limits:
   `unknown`; code that a `cfg` disables resolves like any other.
 - The macro namespace is not modelled: a `use` of a macro resolves to the module or item of
   that name, if there is one.
-- A user macro named like a standard expression macro is read as the standard one. A macro
-  is found by its name: a macro of another crate that is named like a `macro_rules!` of the
-  repository, and brought in by `#[macro_use]`, is read as that one.
+- A macro is found by its name: the arguments of a standard expression macro are read as
+  its own only if the repository has no macro of that name, and a macro of another crate
+  that is named like a `macro_rules!` of the repository, and brought in by `#[macro_use]`,
+  is read as that one.
 - Module trees that a macro builds elsewhere are not followed (serde's `crate_root!`): their
   files are in no crate.
 - A type has at least the references of its value, not always the same number. `self` has

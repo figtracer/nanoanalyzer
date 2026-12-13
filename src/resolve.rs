@@ -731,6 +731,12 @@ impl Laid {
         any
     }
 
+    /// Whether the repository has a macro named `name`.
+    fn has_macro(&self, name: &str) -> bool {
+        let from = self.macros.partition_point(|m| m.0.as_str() < name);
+        self.macros.get(from).is_some_and(|m| m.0 == name)
+    }
+
     /// Whether the template scope `scope` of the module scope `host` holds items of the
     /// module.
     fn accepts(&self, file: u32, host: u32, scope: u32) -> bool {
@@ -1419,6 +1425,11 @@ impl<'w> Resolver<'w> {
         while let Some(g) = facts.guards.get(guard as usize) {
             let segs = facts.segs(g.name);
             let name = facts.name(segs[segs.len() - 1].name);
+            // A standard macro, unless the repository has a macro of its name.
+            if g.standard && !self.laid.has_macro(name) {
+                guard = g.parent;
+                continue;
+            }
             let named = match segs.len() {
                 // A macro of that name that is imported from another crate is not ours.
                 1 => !self.imports_external(place, segs[0].name),
