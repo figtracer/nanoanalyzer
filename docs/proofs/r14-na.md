@@ -155,4 +155,9 @@ Half B (outside the expander):
 
 ## Checks at the tip
 
-CHECKS
+Local, at the tip: `cargo fmt --all --check`, `cargo clippy --all-targets --locked -- -D
+warnings` and `cargo test --locked` pass (index 33, itemdiff 41 and 1 ignored, queries 28,
+source 21, synth_edits 1). `python3 bench/itemdiff/test_score.py` passes. The three scorers
+with `--check` on a blobless clone of stateless pass with counters unchanged: item-diff
+precision and recall 1.0000; queries "no score dropped by more than 0.005, counters
+unchanged"; holdout "no hit rate dropped by more than 0.005".
