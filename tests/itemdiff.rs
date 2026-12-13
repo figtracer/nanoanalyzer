@@ -1832,3 +1832,38 @@ fn the_layout_of_a_call_is_not_in_the_signatures_of_its_items() {
     let o = outline::parse(src.as_bytes()).unwrap();
     assert_eq!(o.generated[0].signature, "pub fn f<T: Tr>(a: &T) -> u8");
 }
+
+#[test]
+fn a_number_and_a_dot_from_different_places_stay_apart() {
+    // `1.` and `1.` were written as `1.1.`, and `1.` and `x` as `1.x`. With a space after `1.`
+    // in the call they were `1. 1.` and `1. x`, which are other tokens. So a layout edit of a
+    // call changed the body of an item.
+    let mac = "macro_rules! m {\n    ($p:tt, $q:tt) => {\n        \
+               pub fn f() -> &'static str { stringify!($p$p$q) }\n    };\n}\n";
+    for (tight, loose) in [
+        ("m!(1., x);", "m!(1. , x);"),
+        ("m!(1., 2);", "m!(1. , 2);"),
+        ("m!(1., .);", "m!(1. , .);"),
+    ] {
+        let none: Vec<String> = Vec::new();
+        assert_eq!(
+            changes(&format!("{mac}{tight}\n"), &format!("{mac}{loose}\n")),
+            none,
+            "{tight}"
+        );
+    }
+    // `1`, `.` and `5` are three tokens, not the number `1.5`: the same as in the item written
+    // by hand.
+    for (transcriber, call) in [("$p.$q", "m!(1, 5);"), ("$p$q 5", "m!(1, .);")] {
+        let calls = format!(
+            "macro_rules! m {{ ($p:tt, $q:tt) => {{ \
+             pub fn f() -> &'static str {{ stringify!({transcriber}) }} }}; }}\n{call}\n"
+        );
+        let written = "pub fn f() -> &'static str { stringify!(1 . 5) }\n";
+        let of_f: Vec<String> = changes(&calls, written)
+            .into_iter()
+            .filter(|c| c[1..].starts_with('f'))
+            .collect();
+        assert_eq!(of_f, Vec::<String>::new(), "{transcriber}");
+    }
+}
