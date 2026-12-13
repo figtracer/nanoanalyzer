@@ -446,8 +446,28 @@ fn run(mut args: Vec<OsString>) -> io::Result<ExitCode> {
             s.blobs_parsed, s.blobs_reused, s.nodes_built, s.nodes_reused
         );
     }
+    if std::env::var_os(COUNTERS_ENV).is_some_and(|v| !v.is_empty()) {
+        let io = ix.store.io();
+        let (objects, object_bytes) = ix.source.objects_read();
+        eprintln!(
+            "counters: store reads {} ({} bytes), misses {}, writes {} ({} bytes); \
+             git objects read {} ({} bytes); parse processes {}",
+            io.reads,
+            io.read_bytes,
+            io.misses,
+            io.writes,
+            io.write_bytes,
+            objects,
+            object_bytes,
+            ix.parse_processes()
+        );
+    }
     Ok(ExitCode::SUCCESS)
 }
+
+/// With this variable set and not empty, a command that succeeds prints its I/O counters to
+/// stderr, after `--stats`. They are deterministic for the same store contents and arguments.
+const COUNTERS_ENV: &str = "NANOANALYZER_COUNTERS";
 
 /// Version of the JSON output schema. A change that removes or renames a field, or changes a
 /// value's meaning, increments it.

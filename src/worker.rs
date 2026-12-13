@@ -46,6 +46,8 @@ const PARENT_POLL: Duration = Duration::from_millis(100);
 /// Parses files in a child process; see the [module docs](self).
 pub struct Worker {
     running: Option<Running>,
+    /// Child processes started so far.
+    started: u64,
 }
 
 struct Running {
@@ -66,7 +68,15 @@ impl Default for Worker {
 impl Worker {
     /// A worker that starts its child process when it first parses.
     pub fn new() -> Worker {
-        Worker { running: None }
+        Worker {
+            running: None,
+            started: 0,
+        }
+    }
+
+    /// The child processes started so far: one for the first file, one more after each death.
+    pub fn processes_started(&self) -> u64 {
+        self.started
     }
 
     /// The encoded outline of a file: [`outline::parse`] and [`Outline::encode`], with the
@@ -76,7 +86,10 @@ impl Worker {
         loop {
             let running = match &mut self.running {
                 Some(r) => r,
-                None => self.running.insert(Running::start()?),
+                None => {
+                    self.started += 1;
+                    self.running.insert(Running::start()?)
+                }
             };
             let fresh = running.files == 0;
             match running.round_trip(text.as_bytes()) {
