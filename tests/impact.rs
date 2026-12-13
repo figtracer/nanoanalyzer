@@ -142,6 +142,15 @@ fn an_integration_test_that_calls_the_library_is_selected() {
 }
 
 #[test]
+fn a_doc_test_of_a_changed_item_is_selected() {
+    let lib = "/// ```\n/// assert_eq!(k::a(), 1);\n/// ```\npub fn a() -> u32 { 1 }\npub fn b() {}\n";
+    let repo = Repo::new(&[("Cargo.toml", MANIFEST), ("src/lib.rs", lib)]);
+    repo.commit(&[("src/lib.rs", &lib.replace("{ 1 }", "{ 2 }"))]);
+    let lines = cargo_lines(&repo);
+    assert!(lines.iter().any(|l| l.starts_with("cargo test -p k --doc")), "{lines:?}");
+}
+
+#[test]
 fn a_trait_impl_reaches_the_users_of_its_type() {
     let lib = "
 pub struct S;
