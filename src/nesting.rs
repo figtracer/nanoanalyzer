@@ -55,6 +55,7 @@ pub fn nesting(text: &str) -> (u32, usize) {
     let lexed = LexedStr::new(Edition::Edition2024, text);
     let mut s = Scan {
         stack: vec![Group::new(Kind::Root, 0)],
+        brackets: 0,
         prev: EOF,
         prev_ends_expr: false,
         prev_operand: [false; 2],
@@ -283,6 +284,9 @@ impl Group {
 
 struct Scan {
     stack: Vec<Group>,
+    /// The groups on the stack that are brackets, not `<`. A count, since looking for one on a
+    /// stack of many `<` groups at each closing bracket took time quadratic in them.
+    brackets: usize,
     /// The last token.
     prev: SyntaxKind,
     /// The last token can end an expression, so a `|` after it is binary.
@@ -305,11 +309,17 @@ impl Scan {
     }
 
     fn open(&mut self, kind: Kind, at: usize) {
+        if kind != Kind::Angle {
+            self.brackets += 1;
+        }
         self.stack.push(Group::new(kind, at));
     }
 
     fn close(&mut self) {
         let g = self.stack.pop().expect("not the root");
+        if g.kind != Kind::Angle {
+            self.brackets -= 1;
+        }
         let (v, at) = g.value();
         let p = self.top();
         if v > p.inner {
@@ -395,7 +405,7 @@ impl Scan {
                 self.open(g, at);
             }
             R_PAREN | R_BRACK | R_CURLY => {
-                if self.stack.iter().skip(1).any(|g| g.kind != Kind::Angle) {
+                if self.brackets > 0 {
                     self.close_angles();
                     self.close();
                 } else {
