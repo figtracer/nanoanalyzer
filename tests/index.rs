@@ -1963,3 +1963,38 @@ fn commands_on_the_main_thread_fail_cleanly_under_an_address_space_limit() {
     assert!(failed.is_empty(), "{failed:#?}");
     assert!(!ran.is_empty());
 }
+
+/// Renaming many small files that share an item name, as the `fn main` of test programs, must
+/// not hold a candidate pair for every removed and added file: that is quadratic memory, and
+/// gigabytes on a long range of a large repository.
+#[test]
+fn rename_pairing_holds_candidates_linear_in_the_files() {
+    const N: usize = 1000;
+    let repo = Repo::new();
+    let store = TempDir::new().unwrap();
+    for i in 0..N {
+        repo.write(&format!("old/t{i}.rs"), &format!("fn main() {{ let x = {i}; }}\n"));
+    }
+    let t1 = repo.commit();
+    for i in 0..N {
+        repo.remove(&format!("old/t{i}.rs"));
+        // Moved and edited: no blob pairs by content.
+        repo.write(&format!("new/t{i}.rs"), &format!("fn main() {{ let y = {i}; }}\n"));
+    }
+    let t2 = repo.commit();
+    let mut ix = repo.index(store.path());
+    ix.derive(&t1).unwrap();
+    ix.derive(&t2).unwrap();
+    let diff = query::item_diff(&mut ix, &t1, &t2).unwrap();
+    let renamed = diff
+        .files
+        .iter()
+        .filter(|f| matches!(f.status, FileStatus::Renamed { .. }))
+        .count();
+    assert_eq!(renamed, N, "every removed file pairs with an added one");
+    assert!(
+        diff.rename_candidates <= 100 * N as u64,
+        "held {} candidate pairs for {N} renamed files",
+        diff.rename_candidates
+    );
+}
