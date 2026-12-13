@@ -432,3 +432,21 @@ mod tests {
     // `#[crate::test]` may emit `uses_a_with_nest_service` next to `uses_a`.
     assert!(lines.iter().any(|l| l.contains("'tests::'")), "{lines:?}");
 }
+
+#[test]
+fn a_same_size_edit_in_the_tick_of_the_index_is_seen() {
+    let repo = Repo::new(&[("Cargo.toml", MANIFEST), ("src/lib.rs", LIB)]);
+    repo.git(&["config", "core.trustctime", "false"]);
+    let file = repo.dir.path().join("src/lib.rs");
+    let index = repo.dir.path().join(".git/index");
+    let then = fs::metadata(&file).unwrap().modified().unwrap();
+    // A file system with coarse times gives the edit the time of the checkout before it,
+    // and the index that time too: git must read the file again.
+    repo.write(&[("src/lib.rs", &LIB.replace("{ 2 }", "{ 3 }"))]);
+    for path in [&file, &index] {
+        let f = fs::OpenOptions::new().write(true).open(path).unwrap();
+        f.set_modified(then).unwrap();
+    }
+    let out = repo.run(&["tests", "HEAD"]);
+    assert!(out.contains("tests::uses_b"), "{out}");
+}
