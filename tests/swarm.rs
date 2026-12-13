@@ -356,3 +356,43 @@ fn a_ref_with_no_common_history_is_an_error() {
     .unwrap();
     assert_eq!(err.to_string(), "`lone` has no common history with `main`");
 }
+
+/// na-swarm-1: two branches that edit the same two methods got a same-container collision for
+/// every ordered pair of those methods, on top of the two same-item ones.
+#[test]
+fn shared_items_only_give_same_item_collisions() {
+    let base = "pub struct Foo;\n\nimpl Foo {\n    pub fn a(&self) -> u8 { 1 }\n\n    \
+                pub fn b(&self) -> u8 { 2 }\n}\n";
+    let repo = Repo::new(&[("src/lib.rs", base)]);
+    let edit = |n: &str| {
+        base.replace("{ 1 }", &format!("{{ 1{n} }}"))
+            .replace("{ 2 }", &format!("{{ 2{n} }}"))
+    };
+    repo.branch("x", &[("src/lib.rs", &edit("0"))]);
+    repo.branch("y", &[("src/lib.rs", &edit("1"))]);
+    let r = repo.swarm(&["x", "y"]);
+    assert_eq!(
+        collisions(&r),
+        ["SameItem 0 1 Foo::a Foo::a", "SameItem 0 1 Foo::b Foo::b"]
+    );
+}
+
+/// na-swarm-1: a signature change named by several items of another branch is one semantic
+/// collision for that pair, not one per item.
+#[test]
+fn one_semantic_collision_per_changed_item_and_pair() {
+    let repo = Repo::new(&[("src/lib.rs", LIB), ("src/use.rs", "pub fn u() {}\n")]);
+    repo.branch(
+        "sig",
+        &[("src/lib.rs", &LIB.replace("x: u8) -> u8", "x: u16) -> u8"))],
+    );
+    repo.branch(
+        "callers",
+        &[(
+            "src/use.rs",
+            "pub fn u() {}\npub fn v() -> u8 { crate::parse(1) }\npub fn w() -> u8 { crate::parse(2) }\n",
+        )],
+    );
+    let r = repo.swarm(&["sig", "callers"]);
+    assert_eq!(collisions(&r), ["Semantic 0 1 parse v"]);
+}
