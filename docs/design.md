@@ -224,9 +224,10 @@ Limits:
 - A type has at least the references of its value, not always the same number. `self` has
   none: a trait method that takes `self` by value, called on `self` in a `&self` function,
   resolves to the impl of the type.
-- `callers` lists the calls, and a function that is named as a value (`map(f)`, a function
-  pointer) as unknown. An operator that calls a trait function, an implicit call (`.await`,
-  `?`, `for`), a name in the tokens of an unread macro (`criterion_group!(benches, f)`) and
+- `callers` lists the calls, and as unknown a function that is named as a value (`map(f)`,
+  a function pointer) and an operator of its name (`==` for `eq`, `+` for `add`, `-x` for
+  `neg`): an operator is a site that is always `unknown: operator`, also on primitives. An
+  index (`a[i]`), an implicit call (`.await`, `?`, `for`), a name in the tokens of an unread macro (`criterion_group!(benches, f)`) and
   a `use` leaf are not listed.
 - Resolution runs over every site of the name at each query: nothing resolved is stored.
 

@@ -22,15 +22,15 @@ and reth. Oracle: rust-analyzer 1.100.1 SCIP indexes with all features, built by
 the revisions in `bench/compare/repos.tsv`. `bench/compare/score.py --check` passes locally
 (macOS 26.5, arm64): "21 tool and repository scores within 0.005 of the baseline".
 
-`INDEX_VERSION` goes from 30 to 32: the facts have rows for types, expressions, macro rules,
+`INDEX_VERSION` goes from 28 to 32: the facts have rows for types, expressions, macro rules,
 the braces of item macros, and operators.
 
 ## What was added
 
-| Step | Commit | Effect, measured by `edges.py` |
+| Step | Commit | Effect, measured by `callers.py` |
 | --- | --- | --- |
 | Types of receivers from syntax: declared types, constructors, return types, fields, `?`, `.await`, pointers, `Deref`; receivers with bounds dispatch to the trait function; lookup order of rustc | 676b314 | `callers` 1252 to 2048 covered sites |
-| Arguments that a `macro_rules!` writes in place; items in the braces of a macro that gives items back; the field of a variant in a pattern; elements | bc8dddf | tokio recall 0.35 to 0.50, ripgrep 0.54 to 0.84 |
+| Arguments that a `macro_rules!` writes in place; items in the braces of a macro that gives items back; the field of a variant in a pattern; elements | bc8dddf | with e30625a and the fixes below: `callers` 2048 to 2604 covered sites |
 | `callers` lists a function named as a value | c2a5f88 | silent misses 71 to 33 |
 | `callers` lists an operator that may call the function | 8d4c582 (test), 5f38ff9 | silent misses 33 to 16 |
 | Baselines, and `callers.py --check` | ec7b4b2 | |
