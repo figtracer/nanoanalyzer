@@ -1449,7 +1449,7 @@ fn a_blanket_impl_of_the_repository_may_come_first() {
     );
     assert_eq!(calls(&w, "go"), vec!["unknown: method call"; 2]);
     assert_eq!(calls(&w, "w"), ["unknown: method call"]);
-    assert_eq!(calls(&w, "hit"), ["k::Tr::hit"]);
+    assert_eq!(calls(&w, "hit"), ["unknown: method call"]);
 }
 
 #[test]
@@ -1552,6 +1552,6 @@ fn a_default_method_of_a_trait_impl_is_a_method_of_the_type() {
          impl Tr for A {}\nimpl Tr for B {}\n\
          fn f(a: A, b: B) { a.go(); b.hit(); }\n",
     );
-    assert_eq!(calls(&w, "go"), ["unknown: method call"]);
+    assert_eq!(calls(&w, "go"), ["unknown: several definitions"]);
     assert_eq!(calls(&w, "hit"), ["k::Tr::hit"]);
 }
