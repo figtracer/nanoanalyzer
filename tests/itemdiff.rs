@@ -701,6 +701,129 @@ fn check_rules(rules: &str, one: &[&str], two: &[&str]) {
     }
 }
 
+/// Expands `m!(call)` for each case under `rules`, whose first rule defines `One` and whose
+/// second defines `Two`, and checks the rule taken, or `None` for a call that is not expanded.
+fn check_outcomes(rules: &str, cases: &[(&str, Option<&str>)]) {
+    for (call, want) in cases {
+        assert_eq!(
+            generated(&format!("{rules}m!({call});\n")),
+            want.iter().copied().collect::<Vec<_>>(),
+            "m!({call})"
+        );
+    }
+}
+
+/// Calls and the rule each takes, or `None` for a call that is not expanded.
+type Outcomes<'a> = &'a [(&'a str, Option<&'a str>)];
+
+/// Rules whose first takes one `frag` fragment for the whole call, and whose second takes any
+/// call of two or more token trees.
+fn one_fragment_or_more_tokens(frag: &str) -> String {
+    format!(
+        "macro_rules! m {{\n    ($x:{frag}) => {{ pub struct One; }};\n    \
+         ($a:tt $($r:tt)+) => {{ pub struct Two; }};\n}}\n"
+    )
+}
+
+#[test]
+fn a_fragment_ends_where_rustc_ends_it_or_the_call_is_not_expanded() {
+    // rustc ends a fragment at the first token that cannot go on with it, such as a name after
+    // a whole expression, type or pattern. The fragment then does not take the whole call, so
+    // the first rule fails and rustc takes the second. Each outcome below is the one rustc 1.98
+    // gives in editions 2015, 2018, 2021 and 2024.
+    let cases: &[(&str, Outcomes)] = &[
+        (
+            "expr",
+            &[
+                ("a b", Some("Two")),
+                ("a + b c", Some("Two")),
+                ("f(x) y", Some("Two")),
+                ("a + b", Some("One")),
+            ],
+        ),
+        (
+            "ty",
+            &[
+                ("u8 u16", Some("Two")),
+                ("Vec<u8> x", Some("Two")),
+                ("u8 - 1", Some("Two")),
+                ("Vec<u8>", Some("One")),
+            ],
+        ),
+        (
+            "pat",
+            &[
+                ("a b", Some("Two")),
+                ("Some(x) y", Some("Two")),
+                ("Some(x)", Some("One")),
+            ],
+        ),
+        (
+            "stmt",
+            &[
+                ("a b", Some("Two")),
+                ("let x = a b", Some("Two")),
+                ("let x = a + b", Some("One")),
+            ],
+        ),
+    ];
+    for (frag, cases) in cases {
+        check_outcomes(&one_fragment_or_more_tokens(frag), cases);
+    }
+
+    // A fragment that rustc does not start at the first token does not match there, and a
+    // `path` is not a type: it takes neither `&` nor `+`.
+    let any = |frag: &str| {
+        format!(
+            "macro_rules! m {{\n    ($x:{frag}) => {{ pub struct One; }};\n    \
+             ($($t:tt)*) => {{ pub struct Two; }};\n}}\n"
+        )
+    };
+    check_outcomes(
+        &any("expr"),
+        &[
+            ("struct", Some("Two")),
+            ("+ y", Some("Two")),
+            ("=> y", Some("Two")),
+        ],
+    );
+    check_outcomes(
+        &any("path"),
+        &[
+            ("&a", Some("Two")),
+            ("a + b", Some("Two")),
+            ("a::b<C>", Some("One")),
+        ],
+    );
+
+    // Where the editions differ (`_` and `const { 1 }` start an `expr` only in 2024, a `pat`
+    // takes `A | B` from 2021, `gen` is a keyword from 2024), or where the end depends on how
+    // rustc nests operators around a range, the call is not expanded.
+    check_outcomes(
+        &any("expr"),
+        &[
+            ("_", None),
+            ("const { 1 }", None),
+            ("..b = y", None),
+            ("a..b = y", None),
+        ],
+    );
+    check_outcomes(&any("pat"), &[("A | B", None)]);
+    check_outcomes(&any("ty"), &[("gen", None)]);
+
+    // The shape of real calls in hex 0.4 and oxc_index 5.0: each number is one `expr`.
+    let src = "macro_rules! m { ($($n:expr)+) => { $(impl Foo for [u8; $n] {})+ }; }\n\
+               m!(1 2 3);\n";
+    assert_eq!(
+        generated(src),
+        [
+            "impl Foo for [u8; 1]",
+            "impl Foo for [u8; 2]",
+            "impl Foo for [u8; 3]"
+        ]
+    );
+}
+
 #[test]
 fn the_return_type_of_a_closure_does_not_end_an_expr() {
     // A closure with a return type has a type after `->`, then a block, so a `<` there opens
@@ -1068,4 +1191,44 @@ fn a_rule_that_fails_after_a_long_repetition_takes_linear_time() {
         .expect("the outline took over 20 s");
     let names: Vec<&str> = o.generated.iter().map(|it| it.name.as_str()).collect();
     assert_eq!(names, vec!["y"; calls]);
+}
+
+#[test]
+fn local_macro_calls_take_the_rule_rustc_takes_in_every_edition() {
+    // Each call in the corpus was compiled with rustc 1.98 in editions 2015, 2018, 2021 and
+    // 2024. The expander does not know the edition, so a call it expands must define what rustc
+    // defines in each edition where the call compiles. A call it does not expand is safe.
+    let corpus = include_str!("data/macro_rules_oracle.txt");
+    let mut rules = std::collections::BTreeMap::new();
+    let (mut expanded, mut declined) = (0, 0);
+    let mut wrong = Vec::new();
+    for line in corpus.lines().filter(|l| !l.starts_with('#')) {
+        let fields: Vec<&str> = line.split('\t').collect();
+        if let ["rules", family, one, two] = fields.as_slice() {
+            rules.insert(
+                *family,
+                format!("macro_rules! m {{\n    {one}\n    {two}\n}}\n"),
+            );
+            continue;
+        }
+        let [family, decisions, call] = fields.as_slice() else {
+            panic!("bad line {line:?}");
+        };
+        let got = generated(&format!("{}m!({call});\n", rules[family]));
+        match got.as_slice() {
+            [] => declined += 1,
+            [rule] => {
+                expanded += 1;
+                if decisions
+                    .split(' ')
+                    .any(|d| d != "invalid" && d != rule.as_str())
+                {
+                    wrong.push(format!("{family} m!({call}): {rule}, rustc {decisions}"));
+                }
+            }
+            _ => wrong.push(format!("{family} m!({call}): {got:?}")),
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+    assert_eq!((expanded, declined), (7206, 1582));
 }
