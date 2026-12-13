@@ -1451,3 +1451,18 @@ fn a_blanket_impl_of_the_repository_may_come_first() {
     assert_eq!(calls(&w, "w"), ["unknown: method call"]);
     assert_eq!(calls(&w, "hit"), ["unknown: method call"]);
 }
+
+#[test]
+fn a_box_has_the_standard_traits_of_what_it_holds() {
+    // rustc: `b.next()` on `Box<J>` is `Iterator::next` of the impl for `Box<I>`, found at
+    // `&mut Box<J>` before the inherent `J::next` at `J`; `r.into()` is `Into::into` of
+    // `Rc<J>`.
+    let w = typed(
+        "pub struct J;\nimpl J { pub fn next(&mut self) -> Option<u8> { None } pub fn into(&self) {} }\n\
+         impl Iterator for J { type Item = u8; fn next(&mut self) -> Option<u8> { None } }\n\
+         fn f(mut b: Box<J>, r: std::rc::Rc<J>, a: Box<A>) { b.next(); r.into(); a.go(); }\n",
+    );
+    assert_eq!(calls(&w, "next"), ["unknown: method call"]);
+    assert_eq!(calls(&w, "into"), ["unknown: method call"]);
+    assert_eq!(calls(&w, "go"), ["k::A::go"]);
+}
