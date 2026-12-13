@@ -1,14 +1,14 @@
 {
  "axum": {
-  "nano_covered": 573,
-  "nano_entities_right": 397,
+  "nano_covered": 571,
+  "nano_entities_right": 395,
   "nano_refuted": 0,
   "nano_silent": 4,
   "truth_sites": 749
  },
  "ripgrep": {
-  "nano_covered": 917,
-  "nano_entities_right": 342,
+  "nano_covered": 913,
+  "nano_entities_right": 339,
   "nano_refuted": 0,
   "nano_silent": 1,
   "truth_sites": 1015
@@ -21,15 +21,15 @@
   "truth_sites": 462
  },
  "syn": {
-  "nano_covered": 288,
-  "nano_entities_right": 189,
+  "nano_covered": 283,
+  "nano_entities_right": 188,
   "nano_refuted": 0,
   "nano_silent": 0,
   "truth_sites": 409
  },
  "tokio": {
-  "nano_covered": 597,
-  "nano_entities_right": 454,
+  "nano_covered": 587,
+  "nano_entities_right": 444,
   "nano_refuted": 0,
   "nano_silent": 5,
   "truth_sites": 742
