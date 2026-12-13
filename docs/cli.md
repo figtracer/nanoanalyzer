@@ -18,12 +18,14 @@ in `git log`, but object contents are read without them.
 | `defs <rev> <name> [--from <path>]` | Items, named fields and enum variants named `name` (it can be qualified, for example `net::Config`), ranked. Items inside function bodies count, with the function in their container. Within a rank, a field comes after the others when the name is qualified, and an item inside a body comes last. In a trait impl, both the type and the trait qualify, so `Default::default` finds `<Wrap as Default>::default`. `Self::name` finds associated items, first those of types the `--from` file implements. With `--from`, a name that the file imports with `use a::B as name` finds `B` where the import points. A raw identifier matches with or without `r#`. If the `--from` file does not exist at `<rev>`, a warning goes to stderr and the ranking does not use it. Heuristic: see [design](design.md#limits). |
 | `refs <rev> <ident>` | Files whose identifier set contains `ident`, then each line where it is an identifier token. Syntactic candidates, not resolved. A qualified `Type::name` keeps the paths through `Type` (or `Self` inside its items), method calls and field accesses, and the definitions that `defs Type::name` finds, and drops other paths, other definitions and bare uses. Bare uses stay for a field, a variant, an item of a module (a file or an inline `mod`) or an item inside a function body, and every path stays when `Type` is a trait or `crate`, `self` or `super`. |
 | `item-diff <from> <to>` | Items added (`+`), removed (`-`) and changed (`~`), file-level code, and `use` edges, grouped by file. See [item-diff output](#item-diff-output). |
+| `swarm <base> [<ref>...] [--refs <pattern>]` | For each branch, the item-diff from its merge base with `<base>`; the items that two branches change; collisions; a merge order. `--refs` takes a `git for-each-ref` pattern, such as `'refs/heads/agent/*'`, and can repeat. See [swarm output](#swarm-output). |
 
 `--stats` prints the derivation work to stderr: blobs parsed and reused, symbol tree nodes built
 and reused. For `item-diff` it also prints how many nodes and outlines the diff read. For the
 other queries it prints how many symbol tree nodes, outlines and source blobs the query read.
 
-`--format json` prints one JSON object on one line for `index`, `defs`, `refs` and `item-diff`.
+`--format json` prints one JSON object on one line for `index`, `defs`, `refs`, `item-diff` and
+`swarm`.
 See [JSON output](#json-output). Other commands reject it.
 
 On an error, a command prints one line that starts with `nanoanalyzer: ` to stderr and exits
@@ -93,6 +95,49 @@ of a one-element tuple, `(x,)`, does count. The last line counts files and chang
 items are counted when there are any. A modified file whose only changes moved to other files
 is not listed.
 
+## swarm output
+
+Each branch is `b<n>`, in the order given (refs from `--refs` follow, sorted). A branch's
+changes are the `item-diff` rows from its merge base with `<base>` to its head. An item is
+named by its base-side place when it exists at the base, so an item of a renamed file, or one
+moved to another file, still meets the other branches' edits at its old place.
+
+```text
+$ nanoanalyzer swarm main --refs 'refs/heads/agent/*'
+# 3 branches, 2 with collisions
+b0  1f0e2d3c4b  base 9a8b7c6d5e  1 items  refs/heads/agent/caller
+b1  7d6c5b4a39  base 9a8b7c6d5e  1 items  refs/heads/agent/sig
+b2  0a1b2c3d4e  base 9a8b7c6d5e  1 items  refs/heads/agent/docs
+items changed by two or more branches:
+collisions:
+  signature use   b1 b0  b1 changes fn parse; b0 names it in fn v  src/use.rs:3  (heuristic)
+merge order: b1 b0 b2
+rebase b0 onto b1  [semantic]
+```
+
+The item lines show one cell per branch: `.` for no change, else the op (`+`, `-`, `~`, `>`
+moved in, `<` moved out) and the first letters of the changed parts (`s`ignature, `b`ody,
+`a`ttrs), then the item, its short id, and its base-side path and line.
+
+| Collision | Meaning | Exact? |
+| --- | --- | --- |
+| `same item` | Both branches change, add or remove the same item. | Exact, by id |
+| `same container` | Both change different items of one impl, trait or inline module. | Exact, by id |
+| `same use group` | Both change `use` edges of one module. | Exact, by id |
+| `same file` | Both change different items directly in one file's module. | Exact, by id |
+| `signature use` | One branch changes or removes the signature of an item; the other adds or changes an item that names it. For an associated item, the other item must also name its type or trait, or sit in an impl of it. | Heuristic: names, not resolved |
+
+The merge order puts first the branches that change a signature and collide, then the other
+branches with collisions, then the disjoint ones, each in the order given. A signature change
+lands before the branch that collides with it. A branch rebases onto each earlier branch it
+collides with.
+
+Item ids are `<crate dir>::<module path>::<container>::<name>#<kind>`, from the file path as
+in `defs`, without generic arguments. The short id is the first 10 hex digits of the BLAKE3
+hash of the long id. `digest` is the first 8 hex digits of the hash of the item's signature
+and body on the branch (zero for a removed item), so two branches that make the same change
+show the same digest.
+
 ## JSON output
 
 Every object has `version` (the schema version, now 2), `command`, the arguments, and `stats`.
@@ -116,6 +161,23 @@ timing. For the same store contents and arguments, they are the same on every ru
 An item has `kind` (`fn`, `struct`, `enum`, `union`, `trait`, `impl`, `type`, `const`,
 `static`, `mod`, `macro_rules` or `macro`; in `defs` also `field` or `variant`), `name`, `qualified_name` (`container::name`) and
 `container` (a list of segments). An impl's name starts with `impl`.
+
+`swarm`: `items` is the item-by-branch matrix, one entry per item that any branch touches,
+sorted by id hash. `scope` is `file`, `item` or `use`. `collisions` have `class`
+(`same_item`, `same_container` or `semantic`) and `heuristic` (true for `semantic`); the
+scope of a `same_container` is the scope of `item_a`. `merge_order` lists branch numbers.
+`stats` adds `blobs_read` (files read for the signature-use scan), `rows` and `mentions`.
+
+```json
+{"version":2,"command":"swarm","base":"main","refs":["x","y"],
+ "branches":[{"branch":0,"name":"x","head":"<commit>","merge_base":"<commit>","items":1}],
+ "items":[{"id":"3f2a1b0c9d","long_id":"crate::parse#fn","kind":"fn","name":"parse",
+           "container":"crate","scope":"file","branches":[{"branch":0,"op":"~",
+           "changed":["body"],"path":"src/lib.rs","line":1,"digest":"1a2b3c4d"}]}],
+ "collisions":[{"class":"same_item","heuristic":false,"a":0,"b":1,"item_a":"3f2a1b0c9d",
+                "item_b":"3f2a1b0c9d","path_a":"src/lib.rs","line_a":1,"path_b":"src/lib.rs","line_b":1}],
+ "merge_order":[1,0],"rebases":[{"branch":0,"onto":1,"classes":["same_item"]}],"stats":{...}}
+```
 
 `index`:
 

@@ -11,6 +11,7 @@ pub mod outline;
 pub mod query;
 pub mod source;
 pub mod store;
+pub mod swarm;
 pub mod symtree;
 pub mod worker;
 
