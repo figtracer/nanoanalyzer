@@ -488,8 +488,8 @@ def main():
     keep = {f"{k}/{b}": round(result["nano"][f"budget_{b}"][k], 4) for b in budgets
             for k in ("caller_recall", "callee_recall", "target_found")}
     if rows:
-        tests = result["nano"]["tests"]
-        keep.update({f"failing_listed/{b}": round(tests[f"budget_{b}"]["failing_listed"], 4)
+        listed = result["nano"]["tests"]
+        keep.update({f"failing_listed/{b}": round(listed[f"budget_{b}"]["failing_listed"], 4)
                      for b in budgets})
     base = benchlib.load_baseline(BASELINE) or {}
     if a.save:
