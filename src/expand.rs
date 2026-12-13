@@ -308,7 +308,8 @@ fn parse_matcher(tts: &[Tt]) -> Option<Vec<Pat>> {
 
 /// The separator and operator after a `$( ... )` group, and how many tokens they take. As in
 /// rustc, a first `*`, `+` or `?` is the operator, never a separator: `$(a)+?` is `$(a)+` and
-/// then the token `?`.
+/// then the token `?`. `None` where rustc rejects the definition: "expected one of: `*`, `+`,
+/// or `?`", or "the `?` macro repetition operator does not take a separator".
 fn repetition_tail(tts: &[Tt]) -> Option<(Option<String>, char, usize)> {
     let op = |t: &Tt| match t.text() {
         Some("*") => Some('*'),
@@ -321,7 +322,7 @@ fn repetition_tail(tts: &[Tt]) -> Option<(Option<String>, char, usize)> {
         return Some((None, o, 1));
     }
     let sep = first.text()?.to_string();
-    let o = op(tts.get(1)?)?;
+    let o = op(tts.get(1)?).filter(|o| *o != '?')?;
     Some((Some(sep), o, 2))
 }
 
@@ -1426,7 +1427,7 @@ fn word(t: &Tt) -> bool {
 }
 
 /// A name as rustc compares it: `r#x` is the name `x`.
-fn bare(name: &str) -> &str {
+pub(crate) fn bare(name: &str) -> &str {
     name.strip_prefix("r#").unwrap_or(name)
 }
 
@@ -1605,29 +1606,9 @@ fn shape(tts: &[Tt], names: &mut Vec<String>) -> Option<Vec<Shape>> {
                     open: '(', inner, ..
                 }) => {
                     let inner = shape(inner, names)?;
-                    let op = |t: Option<&Tt>| match t.and_then(Tt::text) {
-                        Some("*") => Some('*'),
-                        Some("+") => Some('+'),
-                        Some("?") => Some('?'),
-                        _ => None,
-                    };
-                    let (sep, op) = match op(tts.get(i + 1)) {
-                        Some(o) => {
-                            i += 2;
-                            (None, o)
-                        }
-                        None => {
-                            // "expected one of: `*`, `+`, or `?`"
-                            let sep = tts.get(i + 1).filter(|t| t.text().is_some())?;
-                            let o = op(tts.get(i + 2))?;
-                            // "the `?` macro repetition operator does not take a separator"
-                            if o == '?' {
-                                return None;
-                            }
-                            i += 3;
-                            (Some(sep.clone()), o)
-                        }
-                    };
+                    let (sep, op, used) = repetition_tail(&tts[i + 1..])?;
+                    let sep = sep.map(|_| tts[i + 1].clone());
+                    i += 1 + used;
                     // "repetition matches empty token tree"; rustc does not count a doc
                     // comment there.
                     if sep.is_none()
@@ -1869,11 +1850,7 @@ fn transcriber_rejected(tts: &[Tt]) -> bool {
                 Some(Tt::Group {
                     open: '(', inner, ..
                 }) => match repetition_tail(&tts[i + 1..]) {
-                    Some((sep, op, used))
-                        if !(sep.is_some() && op == '?') && !transcriber_rejected(inner) =>
-                    {
-                        i += 1 + used;
-                    }
+                    Some((_, _, used)) if !transcriber_rejected(inner) => i += 1 + used,
                     _ => return true,
                 },
                 Some(n) if word(n) || n.is("_") => i += 1,

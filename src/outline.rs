@@ -10,7 +10,7 @@ use ra_ap_syntax::{
 
 use crate::{
     codec::{Reader, Writer},
-    expand::MacroRules,
+    expand::{MacroRules, bare},
     nesting::{MAX_NESTING, nesting},
 };
 
@@ -839,7 +839,6 @@ impl Builder {
         // rustc reads `r#m` as the name `m`, and compares names in Unicode normal form C,
         // which this module does not compute: a name that differs from the call's and is not
         // ASCII may be the same name, so the call is not expanded.
-        let bare = |n: &str| n.strip_prefix("r#").unwrap_or(n).to_string();
         let name = bare(&name);
         let Some(text) = self
             .macros
