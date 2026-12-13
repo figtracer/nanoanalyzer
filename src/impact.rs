@@ -1,0 +1,1915 @@
+//! `impact` and `tests`: what a change can reach, and which tests to run for it.
+//!
+//! The command goes through five states, each a type: [`Range`] (two trees), [`Sides`] (the
+//! item-diff, the changed paths, and both revisions loaded), [`Scoped`] (the changed units
+//! of each side, and the changes that no unit holds), [`Cone`] (every unit that can reach a
+//! changed one, with the step that takes it there) and [`Selection`] (the tests).
+//!
+//! The walk goes backward from the changed units over three kinds of edge:
+//!
+//! - a token that the resolver binds exactly: a certain edge to that definition;
+//! - a token with no exact answer (an unknown site, or a name in the tokens of a macro or of
+//!   an attribute): a possible edge to everything of that name;
+//! - what runs without being named: the items of a trait impl from the types and traits of
+//!   its header, and the items that a macro call may generate from what its tokens name.
+//!
+//! So an item is left out only if no chain of names leads from it to a change. What the
+//! model does not hold (manifests, build scripts, other files, file-level code, procedural
+//! macros) selects whole packages.
+
+use std::io;
+
+use crate::{
+    facts::{NONE, Recv},
+    layout::{Layout, TargetKind},
+    marks::{self, Class, Marks, Unit, UnitKind},
+    outline::{Item, Kind, UseEdge},
+    query::{self, Change, FileStatus, ItemDiff},
+    resolve::{DefId, Outcome, Reason, World},
+    source::{EntryKind, ObjectId, ObjectSource, TreeEntry},
+    swarm::id_hash,
+    symtree::{Index, deeper, join},
+};
+
+/// The two trees to compare.
+pub struct Range {
+    pub from: ObjectId,
+    pub to: ObjectId,
+}
+
+/// A path whose blob differs between the two trees.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PathChange {
+    pub path: String,
+    pub old: bool,
+    pub new: bool,
+}
+
+/// One revision, loaded: the resolver's world and the marks of every file.
+pub struct Side {
+    pub world: World,
+    marks: Vec<Marks>,
+    blob_of: Vec<u32>,
+    /// The first global unit of each file, and after the last file the number of units.
+    base: Vec<u32>,
+    /// `(hash of a name, file)` for each name in a file's marks, sorted.
+    by_name: Vec<(u64, u32)>,
+    /// `(hash of a name, global unit)`: what a use of the name may be a use of, sorted. A
+    /// unit by its own name, an enum by its variants, a macro call by its tokens, a macro
+    /// definition by the names that it declares.
+    definers: Vec<(u64, u32)>,
+    /// `(hash of an alias, hash of the name)` for each `use a::Name as Alias`, sorted.
+    aliases: Vec<(u64, u64)>,
+    /// The same pairs as `(name, alias)`, sorted.
+    aliased: Vec<(u64, u64)>,
+    /// `(file, module)` of each file's root module in each crate, sorted.
+    roots: Vec<(u32, u32)>,
+}
+
+/// The work of one walk, for `--stats`: plain counters.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counters {
+    /// Names whose uses were looked up.
+    pub names: u64,
+    /// Tokens looked at.
+    pub tokens: u64,
+    /// Sites resolved.
+    pub sites: u64,
+    /// Edges followed.
+    pub edges: u64,
+}
+
+/// A use of a name: the unit that holds it and what it can be a use of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Occ {
+    pred: u32,
+    /// The offset of the token in its file.
+    at: u32,
+    target: Target,
+    /// A name that the unit binds itself: not a use of what a macro call may declare.
+    local: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Target {
+    /// Exactly this unit.
+    Unit(u32),
+    /// Anything of the name.
+    Wild(Reason),
+    /// An item of this type, of a trait, or of an impl whose type is not known.
+    WildIn(u32),
+    /// A constant, a static, a unit struct or a variant: a name in a pattern.
+    WildPat,
+}
+
+/// How a unit reaches the next one on its way to a change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// The unit is changed itself.
+    Seed,
+    /// A token at this offset resolves to the next unit.
+    Exact(u32),
+    /// A token at this offset has no exact answer and may name the next unit.
+    Name(u32, Reason),
+    /// The next unit is in a trait impl whose header names this one: code can call it
+    /// without naming it.
+    Implicit,
+    /// The next unit is a macro call whose tokens name this one.
+    Generated,
+    /// The next unit is the impl or trait around this one.
+    Inside,
+    /// Foreign code can call the next unit by its exported name.
+    Exported,
+}
+
+/// How sure the walk is that a unit reaches a change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Level {
+    No,
+    /// Some step is not exact.
+    Possible,
+    /// Every step is a resolved token or a change.
+    Certain,
+}
+
+/// Why a unit is changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SeedWhy {
+    Added,
+    Removed,
+    Changed,
+    Moved,
+    /// In a file that was added, removed or renamed.
+    File,
+    /// A `use` of its module changed, and the unit has the name.
+    Import,
+}
+
+impl SeedWhy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SeedWhy::Added => "added",
+            SeedWhy::Removed => "removed",
+            SeedWhy::Changed => "changed",
+            SeedWhy::Moved => "moved",
+            SeedWhy::File => "file added, removed or renamed",
+            SeedWhy::Import => "an import of its name changed",
+        }
+    }
+}
+
+/// A change that no unit holds: it selects whole packages.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Widen {
+    /// A manifest, a lockfile, a toolchain file or a cargo configuration.
+    Manifest(String),
+    /// A file that is not Rust code: a test may read it, a build script or `include!` use it.
+    Other(String),
+    /// A `.rs` file that is in no crate's module tree: an `include!`, a test's input.
+    NoCrate(String),
+    /// File-level code outside every item: an inner attribute, `extern crate`.
+    TopLevel(String, String),
+    /// A `#[cfg]` item whose attributes changed.
+    Cfg(String),
+    /// A change that reaches a procedural macro or a build script.
+    Builds(String),
+    /// A change that reaches code that runs without being named.
+    Startup(String),
+    /// A change that reaches a call of a macro that is not in the repository: it may declare
+    /// items under names that are not written.
+    Foreign(String),
+}
+
+impl Widen {
+    pub fn text(&self) -> String {
+        match self {
+            Widen::Manifest(p) => format!("{p} changed"),
+            Widen::Other(p) => format!("{p} changed: not Rust code"),
+            Widen::NoCrate(p) => format!("{p} changed: in no crate's module tree"),
+            Widen::TopLevel(p, label) => format!("{p}: file-level `{label}` changed"),
+            Widen::Cfg(item) => format!("{item}: attributes of a #[cfg] item changed"),
+            Widen::Builds(item) => {
+                format!("{item}: a procedural macro or a build script reaches a change")
+            }
+            Widen::Startup(item) => format!("{item}: runs without being named"),
+            Widen::Foreign(item) => {
+                format!("{item}: a macro of another crate may declare items")
+            }
+        }
+    }
+}
+
+/// Which packages a [`Widen`] selects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Reach {
+    /// Every package.
+    All,
+    /// The package and those that depend on it.
+    Dependents(u32),
+}
+
+/// A unit of one side that is changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Seed {
+    pub unit: u32,
+    pub why: SeedWhy,
+}
+
+pub struct Sides {
+    pub diff: ItemDiff,
+    pub paths: Vec<PathChange>,
+    pub old: Side,
+    pub new: Side,
+}
+
+pub struct Scoped {
+    pub sides: Sides,
+    /// Sorted by unit, one per unit.
+    pub old_seeds: Vec<Seed>,
+    pub new_seeds: Vec<Seed>,
+    /// With the side that the package index is of: `true` for the new one.
+    pub widened: Vec<(Widen, Reach, bool)>,
+}
+
+/// What one side's walk reached: for each global unit, its level and its step to the next
+/// unit on the way to a change.
+pub struct Reached {
+    pub level: Vec<Level>,
+    pub next: Vec<u32>,
+    pub step: Vec<Step>,
+    pub counters: Counters,
+}
+
+pub struct Cone {
+    pub scoped: Scoped,
+    pub old: Reached,
+    pub new: Reached,
+}
+
+impl Range {
+    /// Runs the item-diff, lists the changed paths, and loads both revisions.
+    pub fn load<S: ObjectSource>(self, ix: &mut Index<S>) -> io::Result<Sides> {
+        let diff = query::item_diff(ix, &self.from, &self.to)?;
+        let mut paths = Vec::new();
+        changed_paths(&mut ix.source, Some(&self.from), Some(&self.to), "", 0, &mut paths)?;
+        Ok(Sides {
+            diff,
+            paths,
+            old: Side::load(ix, &self.from)?,
+            new: Side::load(ix, &self.to)?,
+        })
+    }
+}
+
+/// The paths of the blobs that differ between two trees, in path order. Equal subtrees are
+/// not read.
+fn changed_paths<S: ObjectSource>(
+    source: &mut S,
+    old: Option<&str>,
+    new: Option<&str>,
+    prefix: &str,
+    depth: usize,
+    out: &mut Vec<PathChange>,
+) -> io::Result<()> {
+    let mut read = |id: Option<&str>| id.map_or(Ok(Vec::new()), |id| source.tree(id));
+    let (mut a, mut b) = (read(old)?, read(new)?);
+    a.sort_by(|x, y| x.name.cmp(&y.name));
+    b.sort_by(|x, y| x.name.cmp(&y.name));
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() || j < b.len() {
+        let order = match (a.get(i), b.get(j)) {
+            (Some(x), Some(y)) => x.name.cmp(&y.name),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            _ => std::cmp::Ordering::Greater,
+        };
+        let x = a.get(i).filter(|_| order.is_le());
+        let y = b.get(j).filter(|_| order.is_ge());
+        i += usize::from(x.is_some());
+        j += usize::from(y.is_some());
+        if let (Some(x), Some(y)) = (x, y)
+            && x.id == y.id
+            && x.kind == y.kind
+        {
+            continue;
+        }
+        let name = &x.or(y).expect("one side").name;
+        let path = join(prefix, name);
+        let is = |e: Option<&TreeEntry>, kind| e.is_some_and(|e| e.kind == kind);
+        if is(x, EntryKind::Blob) || is(y, EntryKind::Blob) {
+            out.push(PathChange {
+                path: path.clone(),
+                old: is(x, EntryKind::Blob),
+                new: is(y, EntryKind::Blob),
+            });
+        }
+        let trees = [x, y].map(|e| e.filter(|e| e.kind == EntryKind::Tree).map(|e| e.id.clone()));
+        if trees.iter().any(Option::is_some) {
+            let [old, new] = &trees;
+            let below = deeper(depth)?;
+            changed_paths(source, old.as_deref(), new.as_deref(), &path, below, out)?;
+        }
+    }
+    Ok(())
+}
+
+impl Side {
+    pub fn load<S: ObjectSource>(ix: &mut Index<S>, tree: &str) -> io::Result<Side> {
+        let world = World::build(ix, tree)?;
+        let mut blobs: Vec<ObjectId> = world.files().iter().map(|f| f.blob.clone()).collect();
+        blobs.sort_unstable();
+        blobs.dedup();
+        let marks = ix.marks(&blobs)?;
+        let files = world.files();
+        let blob_of: Vec<u32> = files
+            .iter()
+            .map(|f| blobs.binary_search(&f.blob).expect("listed") as u32)
+            .collect();
+        let mut side = Side {
+            world,
+            marks,
+            blob_of,
+            base: Vec::new(),
+            by_name: Vec::new(),
+            definers: Vec::new(),
+            aliases: Vec::new(),
+            aliased: Vec::new(),
+            roots: Vec::new(),
+        };
+        side.index();
+        Ok(side)
+    }
+
+    /// Builds the sorted tables of the side from its files.
+    fn index(&mut self) {
+        let files = self.world.files().len() as u32;
+        let mut next = 0u32;
+        for file in 0..files {
+            self.base.push(next);
+            next += self.marks(file).units.len() as u32;
+        }
+        self.base.push(next);
+        // A name is hashed once per distinct blob.
+        let hashes: Vec<Vec<u64>> = self
+            .marks
+            .iter()
+            .map(|m| m.names.iter().map(|n| id_hash(n)).collect())
+            .collect();
+        let (mut by_name, mut definers, mut aliases) = (Vec::new(), Vec::new(), Vec::new());
+        for file in 0..files {
+            let m = self.marks(file);
+            let h = &hashes[self.blob_of[file as usize] as usize];
+            let base = self.base[file as usize];
+            by_name.extend(h.iter().map(|&h| (h, file)));
+            for (i, u) in m.units.iter().enumerate() {
+                let named = !matches!(
+                    u.kind,
+                    UnitKind::File | UnitKind::Impl | UnitKind::Doc | UnitKind::MacroCall
+                );
+                if named && u.name != NONE {
+                    definers.push((h[u.name as usize], base + i as u32));
+                }
+            }
+            definers.extend(m.variants.iter().map(|&(n, u)| (h[n as usize], base + u)));
+            for t in &m.toks {
+                if !declares(t) {
+                    continue;
+                }
+                let unit = m.unit_at(t.at);
+                let kind = m.units[unit as usize].kind;
+                if kind == UnitKind::MacroCall
+                    || (kind == UnitKind::MacroDef && t.flags & marks::DEFINES != 0)
+                {
+                    definers.push((h[t.name as usize], base + unit));
+                }
+            }
+            let facts = self.world.facts(file);
+            for u in &facts.uses {
+                let last = facts.segs(u.path).last();
+                if let Some(last) = last.filter(|l| u.name != NONE && l.name != u.name) {
+                    aliases.push((id_hash(facts.name(u.name)), id_hash(facts.name(last.name))));
+                }
+            }
+        }
+        let modules = self.world.laid.modules.iter().enumerate();
+        let roots = modules.filter(|(_, m)| m.scope == 0);
+        self.roots = roots.map(|(i, m)| (m.file, i as u32)).collect();
+        self.roots.sort_unstable();
+        for table in [&mut by_name, &mut definers] {
+            table.sort_unstable();
+            table.dedup();
+        }
+        aliases.sort_unstable();
+        aliases.dedup();
+        self.aliased = aliases.iter().map(|&(a, n)| (n, a)).collect();
+        self.aliased.sort_unstable();
+        (self.by_name, self.definers, self.aliases) = (by_name, definers, aliases);
+    }
+
+    pub fn marks(&self, file: u32) -> &Marks {
+        &self.marks[self.blob_of[file as usize] as usize]
+    }
+
+    pub fn layout(&self) -> &Layout {
+        &self.world.laid.loaded.layout
+    }
+
+    pub fn units(&self) -> u32 {
+        *self.base.last().expect("the end")
+    }
+
+    /// The file and the local index of a global unit.
+    pub fn place(&self, unit: u32) -> (u32, u32) {
+        let file = self.base.partition_point(|&b| b <= unit) as u32 - 1;
+        (file, unit - self.base[file as usize])
+    }
+
+    pub fn unit(&self, unit: u32) -> &Unit {
+        let (file, local) = self.place(unit);
+        &self.marks(file).units[local as usize]
+    }
+
+    pub fn global(&self, file: u32, local: u32) -> u32 {
+        self.base[file as usize] + local
+    }
+
+    /// The unit that holds a definition: itself, or for a field or a variant, its type.
+    fn unit_of(&self, id: DefId) -> u32 {
+        let def = self.world.def(id);
+        let m = self.marks(id.file);
+        self.global(id.file, m.unit_at(m.offset(def.line, def.col)))
+    }
+
+    /// The crates whose module tree holds a file.
+    pub fn crates_of(&self, file: u32) -> impl Iterator<Item = u32> + '_ {
+        let from = self.roots.partition_point(|r| r.0 < file);
+        self.roots[from..]
+            .iter()
+            .take_while(move |r| r.0 == file)
+            .map(|r| self.world.laid.modules[r.1 as usize].krate)
+    }
+
+    /// The module path of a file in each crate that holds it: `(crate, [a, b])`.
+    pub fn module_paths(&self, file: u32) -> Vec<(u32, Vec<String>)> {
+        let modules = &self.world.laid.modules;
+        let from = self.roots.partition_point(|r| r.0 < file);
+        let mine = self.roots[from..].iter().take_while(|r| r.0 == file);
+        mine.map(|&(_, m)| {
+            let mut parts = Vec::new();
+            let mut at = &modules[m as usize];
+            while at.decl.file != NONE {
+                let f = self.world.facts(at.decl.file);
+                parts.push(f.name(f.defs[at.decl.def as usize].name).to_string());
+                at = &modules[at.parent as usize];
+            }
+            parts.reverse();
+            (modules[m as usize].krate, parts)
+        })
+        .collect()
+    }
+
+    /// The names of the units around a unit and its own: inline modules, the type of an
+    /// impl, the unit.
+    pub fn chain(&self, unit: u32) -> Vec<String> {
+        let (file, mut local) = self.place(unit);
+        let m = self.marks(file);
+        let mut parts = Vec::new();
+        while local != NONE && local != 0 {
+            let u = &m.units[local as usize];
+            match u.kind {
+                UnitKind::Impl => {
+                    let at = if u.self_at == NONE { u.trait_at } else { u.self_at };
+                    let named = m.toks.iter().find(|t| t.at == at).map(|t| m.name(t.name));
+                    parts.push(named.unwrap_or("impl").to_string());
+                }
+                UnitKind::Doc => parts.push("(doc test)".to_string()),
+                _ if u.name != NONE => parts.push(m.name(u.name).to_string()),
+                _ => {}
+            }
+            local = u.parent;
+        }
+        parts.reverse();
+        parts
+    }
+
+    /// The names of the inline modules around a unit, outermost first: with the module path
+    /// of the file, the path that a test harness gives the tests of the unit's module.
+    fn inline_mods(&self, unit: u32) -> Vec<String> {
+        let (file, local) = self.place(unit);
+        let m = self.marks(file);
+        let mut parts = Vec::new();
+        let mut at = m.units[local as usize].parent;
+        while at != NONE && at != 0 {
+            let u = &m.units[at as usize];
+            if u.kind == UnitKind::Mod && u.name != NONE {
+                parts.push(m.name(u.name).to_string());
+            }
+            at = u.parent;
+        }
+        parts.reverse();
+        parts
+    }
+
+    /// The path that selects the documentation test of a unit: its inline modules, then the
+    /// outermost item around the documentation if that item has a name.
+    fn doc_scope(&self, doc: u32) -> Vec<String> {
+        let (file, local) = self.place(doc);
+        let m = self.marks(file);
+        let mut parts = self.inline_mods(doc);
+        let mut at = m.units[local as usize].parent;
+        let mut item = None;
+        while at != NONE && at != 0 {
+            let u = &m.units[at as usize];
+            if u.kind != UnitKind::Mod {
+                let named = u.name != NONE && u.kind != UnitKind::MacroCall;
+                item = named.then(|| m.name(u.name).to_string());
+            }
+            at = u.parent;
+        }
+        parts.extend(item);
+        parts
+    }
+
+    /// `krate::module::Type::name`, as `callers` shows a definition; a file in no crate by
+    /// its path.
+    pub fn unit_path(&self, unit: u32) -> String {
+        let (file, _) = self.place(unit);
+        let mut parts = match self.module_paths(file).into_iter().next() {
+            Some((krate, mut parts)) => {
+                parts.insert(0, self.layout().crates[krate as usize].name.clone());
+                parts
+            }
+            None => vec![format!("<{}>", self.world.files()[file as usize].path)],
+        };
+        parts.extend(self.chain(unit));
+        let u = self.unit(unit);
+        if u.kind == UnitKind::MacroCall {
+            let last = parts.last_mut().expect("a name");
+            last.push('!');
+        }
+        parts.join("::")
+    }
+
+    pub fn unit_line(&self, unit: u32) -> u32 {
+        let (file, local) = self.place(unit);
+        let m = self.marks(file);
+        m.line(m.units[local as usize].name_at)
+    }
+
+    pub fn path_of(&self, unit: u32) -> &str {
+        &self.world.files()[self.place(unit).0 as usize].path
+    }
+
+    /// The names that `name` is imported as, with itself.
+    fn spellings(&self, name: u64) -> Vec<u64> {
+        closure(&self.aliased, name)
+    }
+
+    /// The names that a spelling may stand for, with itself.
+    fn originals(&self, name: u64) -> Vec<u64> {
+        closure(&self.aliases, name)
+    }
+
+    /// The units that a use of `name` with no exact answer may be a use of.
+    fn definers_of(&self, name: u64) -> impl Iterator<Item = u32> + '_ {
+        self.originals(name).into_iter().flat_map(move |n| {
+            let from = self.definers.partition_point(|d| d.0 < n);
+            self.definers[from..]
+                .iter()
+                .take_while(move |d| d.0 == n)
+                .map(|d| d.1)
+        })
+    }
+}
+
+/// Whether a token in a macro call can be the name of an item that the call declares.
+fn declares(t: &marks::Tok) -> bool {
+    matches!(t.class, Class::Loose | Class::Str) && t.flags & marks::LOCAL == 0
+}
+
+/// `start`, and every value that the sorted `pairs` lead to from it.
+fn closure(pairs: &[(u64, u64)], start: u64) -> Vec<u64> {
+    let mut all = vec![start];
+    let mut next = 0;
+    while next < all.len() {
+        let at = all[next];
+        let from = pairs.partition_point(|p| p.0 < at);
+        for &(_, to) in pairs[from..].iter().take_while(|p| p.0 == at) {
+            if !all.contains(&to) {
+                all.push(to);
+            }
+        }
+        next += 1;
+    }
+    all
+}
+
+/// The trait methods that operators call: a site of one has no token of its name.
+const OPERATORS: [&str; 30] = [
+    "neg", "not", "eq", "ne", "lt", "le", "gt", "ge", "add", "sub", "mul", "div", "rem",
+    "bitand", "bitor", "bitxor", "shl", "shr", "add_assign", "sub_assign", "mul_assign",
+    "div_assign", "rem_assign", "bitand_assign", "bitor_assign", "bitxor_assign", "shl_assign",
+    "shr_assign", "index", "index_mut",
+];
+
+/// The walk of one side: the caches that it fills as it goes.
+struct Walk<'a> {
+    side: &'a Side,
+    /// For each file that was asked, `(offset, site, segment)` of each site segment, sorted.
+    site_at: Vec<Option<Vec<(u32, u32, u32)>>>,
+    /// For each file that was asked, its tokens by offset.
+    by_at: Vec<Option<Vec<marks::Tok>>>,
+    /// The uses of each name that was asked, by the hash of the name, sorted.
+    occs: Vec<(u64, Vec<Occ>)>,
+    /// The foreign items, once asked.
+    foreign: Option<Vec<u32>>,
+    out: Reached,
+}
+
+impl<'a> Walk<'a> {
+    fn new(side: &'a Side) -> Walk<'a> {
+        let files = side.world.files().len();
+        let units = side.units() as usize;
+        Walk {
+            side,
+            site_at: vec![None; files],
+            by_at: vec![None; files],
+            occs: Vec::new(),
+            foreign: None,
+            out: Reached {
+                level: vec![Level::No; units],
+                next: vec![NONE; units],
+                step: vec![Step::Seed; units],
+                counters: Counters::default(),
+            },
+        }
+    }
+
+    /// The site segment at an offset of a file, if there is one.
+    fn site(&mut self, file: u32, at: u32) -> Option<(u32, u32)> {
+        let side = self.side;
+        let table = self.site_at[file as usize].get_or_insert_with(|| {
+            let (facts, m) = (side.world.facts(file), side.marks(file));
+            let mut table = Vec::new();
+            for (i, site) in facts.sites.iter().enumerate() {
+                for (k, seg) in facts.segs(site.path).iter().enumerate() {
+                    table.push((m.offset(seg.line, seg.col), i as u32, k as u32));
+                }
+            }
+            table.sort_unstable();
+            table
+        });
+        let i = table.partition_point(|s| s.0 < at);
+        table.get(i).filter(|s| s.0 == at).map(|s| (s.1, s.2))
+    }
+
+    /// What a token of a file can be a use of. Several for a call that a trait dispatches.
+    fn targets(&mut self, file: u32, tok: &marks::Tok, out: &mut Vec<Target>) {
+        out.clear();
+        let side = self.side;
+        let Some((site, seg)) = self.site(file, tok.at) else {
+            return out.push(match tok.class {
+                Class::Pat => Target::WildPat,
+                _ => Target::Wild(Reason::MacroArgs),
+            });
+        };
+        let mut outs = Vec::new();
+        side.world.site(file, site, &mut outs);
+        self.out.counters.sites += 1;
+        match outs.get(seg as usize).copied() {
+            Some(Outcome::Resolved(id)) => {
+                out.push(Target::Unit(side.unit_of(id)));
+                if side.world.is_trait_fn(id) {
+                    let impls = side.world.dispatch(id);
+                    out.extend(impls.into_iter().map(|i| Target::Unit(side.unit_of(i))));
+                }
+            }
+            Some(Outcome::Dispatch(id)) => {
+                out.push(Target::Unit(side.unit_of(id)));
+                let impls = side.world.dispatch(id);
+                out.extend(impls.into_iter().map(|i| Target::Unit(side.unit_of(i))));
+            }
+            Some(Outcome::Root(_) | Outcome::External) => {}
+            // The head of a path that is a local or a generic parameter names no item.
+            Some(Outcome::Unknown(Reason::Bound)) if seg == 0 => {}
+            Some(Outcome::Unknown(reason)) => {
+                // `Type::name` with a type of the repository: an item of that type.
+                let owner = match seg.checked_sub(1).map(|k| outs[k as usize]) {
+                    Some(Outcome::Resolved(id)) => {
+                        let unit = side.unit_of(id);
+                        let kind = side.unit(unit).kind;
+                        matches!(kind, UnitKind::Struct | UnitKind::Enum | UnitKind::Union)
+                            .then_some(unit)
+                    }
+                    _ => None,
+                };
+                out.push(match owner {
+                    Some(unit) => Target::WildIn(unit),
+                    None => Target::Wild(reason),
+                });
+            }
+            None => out.push(Target::Wild(Reason::MacroArgs)),
+        }
+    }
+
+    /// The uses of a name in every file: the index of its entry in `occs`.
+    fn occs(&mut self, name: u64) -> usize {
+        let i = self.occs.partition_point(|o| o.0 < name);
+        if self.occs.get(i).is_some_and(|o| o.0 == name) {
+            return i;
+        }
+        self.out.counters.names += 1;
+        let side = self.side;
+        let mut list = Vec::new();
+        let mut targets = Vec::new();
+        let from = side.by_name.partition_point(|n| n.0 < name);
+        let files: Vec<u32> = side.by_name[from..]
+            .iter()
+            .take_while(|n| n.0 == name)
+            .map(|n| n.1)
+            .collect();
+        for file in files {
+            let m = side.marks(file);
+            let Some(sym) = m.names.iter().position(|n| id_hash(n) == name) else {
+                continue;
+            };
+            let sym = sym as u32;
+            for tok in m.toks_named(sym) {
+                self.out.counters.tokens += 1;
+                let pred = side.global(file, m.unit_at(tok.at));
+                self.targets(file, tok, &mut targets);
+                list.extend(targets.iter().map(|&target| Occ {
+                    pred,
+                    at: tok.at,
+                    target,
+                    local: tok.flags & marks::LOCAL != 0,
+                }));
+            }
+            let from = m.doc_toks.partition_point(|d| d.0 < sym);
+            for &(_, unit) in m.doc_toks[from..].iter().take_while(|d| d.0 == sym) {
+                list.push(Occ {
+                    pred: side.global(file, unit),
+                    at: m.units[unit as usize].start,
+                    target: Target::Wild(Reason::MacroArgs),
+                    local: false,
+                });
+            }
+        }
+        // An operator is a site with no token: `a == b` for `eq`.
+        if let Some(op) = OPERATORS.iter().find(|op| id_hash(op) == name) {
+            for file in 0..side.world.files().len() as u32 {
+                let (facts, m) = (side.world.facts(file), side.marks(file));
+                let Some(sym) = facts.sym(op) else { continue };
+                for site in facts.sites.iter().filter(|s| s.recv == Recv::Operator) {
+                    let seg = facts.segs(site.path)[0];
+                    if seg.name == sym {
+                        let at = m.offset(seg.line, seg.col);
+                        list.push(Occ {
+                            pred: side.global(file, m.unit_at(at)),
+                            at,
+                            target: Target::Wild(Reason::Operator),
+                            local: false,
+                        });
+                    }
+                }
+            }
+        }
+        self.occs.insert(i, (name, list));
+        i
+    }
+
+    /// The tokens of a file from `from` to `to`, by offset.
+    fn toks_in(&mut self, file: u32, from: u32, to: u32) -> Vec<marks::Tok> {
+        let side = self.side;
+        let toks = self.by_at[file as usize].get_or_insert_with(|| {
+            let mut toks = side.marks(file).toks.clone();
+            toks.sort_unstable_by_key(|t| t.at);
+            toks
+        });
+        let a = toks.partition_point(|t| t.at < from);
+        let b = toks.partition_point(|t| t.at < to);
+        toks[a..b].to_vec()
+    }
+
+    /// The units that the tokens of a unit from `from` to `to` name: exact ones, and for a
+    /// token with no exact answer, everything of the name.
+    fn named_in(&mut self, unit: u32, from: u32, to: u32) -> Vec<u32> {
+        let side = self.side;
+        let (file, local) = side.place(unit);
+        let m = side.marks(file);
+        let mut found = Vec::new();
+        let mut targets = Vec::new();
+        for tok in self.toks_in(file, from, to) {
+            if m.unit_at(tok.at) != local || tok.flags & marks::LOCAL != 0 {
+                continue;
+            }
+            self.out.counters.tokens += 1;
+            self.targets(file, &tok, &mut targets);
+            for t in &targets {
+                match *t {
+                    Target::Unit(u) => found.push(u),
+                    Target::Wild(_) | Target::WildIn(_) | Target::WildPat => {
+                        let name = id_hash(m.name(tok.name));
+                        found.extend(
+                            side.definers_of(name)
+                                .filter(|&d| self.admits(*t, d, true)),
+                        );
+                    }
+                }
+            }
+        }
+        found.sort_unstable();
+        found.dedup();
+        found.retain(|&u| u != unit);
+        found
+    }
+
+    /// The type that an impl is for, if its self type resolves to a struct, enum or union.
+    fn impl_type(&mut self, unit: u32) -> Option<u32> {
+        let side = self.side;
+        let (file, _) = side.place(unit);
+        let at = side.unit(unit).self_at;
+        let (site, seg) = self.site(file, at)?;
+        let mut outs = Vec::new();
+        side.world.site(file, site, &mut outs);
+        match outs.get(seg as usize) {
+            Some(&Outcome::Resolved(id)) => {
+                let ty = side.unit_of(id);
+                let kind = side.unit(ty).kind;
+                matches!(kind, UnitKind::Struct | UnitKind::Enum | UnitKind::Union).then_some(ty)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether a use with no exact answer can be a use of `unit`. `own` says that the use
+    /// has the unit's own name, not one that the unit may declare.
+    fn admits(&mut self, target: Target, unit: u32, own: bool) -> bool {
+        let side = self.side;
+        let u = *side.unit(unit);
+        match target {
+            Target::Unit(t) => t == unit,
+            Target::Wild(_) => true,
+            Target::WildPat => {
+                let value = matches!(
+                    u.kind,
+                    UnitKind::Const | UnitKind::Static | UnitKind::Struct | UnitKind::Enum
+                );
+                value || !own
+            }
+            Target::WildIn(ty) => {
+                if unit == ty || !own {
+                    return true;
+                }
+                let (file, _) = side.place(unit);
+                let parent = match u.parent {
+                    NONE => return false,
+                    p => side.global(file, p),
+                };
+                match side.unit(parent).kind {
+                    UnitKind::Trait => true,
+                    UnitKind::Impl => self.impl_type(parent).is_none_or(|t| t == ty),
+                    // A macro call may declare an item of any type.
+                    UnitKind::MacroCall | UnitKind::MacroDef => true,
+                    _ => false,
+                }
+            }
+        }
+    }
+
+    /// Every unit that reaches `unit` in one step, each with the step.
+    fn preds(&mut self, unit: u32, out: &mut Vec<(u32, Step, bool)>) {
+        out.clear();
+        let side = self.side;
+        let (file, local) = side.place(unit);
+        let m = side.marks(file);
+        let u = m.units[local as usize];
+        // The names that a use of this unit can have: its own, and what it may declare.
+        let mut names: Vec<(u64, bool)> = Vec::new();
+        let named = !matches!(
+            u.kind,
+            UnitKind::File | UnitKind::Mod | UnitKind::Impl | UnitKind::Doc | UnitKind::MacroCall
+        );
+        if named && u.name != NONE {
+            names.push((id_hash(m.name(u.name)), true));
+        }
+        match u.kind {
+            UnitKind::Enum => {
+                let mine = m.variants.iter().filter(|v| v.1 == local);
+                names.extend(mine.map(|v| (id_hash(m.name(v.0)), false)));
+            }
+            UnitKind::MacroCall | UnitKind::MacroDef => {
+                for t in self.toks_in(file, u.start, u.end) {
+                    let declares = declares(&t)
+                        && (u.kind == UnitKind::MacroCall || t.flags & marks::DEFINES != 0);
+                    if declares && m.unit_at(t.at) == local {
+                        names.push((id_hash(m.name(t.name)), false));
+                    }
+                }
+            }
+            _ => {}
+        }
+        names.sort_unstable();
+        names.dedup_by(|b, a| {
+            a.1 |= b.1;
+            a.0 == b.0
+        });
+        for (name, own) in names {
+            for spelling in side.spellings(name) {
+                let i = self.occs(spelling);
+                for k in 0..self.occs[i].1.len() {
+                    let occ = self.occs[i].1[k];
+                    if occ.pred == unit || (!own && occ.local) {
+                        continue;
+                    }
+                    let step = match occ.target {
+                        Target::Unit(t) if t == unit => Step::Exact(occ.at),
+                        Target::Unit(_) => continue,
+                        Target::Wild(reason) => Step::Name(occ.at, reason),
+                        Target::WildIn(_) => Step::Name(occ.at, Reason::TraitItem),
+                        Target::WildPat => Step::Name(occ.at, Reason::Bound),
+                    };
+                    if self.admits(occ.target, unit, own) {
+                        out.push((occ.pred, step, matches!(step, Step::Exact(_))));
+                    }
+                }
+            }
+        }
+        let parent = (u.parent != NONE).then(|| side.global(file, u.parent));
+        // An item of a trait impl runs for whoever has the type or the trait.
+        if let Some(p) = parent {
+            let pu = *side.unit(p);
+            if pu.kind == UnitKind::Impl && pu.flags & marks::TRAIT_IMPL != 0 {
+                let named = self.named_in(p, pu.start, pu.body);
+                out.extend(named.into_iter().map(|n| (n, Step::Implicit, false)));
+            }
+        }
+        match u.kind {
+            // The items of an impl or a trait use its header: the type, the bounds.
+            UnitKind::Impl | UnitKind::Trait => {
+                let kids = m.units.iter().enumerate().filter(|(_, k)| k.parent == local);
+                out.extend(kids.map(|(i, _)| (side.global(file, i as u32), Step::Inside, true)));
+            }
+            // A macro call may implement a trait for what its tokens name, or register it.
+            UnitKind::MacroCall => {
+                let named = self.named_in(unit, u.start, u.end);
+                out.extend(named.into_iter().map(|n| (n, Step::Generated, false)));
+            }
+            _ => {}
+        }
+        if u.flags & marks::NO_MANGLE != 0 {
+            let foreign = self.foreign.get_or_insert_with(|| {
+                (0..side.units())
+                    .filter(|&g| side.unit(g).flags & marks::FOREIGN != 0)
+                    .collect()
+            });
+            out.extend(foreign.iter().map(|&f| (f, Step::Exported, false)));
+        }
+    }
+
+    /// Walks backward from the seeds. A unit is expanded at most twice: when it is first
+    /// reached, and when a certain chain reaches a unit that was possible.
+    fn run(mut self, seeds: &[Seed]) -> Reached {
+        let mut queue: Vec<u32> = Vec::new();
+        for s in seeds {
+            let level = match s.why {
+                SeedWhy::Import => Level::Possible,
+                _ => Level::Certain,
+            };
+            self.out.level[s.unit as usize] = level;
+            queue.push(s.unit);
+        }
+        let mut preds = Vec::new();
+        let mut head = 0;
+        while head < queue.len() {
+            let unit = queue[head];
+            head += 1;
+            let level = self.out.level[unit as usize];
+            self.preds(unit, &mut preds);
+            for &(pred, step, exact) in &preds {
+                self.out.counters.edges += 1;
+                let reached = match (level, exact) {
+                    (Level::Certain, true) => Level::Certain,
+                    _ => Level::Possible,
+                };
+                if reached > self.out.level[pred as usize] {
+                    self.out.level[pred as usize] = reached;
+                    self.out.next[pred as usize] = unit;
+                    self.out.step[pred as usize] = step;
+                    queue.push(pred);
+                }
+            }
+        }
+        self.out
+    }
+}
+
+impl Sides {
+    /// Turns the item-diff into the changed units of each side, and the changed paths that
+    /// no unit holds into widenings.
+    pub fn scope(self) -> Scoped {
+        let mut s = Scoped {
+            old_seeds: Vec::new(),
+            new_seeds: Vec::new(),
+            widened: Vec::new(),
+            sides: self,
+        };
+        let sides = &s.sides;
+        let (mut old_seeds, mut new_seeds, mut widened) = (Vec::new(), Vec::new(), Vec::new());
+        for f in &sides.diff.files {
+            let old_path = match &f.status {
+                FileStatus::Renamed { from, .. } => from.as_str(),
+                _ => f.path.as_str(),
+            };
+            let whole = !matches!(f.status, FileStatus::Modified);
+            let old = (&sides.old, old_path, &mut old_seeds);
+            let new = (&sides.new, f.path.as_str(), &mut new_seeds);
+            for (side, path, seeds) in [old, new] {
+                let Some(file) = side.file(path) else { continue };
+                if whole {
+                    let all = 0..side.marks(file).units.len() as u32;
+                    seeds.extend(all.map(|u| Seed {
+                        unit: side.global(file, u),
+                        why: SeedWhy::File,
+                    }));
+                }
+            }
+            for c in &f.changes {
+                let mut item = |new_side: bool, path: &str, it: &Item, why, deep| {
+                    let (side, seeds) = match new_side {
+                        true => (&sides.new, &mut new_seeds),
+                        false => (&sides.old, &mut old_seeds),
+                    };
+                    side.seed_item(path, it, why, deep, seeds);
+                };
+                match c {
+                    Change::Added(it) => item(true, &f.path, it, SeedWhy::Added, true),
+                    Change::Removed(it) => item(false, old_path, it, SeedWhy::Removed, true),
+                    Change::Changed {
+                        old,
+                        new,
+                        signature,
+                        attrs,
+                        ..
+                    } => {
+                        let deep = *signature || *attrs;
+                        item(false, old_path, old, SeedWhy::Changed, deep);
+                        item(true, &f.path, new, SeedWhy::Changed, deep);
+                        if *attrs {
+                            let sides = [(&sides.old, old_path, old), (&sides.new, &f.path, new)];
+                            for (i, (side, path, it)) in sides.into_iter().enumerate() {
+                                if let Some(reach) = side.cfg_item(path, it) {
+                                    let name = format!("{path}: {}", it.qualified_name());
+                                    widened.push((Widen::Cfg(name), reach, i == 1));
+                                }
+                            }
+                        }
+                    }
+                    Change::Moved { from, old, new, .. } => {
+                        item(false, from, old, SeedWhy::Moved, true);
+                        item(true, &f.path, new, SeedWhy::Moved, true);
+                    }
+                    Change::UseAdded(u) => sides.new.seed_use(&f.path, u, &mut new_seeds),
+                    Change::UseRemoved(u) => sides.old.seed_use(old_path, u, &mut old_seeds),
+                    Change::UseChanged { old, new, .. } => {
+                        sides.old.seed_use(old_path, old, &mut old_seeds);
+                        sides.new.seed_use(&f.path, new, &mut new_seeds);
+                    }
+                    Change::TopLevelAdded(t)
+                    | Change::TopLevelRemoved(t)
+                    | Change::TopLevelChanged { new: t, .. } => {
+                        let mut top = |new_side: bool, path: &str, line: u32, label: &str| {
+                            let (side, seeds) = match new_side {
+                                true => (&sides.new, &mut new_seeds),
+                                false => (&sides.old, &mut old_seeds),
+                            };
+                            if !side.seed_line(path, line, seeds) {
+                                let w = Widen::TopLevel(path.to_string(), label.to_string());
+                                widened.push((w, side.reach_of(path), new_side));
+                            }
+                        };
+                        match c {
+                            Change::TopLevelAdded(_) => top(true, &f.path, t.line, &t.label),
+                            Change::TopLevelRemoved(_) => top(false, old_path, t.line, &t.label),
+                            Change::TopLevelChanged { old, new } => {
+                                top(false, old_path, old.line, &old.label);
+                                top(true, &f.path, new.line, &new.label);
+                            }
+                            _ => unreachable!("matched above"),
+                        }
+                    }
+                }
+            }
+        }
+        for p in &sides.paths {
+            for (side, there, new_side) in [(&sides.old, p.old, false), (&sides.new, p.new, true)] {
+                if !there {
+                    continue;
+                }
+                let name = p.path.rsplit('/').next().unwrap_or(&p.path);
+                let config = p.path.starts_with(".cargo/") || p.path.contains("/.cargo/");
+                let widen = if p.path.ends_with(".rs") {
+                    let in_crate = side
+                        .file(&p.path)
+                        .is_some_and(|f| side.crates_of(f).next().is_some());
+                    if in_crate {
+                        continue;
+                    }
+                    (Widen::NoCrate(p.path.clone()), side.reach_of(&p.path))
+                } else if name == "Cargo.toml" {
+                    (Widen::Manifest(p.path.clone()), side.manifest_reach(&p.path))
+                } else if config
+                    || matches!(name, "Cargo.lock" | "rust-toolchain" | "rust-toolchain.toml")
+                {
+                    (Widen::Manifest(p.path.clone()), Reach::All)
+                } else {
+                    (Widen::Other(p.path.clone()), side.reach_of(&p.path))
+                };
+                widened.push((widen.0, widen.1, new_side));
+            }
+        }
+        for seeds in [&mut old_seeds, &mut new_seeds] {
+            // One seed per unit: the first reason in the order of `SeedWhy`.
+            seeds.sort_unstable();
+            seeds.dedup_by_key(|s| s.unit);
+        }
+        widened.sort();
+        widened.dedup();
+        (s.old_seeds, s.new_seeds, s.widened) = (old_seeds, new_seeds, widened);
+        s
+    }
+}
+
+impl Side {
+    pub fn file(&self, path: &str) -> Option<u32> {
+        let files = self.world.files();
+        files
+            .binary_search_by(|f| f.path.as_str().cmp(path))
+            .ok()
+            .map(|i| i as u32)
+    }
+
+    /// The package of a path with its dependents, or every package for a path in none.
+    fn reach_of(&self, path: &str) -> Reach {
+        self.layout()
+            .package_of(path)
+            .map_or(Reach::All, Reach::Dependents)
+    }
+
+    /// A manifest of a package that is not the root of the tree reaches the package; any
+    /// other manifest, a workspace's, reaches everything.
+    fn manifest_reach(&self, path: &str) -> Reach {
+        let dir = path.strip_suffix("/Cargo.toml").unwrap_or("");
+        let packages = self.layout().packages.iter();
+        match packages.enumerate().find(|(_, p)| p.dir == dir) {
+            Some((i, p)) if !p.dir.is_empty() => Reach::Dependents(i as u32),
+            _ => Reach::All,
+        }
+    }
+
+    /// Seeds the units of an item of the diff: the unit with its span, and with `deep` the
+    /// units inside it. A container whose own code changed seeds its macro calls, or if it
+    /// has none, everything inside.
+    fn seed_item(&self, path: &str, it: &Item, why: SeedWhy, deep: bool, seeds: &mut Vec<Seed>) {
+        let Some(file) = self.file(path) else { return };
+        let m = self.marks(file);
+        let exact = m
+            .units
+            .iter()
+            .position(|u| u.start == it.start && u.end == it.end && u.kind != UnitKind::Doc);
+        let top = exact.map_or_else(|| m.unit_at(it.start), |u| u as u32);
+        let inside = |u: &Unit| u.start >= it.start && u.start < it.end;
+        let container = matches!(it.kind, Kind::Mod | Kind::Impl | Kind::Trait);
+        let calls = |u: &Unit| u.kind == UnitKind::MacroCall && u.parent == top;
+        let deep = deep || !container || !m.units.iter().any(|u| inside(u) && calls(u));
+        let mut push = |u: u32| {
+            seeds.push(Seed {
+                unit: self.global(file, u),
+                why,
+            })
+        };
+        push(top);
+        for (i, u) in m.units.iter().enumerate() {
+            if i as u32 != top && inside(u) && (deep || calls(u) || u.kind == UnitKind::Doc) {
+                push(i as u32);
+            }
+        }
+    }
+
+    /// Whether the item's unit has a `#[cfg]`, and then what its change reaches.
+    fn cfg_item(&self, path: &str, it: &Item) -> Option<Reach> {
+        let file = self.file(path)?;
+        let m = self.marks(file);
+        let unit = m.units.iter().find(|u| u.start == it.start && u.end == it.end)?;
+        (unit.flags & marks::CFG != 0).then(|| self.reach_of(path))
+    }
+
+    /// Seeds the file-level macro call at a line, if there is one.
+    fn seed_line(&self, path: &str, line: u32, seeds: &mut Vec<Seed>) -> bool {
+        let Some(file) = self.file(path) else {
+            return false;
+        };
+        let m = self.marks(file);
+        let found = m.units.iter().position(|u| {
+            u.kind == UnitKind::MacroCall
+                && u.parent == 0
+                && m.line(u.start) <= line
+                && line <= m.line(u.end.saturating_sub(1))
+        });
+        if let Some(u) = found {
+            seeds.push(Seed {
+                unit: self.global(file, u as u32),
+                why: SeedWhy::Changed,
+            });
+        }
+        found.is_some()
+    }
+
+    /// A `use` that changed can change what its name means where the import is seen: in the
+    /// module's files for a private one, in the crate's for a restricted one, and for a
+    /// public one also in the crates that depend on it. Every unit there that has the name
+    /// is seeded; for a glob, every unit.
+    fn seed_use(&self, path: &str, u: &UseEdge, seeds: &mut Vec<Seed>) {
+        let Some(file) = self.file(path) else { return };
+        let name = match (&u.alias, u.glob) {
+            (_, true) => None,
+            (Some(alias), _) => Some(alias.as_str()),
+            (None, _) => u.path.rsplit("::").next(),
+        };
+        let name = name.map(|n| n.strip_prefix("r#").unwrap_or(n));
+        let modules = &self.world.laid.modules;
+        let layout = self.layout();
+        // The files where the import is seen.
+        let mut files: Vec<u32> = Vec::new();
+        let crates: Vec<u32> = self.crates_of(file).collect();
+        if u.vis.is_empty() {
+            // The modules under the file's, in each crate.
+            let from = self.roots.partition_point(|r| r.0 < file);
+            let mine = self.roots[from..].iter().take_while(|r| r.0 == file);
+            let mut under: Vec<u32> = mine.map(|r| r.1).collect();
+            let mut next = 0;
+            while next < under.len() {
+                let kids = modules.iter().enumerate();
+                let kids = kids.filter(|(_, k)| k.parent == under[next] && k.decl.file != NONE);
+                let kids = kids.map(|(i, _)| i as u32);
+                let kids: Vec<u32> = kids.filter(|k| !under.contains(k)).collect();
+                under.extend(kids);
+                next += 1;
+            }
+            files.extend(under.iter().map(|&k| modules[k as usize].file));
+            files.push(file);
+        } else {
+            let mut packages: Vec<u32> = Vec::new();
+            if u.vis == "pub" {
+                let of = crates.iter().map(|&c| layout.crates[c as usize].package);
+                let hit = layout.dependents(&of.collect::<Vec<u32>>());
+                packages.extend((0..hit.len() as u32).filter(|&p| hit[p as usize]));
+            }
+            for m in modules {
+                let package = layout.crates[m.krate as usize].package;
+                if crates.contains(&m.krate) || packages.contains(&package) {
+                    files.push(m.file);
+                }
+            }
+            files.push(file);
+        }
+        files.sort_unstable();
+        files.dedup();
+        for f in files {
+            let m = self.marks(f);
+            let sym = match name {
+                Some(n) => match m.sym(n) {
+                    Some(sym) => Some(sym),
+                    None => continue,
+                },
+                None => None,
+            };
+            let mut units: Vec<u32> = match sym {
+                Some(sym) => {
+                    let toks = m.toks_named(sym).iter().map(|t| m.unit_at(t.at));
+                    let docs = m.doc_toks.iter().filter(|d| d.0 == sym).map(|d| d.1);
+                    toks.chain(docs).collect()
+                }
+                None => (0..m.units.len() as u32).collect(),
+            };
+            units.sort_unstable();
+            units.dedup();
+            seeds.extend(units.into_iter().map(|u| Seed {
+                unit: self.global(f, u),
+                why: SeedWhy::Import,
+            }));
+        }
+    }
+}
+
+impl Scoped {
+    pub fn walk(self) -> Cone {
+        let old = Walk::new(&self.sides.old).run(&self.old_seeds);
+        let new = Walk::new(&self.sides.new).run(&self.new_seeds);
+        Cone {
+            scoped: self,
+            old,
+            new,
+        }
+    }
+}
+
+/// What to run of one test target.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum What {
+    /// Every test of the target.
+    All,
+    /// The tests whose name starts with this module path: a macro call there may declare
+    /// tests.
+    Under(String),
+    /// The test of this name, and the tests that an attribute macro makes of it
+    /// (`name::case_1`).
+    Test(String),
+}
+
+/// A target that `cargo test` runs.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Bin {
+    Lib,
+    Bin(String),
+    Test(String),
+    Bench(String),
+    Example(String),
+    /// The documentation tests of the library.
+    Doc,
+}
+
+/// One selected test, group of tests or target.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Pick {
+    pub package: String,
+    pub bin: Bin,
+    pub what: What,
+    pub certain: bool,
+    /// Where the test is, or what selects the target.
+    pub place: String,
+    /// The chain from the test to a change, or the reason.
+    pub reason: String,
+}
+
+/// A package of which everything runs.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Whole {
+    pub package: String,
+    pub reason: String,
+}
+
+pub struct Selection {
+    pub cone: Cone,
+    /// Sorted. A package in `whole` has no picks.
+    pub picks: Vec<Pick>,
+    pub whole: Vec<Whole>,
+    /// Every package of the new revision is selected.
+    pub all: Option<String>,
+}
+
+/// Foreign macros that declare only items whose names their tokens hold, and no tests.
+const PLAIN_MACROS: &[&str] = &[
+    "assert_eq_size",
+    "assert_impl_all",
+    "assert_not_impl_any",
+    "bitflags",
+    "cfg_if",
+    "const_assert",
+    "const_assert_eq",
+    "criterion_group",
+    "criterion_main",
+    "declare_id",
+    "delegate",
+    "lazy_static",
+    "pin_project",
+    "sol",
+    "task_local",
+    "thread_local",
+];
+
+/// The macros of the standard library and of the most common crates that expand to
+/// expressions or statements: none declares a test.
+const STD_MACROS: &[&str] = &[
+    "addr_of",
+    "anyhow",
+    "assert",
+    "assert_eq",
+    "assert_matches",
+    "assert_ne",
+    "bail",
+    "cfg",
+    "column",
+    "compile_error",
+    "concat",
+    "dbg",
+    "debug",
+    "debug_assert",
+    "debug_assert_eq",
+    "debug_assert_ne",
+    "ensure",
+    "env",
+    "eprint",
+    "eprintln",
+    "error",
+    "eyre",
+    "file",
+    "format",
+    "format_args",
+    "include",
+    "include_bytes",
+    "include_str",
+    "info",
+    "join",
+    "json",
+    "line",
+    "matches",
+    "module_path",
+    "option_env",
+    "panic",
+    "pin",
+    "print",
+    "println",
+    "ready",
+    "select",
+    "stringify",
+    "todo",
+    "trace",
+    "try_join",
+    "unimplemented",
+    "unreachable",
+    "vec",
+    "warn",
+    "write",
+    "writeln",
+];
+
+/// The identifiers in the tokens of a macro that make it one that may declare tests.
+const TEST_WORDS: &[&str] = &[
+    "test",
+    "bench",
+    "rstest",
+    "test_case",
+    "proptest",
+    "quickcheck",
+];
+
+/// Macros that build names: what they declare is not written in their tokens.
+const NAME_MACROS: &[&str] = &["paste", "concat_idents", "seq", "duplicate", "item"];
+
+/// What a macro call may do that its tokens do not show.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct MacroTraits {
+    /// It may declare tests.
+    tests: bool,
+    /// It may declare items under names that are not written: a macro of another crate
+    /// that is not known, or one that builds names.
+    names: bool,
+}
+
+impl Side {
+    /// What the macro call `unit` may do: from its own tokens, and from the definitions of
+    /// its macro in the repository.
+    fn macro_call(&self, unit: u32) -> MacroTraits {
+        let (file, local) = self.place(unit);
+        let m = self.marks(file);
+        let u = &m.units[local as usize];
+        let name = if u.name == NONE { "" } else { m.name(u.name) };
+        let mut seen = Vec::new();
+        let mut traits = self.macro_named(name, &mut seen);
+        self.macro_tokens(unit, &mut seen, &mut traits);
+        traits
+    }
+
+    /// Adds what the tokens of a macro call or definition show.
+    fn macro_tokens(&self, unit: u32, seen: &mut Vec<String>, traits: &mut MacroTraits) {
+        let (file, local) = self.place(unit);
+        let m = self.marks(file);
+        let u = &m.units[local as usize];
+        for t in m.toks.iter().filter(|t| t.at >= u.start && t.at < u.end) {
+            let text = m.name(t.name);
+            traits.tests |= TEST_WORDS.contains(&text);
+            if t.flags & marks::BANG != 0 {
+                traits.names |= NAME_MACROS.contains(&text);
+                traits.tests |= self.macro_named(text, seen).tests;
+            }
+        }
+    }
+
+    /// What the macros named `name` may do. A name with no definition in the repository
+    /// that is not a known macro may do anything.
+    fn macro_named(&self, name: &str, seen: &mut Vec<String>) -> MacroTraits {
+        let mut traits = MacroTraits::default();
+        if STD_MACROS.contains(&name) || PLAIN_MACROS.contains(&name) {
+            return traits;
+        }
+        if seen.iter().any(|s| s == name) {
+            return traits;
+        }
+        seen.push(name.to_string());
+        let hash = id_hash(name);
+        let from = self.definers.partition_point(|d| d.0 < hash);
+        let named = self.definers[from..].iter().take_while(|d| d.0 == hash);
+        let defs: Vec<u32> = named
+            .map(|d| d.1)
+            .filter(|&d| {
+                let (u, m) = (self.unit(d), self.marks(self.place(d).0));
+                u.kind == UnitKind::MacroDef && u.name != NONE && m.name(u.name) == name
+            })
+            .collect();
+        if defs.is_empty() {
+            return MacroTraits {
+                tests: true,
+                names: true,
+            };
+        }
+        for d in defs {
+            self.macro_tokens(d, seen, &mut traits);
+        }
+        traits
+    }
+
+    /// The chain of units from `unit` to a change, as text.
+    pub fn chain_text(&self, reached: &Reached, unit: u32) -> String {
+        let mut parts = Vec::new();
+        let mut at = unit;
+        while parts.len() < 32 {
+            parts.push(self.unit_path(at));
+            match reached.next[at as usize] {
+                NONE => return parts.join(" -> "),
+                next => at = next,
+            }
+        }
+        parts.push("..".to_string());
+        parts.join(" -> ")
+    }
+
+    /// Adds the picks of the units that one side's walk reached, and the widenings of the
+    /// reached units that select packages.
+    fn pick(
+        &self,
+        reached: &Reached,
+        new_side: bool,
+        picks: &mut Vec<Pick>,
+        widened: &mut Vec<(Widen, Reach, bool)>,
+    ) {
+        let layout = self.layout();
+        // The packages with a binary whose `main` is reached, each with that `main`: their
+        // integration tests can run the binary.
+        let mut runs: Vec<(u32, u32)> = Vec::new();
+        // The packages that a reached build script or procedural macro has widened.
+        let mut built: Vec<u32> = Vec::new();
+        for unit in 0..self.units() {
+            let level = reached.level[unit as usize];
+            if level == Level::No {
+                continue;
+            }
+            let (file, local) = self.place(unit);
+            let m = self.marks(file);
+            let u = &m.units[local as usize];
+            let path = &self.world.files()[file as usize].path;
+            let crates: Vec<(u32, Vec<String>)> = self.module_paths(file);
+            if u.flags & marks::STARTUP != 0 {
+                let w = Widen::Startup(self.unit_path(unit));
+                widened.push((w, self.reach_of(path), new_side));
+            }
+            let mut tests = u.flags & marks::TEST != 0;
+            if u.kind == UnitKind::MacroCall {
+                let traits = self.macro_call(unit);
+                tests |= traits.tests;
+                if traits.names {
+                    let w = Widen::Foreign(self.unit_path(unit));
+                    widened.push((w, self.reach_of(path), new_side));
+                }
+            }
+            for (krate, _) in &crates {
+                let c = &layout.crates[*krate as usize];
+                let builds =
+                    c.kind == TargetKind::Build || layout.packages[c.package as usize].proc_macro;
+                if builds && !built.contains(&c.package) {
+                    built.push(c.package);
+                    let w = Widen::Builds(self.unit_path(unit));
+                    widened.push((w, Reach::Dependents(c.package), new_side));
+                }
+            }
+            let main = u.kind == UnitKind::Fn
+                && u.parent == 0
+                && u.name != NONE
+                && m.name(u.name) == "main";
+            let doc = u.kind == UnitKind::Doc;
+            let code = matches!(u.kind, UnitKind::Fn | UnitKind::MacroCall);
+            // A test in a file that no crate holds has no name to select it by.
+            if crates.is_empty() && (tests || doc) {
+                let w = Widen::NoCrate(path.clone());
+                widened.push((w, self.reach_of(path), new_side));
+                continue;
+            }
+            let mut reason = self.chain_text(reached, unit);
+            if !new_side {
+                reason = format!("before the change: {reason}");
+            }
+            for (krate, modules) in &crates {
+                let c = &layout.crates[*krate as usize];
+                let bin = match c.kind {
+                    TargetKind::Lib => Bin::Lib,
+                    TargetKind::Bin => Bin::Bin(c.target.clone()),
+                    TargetKind::Test => Bin::Test(c.target.clone()),
+                    TargetKind::Bench => Bin::Bench(c.target.clone()),
+                    TargetKind::Example => Bin::Example(c.target.clone()),
+                    TargetKind::Build => continue,
+                };
+                let mut push = |bin: Bin, what: What| {
+                    picks.push(Pick {
+                        package: layout.packages[c.package as usize].name.clone(),
+                        bin,
+                        what,
+                        certain: level == Level::Certain,
+                        place: format!("{path}:{}", m.line(u.name_at)),
+                        reason: reason.clone(),
+                    })
+                };
+                let under = || {
+                    let mut name = modules.clone();
+                    name.extend(self.inline_mods(unit));
+                    name
+                };
+                match c.kind {
+                    TargetKind::Bin if main && c.root == *path => runs.push((c.package, unit)),
+                    // A target with a `main` of its own runs as a whole, and so does a
+                    // bench: its functions are not tests with names.
+                    TargetKind::Test if main && c.root == *path => push(bin.clone(), What::All),
+                    TargetKind::Bench if code => push(bin.clone(), What::All),
+                    _ => {}
+                }
+                if doc && c.kind == TargetKind::Lib {
+                    let mut name = modules.clone();
+                    name.extend(self.doc_scope(unit));
+                    push(Bin::Doc, What::Under(name.join("::")));
+                }
+                if !tests {
+                    continue;
+                }
+                let mut name = under();
+                match u.kind {
+                    UnitKind::Fn | UnitKind::Mod => {
+                        name.push(m.name(u.name).to_string());
+                        let name = name.join("::");
+                        push(
+                            bin,
+                            match u.kind {
+                                UnitKind::Fn => What::Test(name),
+                                _ => What::Under(name),
+                            },
+                        )
+                    }
+                    // An impl or a macro call: the tests of the module around it.
+                    _ => push(bin, What::Under(name.join("::"))),
+                }
+            }
+        }
+        runs.sort_unstable();
+        runs.dedup_by_key(|r| r.0);
+        for (package, unit) in runs {
+            let tests = layout.crates.iter().filter(|c| c.package == package);
+            for c in tests.filter(|c| c.kind == TargetKind::Test) {
+                picks.push(Pick {
+                    package: layout.packages[package as usize].name.clone(),
+                    bin: Bin::Test(c.target.clone()),
+                    what: What::All,
+                    certain: false,
+                    place: c.root.clone(),
+                    reason: format!(
+                        "an integration test can run the binary: {}",
+                        self.chain_text(reached, unit)
+                    ),
+                });
+            }
+        }
+    }
+}
+
+impl Cone {
+    /// Picks the tests that reach a change, on either side, and the packages that a
+    /// widening selects.
+    pub fn select(self) -> Selection {
+        let sides = &self.scoped.sides;
+        let mut picks: Vec<Pick> = Vec::new();
+        let mut whole: Vec<Whole> = Vec::new();
+        let mut all: Option<String> = None;
+        let mut widened = self.scoped.widened.clone();
+        sides.old.pick(&self.old, false, &mut picks, &mut widened);
+        sides.new.pick(&self.new, true, &mut picks, &mut widened);
+        widened.sort();
+        widened.dedup();
+        for (widen, reach, new_side) in &widened {
+            let layout = if *new_side { &sides.new } else { &sides.old }.layout();
+            match reach {
+                Reach::All => {
+                    all.get_or_insert_with(|| widen.text());
+                }
+                Reach::Dependents(p) => {
+                    let hit = layout.dependents(&[*p]);
+                    for (i, _) in hit.iter().enumerate().filter(|(_, h)| **h) {
+                        whole.push(Whole {
+                            package: layout.packages[i].name.clone(),
+                            reason: widen.text(),
+                        });
+                    }
+                }
+            }
+        }
+        // Only what the new revision has can run.
+        let new = sides.new.layout();
+        let target = |p: &Pick| {
+            new.crates.iter().any(|c| {
+                new.packages[c.package as usize].name == p.package
+                    && match &p.bin {
+                        Bin::Doc | Bin::Lib => c.kind == TargetKind::Lib,
+                        Bin::Bin(n) => c.kind == TargetKind::Bin && &c.target == n,
+                        Bin::Test(n) => c.kind == TargetKind::Test && &c.target == n,
+                        Bin::Bench(n) => c.kind == TargetKind::Bench && &c.target == n,
+                        Bin::Example(n) => c.kind == TargetKind::Example && &c.target == n,
+                    }
+            })
+        };
+        whole.retain(|w| new.packages.iter().any(|p| p.name == w.package));
+        whole.sort();
+        whole.dedup_by(|b, a| a.package == b.package);
+        picks.retain(|p| target(p) && !whole.iter().any(|w| w.package == p.package));
+        // One pick per test, a certain one before a possible one; a whole target and a
+        // module before the tests that they hold.
+        picks.sort_by(|a, b| {
+            (&a.package, &a.bin, &a.what, !a.certain).cmp(&(&b.package, &b.bin, &b.what, !b.certain))
+        });
+        picks.dedup_by(|b, a| (&a.package, &a.bin, &a.what) == (&b.package, &b.bin, &b.what));
+        let mut kept: Vec<Pick> = Vec::new();
+        for p in picks {
+            let covered = kept.iter().any(|k| {
+                (&k.package, &k.bin) == (&p.package, &p.bin)
+                    && match (&k.what, &p.what) {
+                        (What::All, _) => true,
+                        (What::Under(m), What::Under(n) | What::Test(n)) => {
+                            m.is_empty() || n == m || n.starts_with(&format!("{m}::"))
+                        }
+                        _ => false,
+                    }
+            });
+            if !covered {
+                kept.push(p);
+            }
+        }
+        if all.is_some() {
+            kept.clear();
+            whole.clear();
+        }
+        Selection {
+            cone: self,
+            picks: kept,
+            whole,
+            all,
+        }
+    }
+}
+
+impl Bin {
+    /// The flag of `cargo test` that selects the target.
+    fn cargo_flag(&self) -> String {
+        match self {
+            Bin::Lib => "--lib".to_string(),
+            Bin::Doc => "--doc".to_string(),
+            Bin::Bin(n) => format!("--bin {n}"),
+            Bin::Test(n) => format!("--test {n}"),
+            Bin::Bench(n) => format!("--bench {n}"),
+            Bin::Example(n) => format!("--example {n}"),
+        }
+    }
+
+    /// The nextest predicate that selects the target, or `None` for one that nextest does
+    /// not run.
+    fn nextest(&self) -> Option<String> {
+        Some(match self {
+            Bin::Lib => "(kind(=lib) | kind(=proc-macro))".to_string(),
+            Bin::Bin(n) => format!("kind(=bin) & binary(={n})"),
+            Bin::Test(n) => format!("kind(=test) & binary(={n})"),
+            Bin::Example(n) => format!("kind(=example) & binary(={n})"),
+            Bin::Bench(_) | Bin::Doc => return None,
+        })
+    }
+
+    pub fn text(&self) -> String {
+        match self {
+            Bin::Lib => "lib".to_string(),
+            Bin::Doc => "doc".to_string(),
+            Bin::Bin(n) => format!("bin {n}"),
+            Bin::Test(n) => format!("test {n}"),
+            Bin::Bench(n) => format!("bench {n}"),
+            Bin::Example(n) => format!("example {n}"),
+        }
+    }
+}
+
+impl Selection {
+    /// A nextest filter expression for the selection: `cargo nextest run -E '<this>'`.
+    /// Nextest runs no documentation tests and no benches; [`Selection::cargo`] has those.
+    pub fn nextest(&self) -> String {
+        if self.all.is_some() {
+            return "all()".to_string();
+        }
+        let mut terms: Vec<String> = self
+            .whole
+            .iter()
+            .map(|w| format!("package(={})", w.package))
+            .collect();
+        for p in &self.picks {
+            let Some(bin) = p.bin.nextest() else { continue };
+            let test = match &p.what {
+                What::All => String::new(),
+                What::Under(m) if m.is_empty() => String::new(),
+                What::Under(m) => format!(" & test(/^{m}::/)"),
+                What::Test(n) => format!(" & (test(={n}) | test(/^{n}::/))"),
+            };
+            terms.push(format!("(package(={}) & {bin}{test})", p.package));
+        }
+        match terms.is_empty() {
+            true => "none()".to_string(),
+            false => terms.join(" | "),
+        }
+    }
+
+    /// The `cargo` commands that run the selection: per package, one for the targets that
+    /// run as a whole, one for the tests by name, one for the documentation tests, and one
+    /// per bench. A name filter of `cargo test` matches any test that contains it.
+    pub fn cargo(&self) -> Vec<String> {
+        if self.all.is_some() {
+            return vec!["cargo test --workspace".to_string()];
+        }
+        let mut out: Vec<String> = self
+            .whole
+            .iter()
+            .map(|w| format!("cargo test -p {}", w.package))
+            .collect();
+        for group in self.picks.chunk_by(|a, b| a.package == b.package) {
+            let package = &group[0].package;
+            // `(whole targets, targets with filters, filters)` for the tests, then the same
+            // for the documentation tests.
+            let mut runs = [(Vec::new(), Vec::new(), Vec::new()), Default::default()];
+            for p in group {
+                let filter = match &p.what {
+                    What::All => None,
+                    What::Under(m) if m.is_empty() => None,
+                    What::Under(m) => Some(format!("{m}::")),
+                    What::Test(n) => Some(n.clone()),
+                };
+                if let Bin::Bench(_) = p.bin {
+                    out.push(format!("cargo bench -p {package} {}", p.bin.cargo_flag()));
+                    continue;
+                }
+                let run = &mut runs[usize::from(p.bin == Bin::Doc)];
+                let flag = p.bin.cargo_flag();
+                match filter {
+                    None => run.0.push(flag),
+                    Some(f) => {
+                        run.1.push(flag);
+                        run.2.push(f);
+                    }
+                }
+            }
+            for (mut whole, mut flags, mut filters) in runs {
+                whole.dedup();
+                flags.retain(|f| !whole.contains(f));
+                flags.dedup();
+                filters.sort_unstable();
+                filters.dedup();
+                if !whole.is_empty() {
+                    out.push(format!("cargo test -p {package} {}", whole.join(" ")));
+                }
+                if !flags.is_empty() {
+                    let filters: Vec<String> = filters.iter().map(|f| format!("'{f}'")).collect();
+                    out.push(format!(
+                        "cargo test -p {package} {} -- {}",
+                        flags.join(" "),
+                        filters.join(" ")
+                    ));
+                }
+            }
+        }
+        out
+    }
+}
+
+/// How a unit reaches the next one, as text.
+pub fn step_text(side: &Side, unit: u32, step: Step) -> String {
+    let (file, _) = side.place(unit);
+    let m = side.marks(file);
+    let path = &side.world.files()[file as usize].path;
+    match step {
+        Step::Seed => "changed".to_string(),
+        Step::Exact(at) => format!("resolved at {path}:{}", m.line(at)),
+        Step::Name(at, reason) => {
+            format!("by name at {path}:{} ({})", m.line(at), reason.as_str())
+        }
+        Step::Implicit => "the header of a trait impl names it".to_string(),
+        Step::Generated => "the tokens of a macro call name it".to_string(),
+        Step::Inside => "its impl or trait".to_string(),
+        Step::Exported => "an exported name".to_string(),
+    }
+}
