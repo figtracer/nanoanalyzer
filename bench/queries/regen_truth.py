@@ -27,70 +27,8 @@ import subprocess
 import sys
 from collections import defaultdict
 
-
-def varint(b, i):
-    r = s = 0
-    while True:
-        c = b[i]
-        i += 1
-        r |= (c & 0x7F) << s
-        if c < 0x80:
-            return r, i
-        s += 7
-
-
-def fields(b):
-    """Protobuf fields of a message as `(number, wire type, value)`."""
-    i = 0
-    while i < len(b):
-        key, i = varint(b, i)
-        f, wt = key >> 3, key & 7
-        if wt == 0:
-            v, i = varint(b, i)
-        elif wt == 2:
-            n, i = varint(b, i)
-            v, i = b[i:i + n], i + n
-        elif wt == 1:
-            v, i = b[i:i + 8], i + 8
-        elif wt == 5:
-            v, i = b[i:i + 4], i + 4
-        else:
-            raise ValueError(f"wire type {wt}")
-        yield f, wt, v
-
-
-def packed(v):
-    out, i = [], 0
-    while i < len(v):
-        x, i = varint(v, i)
-        out.append(x)
-    return out
-
-
-def read_scip(path):
-    """Documents of a SCIP index as `(relative path, [(symbol, 0-based line, roles)])`."""
-    with open(path, "rb") as f:
-        data = f.read()
-    docs = []
-    for f, _, v in fields(data):
-        if f != 2:  # Index.documents
-            continue
-        rel, occs = "", []
-        for g, wt, w in fields(v):
-            if g == 1:  # Document.relative_path
-                rel = w.decode()
-            elif g == 2:  # Document.occurrences
-                rng, sym, roles = [], "", 0
-                for h, hwt, x in fields(w):
-                    if h == 1:
-                        rng += packed(x) if hwt == 2 else [x]
-                    elif h == 2:
-                        sym = x.decode()
-                    elif h == 3:
-                        roles = x
-                occs.append((sym, rng[0], roles))
-        docs.append((rel, occs))
-    return docs
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import benchlib  # noqa: E402
 
 
 def qualified(symbol, name):
@@ -120,11 +58,11 @@ def main():
         scip = os.path.abspath(f"{args.repo}-{rev[:10]}.scip")
         subprocess.run([args.rust_analyzer, "scip", ".", "--output", scip], check=True,
                        cwd=args.checkout)
-    docs = read_scip(scip)
+    docs = benchlib.read_scip(scip)
 
     occ, defs = defaultdict(set), defaultdict(set)
-    for rel, occs in docs:
-        for sym, line, roles in occs:
+    for rel, occs, _ in docs:
+        for sym, (line, _, _, _), roles in occs:
             if not sym or sym.startswith("local "):
                 continue
             occ[sym].add((rel, line + 1))
@@ -156,7 +94,7 @@ def main():
     with open(args.out, "w") as f:
         f.write("{\n")
         f.write(f' "repo": {c(args.repo)},\n "rev": {c(rev)},\n')
-        f.write(f' "indexed_files": {c(sorted(rel for rel, _ in docs))},\n "identifiers": [\n')
+        f.write(f' "indexed_files": {c(sorted(rel for rel, _, _ in docs))},\n "identifiers": [\n')
         f.write(",\n".join("  " + c(x) for x in out))
         f.write("\n ]\n}\n")
     print(f"wrote {args.out}: {len(out)} identifiers at {rev}")
