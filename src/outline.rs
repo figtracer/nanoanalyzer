@@ -677,10 +677,23 @@ impl Builder {
                 }
                 ast::Item::ExternBlock(it) => {
                     // Extern blocks are transparent: their items belong to the enclosing module.
+                    // Each item's signature starts with the block's header, such as
+                    // `extern "C"`, and its attribute hash covers the block's attributes, so an
+                    // item moved to a block with another ABI or `#[link]` is a change.
                     let Some(list) = it.extern_item_list() else {
                         continue;
                     };
+                    let block = it.syntax();
+                    let header = signature(block, body_start(block, Kind::Mod));
+                    let mut attrs = TokenHasher::default();
+                    for attr in block.descendants().filter(|n| is_attr(n.kind())) {
+                        if attr_of(&attr, block) {
+                            hash_tokens(&mut attrs, &NodeOrToken::Node(attr));
+                        }
+                    }
+                    let attrs = attrs.finish();
                     for ext in list.extern_items() {
+                        let (items, defs) = (self.out.items.len(), self.out.defs.len());
                         match ext {
                             ast::ExternItem::Fn(it) => self.named(Kind::Fn, &it, container),
                             ast::ExternItem::Static(it) => self.named(Kind::Static, &it, container),
@@ -688,6 +701,17 @@ impl Builder {
                                 self.named(Kind::Type, &it, container)
                             }
                             ast::ExternItem::MacroCall(_) => {}
+                        }
+                        for it in &mut self.out.items[items..] {
+                            it.signature = format!("{header} {}", it.signature);
+                            let mut h = blake3::Hasher::new();
+                            h.update(&attrs);
+                            h.update(&it.attr_hash);
+                            it.attr_hash =
+                                h.finalize().as_bytes()[..16].try_into().expect("16 bytes");
+                        }
+                        for d in &mut self.out.defs[defs..] {
+                            d.signature = format!("{header} {}", d.signature);
                         }
                     }
                 }

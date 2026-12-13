@@ -81,6 +81,8 @@ line, signature and first doc line. An unnamed `const _` is listed under the nam
 attribute and doc comment tokens. The container path has inline modules, `Type` for an inherent
 impl, `<Type as Trait>` for a trait impl, and the trait for trait items. The signature is the
 header without its body, normalized so that one-line and multi-line layouts give the same text.
+The signature of an item of an extern block starts with the block's header, such as
+`extern "C"`, and its attribute hash covers the block's attributes, such as `#[link]`.
 The attribute hash also covers the attributes and doc comments of fields and variants, and the
 inner attributes of an item list, so a doc edit on a field is not a body change. A trailing
 comma before a closing bracket or the `>` of a generic list is not hashed, so rustfmt's
@@ -193,7 +195,11 @@ the exact name sets of its subdirectories, so each node has a name record beside
   `#[cfg]` variants of one function, match by attributes and body first, then by order. Items
   left over then match with generic arguments removed from the key, so `impl Foo` and
   `impl<T> Foo<T>` are one impl. This can also pair `impl Foo<A>` with `impl Foo<B>` when one
-  replaces the other.
+  replaces the other. Containers pair before their items, and an item pairs only with one in
+  the same container: in the containers that paired, or in two with the same kind, name,
+  signature and attributes, as when an impl is split in two. So a method moved from
+  `impl<T> Foo<T>` to `impl Foo<u8>`, or a function moved between the `#[cfg]` variants of a
+  module, is a removal and an addition.
 - A renamed item is a removal and an addition. In a split, only the new file with the largest
   share of the old file's item names is paired with it, and a file is paired only with an
   added file.

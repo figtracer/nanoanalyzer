@@ -945,7 +945,7 @@ fn sides<S: ObjectSource>(
 /// ones, so an item moved into a macro call is not a removal. Items that share a key match by content first, then by order.
 /// Items left over then match by the same key without generic arguments, so `impl Foo` and
 /// `impl<T> Foo<T>` are one impl with a changed signature.
-pub fn diff_outlines(old: &Outline, new: &Outline) -> Vec<Change> {
+pub fn diff_outlines<'a>(old: &'a Outline, new: &'a Outline) -> Vec<Change> {
     // Groups in order: use edges removed, use edges added, use edges changed, items removed (by
     // old line), items added and items changed (by new line).
     let mut out: Vec<(u8, u32, Change)> = Vec::new();
@@ -967,24 +967,82 @@ pub fn diff_outlines(old: &Outline, new: &Outline) -> Vec<Change> {
             ));
         }
     };
-    let [old_items, new_items] = [old, new].map(|o| {
-        o.items
-            .iter()
-            .chain(&o.generated)
-            .filter(|it| it.kind != Kind::Use)
-            .collect::<Vec<_>>()
-    });
-    let exact = |it: &Item| (it.container.clone(), it.kind, it.name.clone());
-    let (old_left, new_left) = pair_groups(old_items, new_items, exact, ITEM_PASSES, &mut changed);
-    let loose = |it: &Item| {
-        let container: Vec<String> = it.container.iter().map(|s| strip_generics(s)).collect();
-        (container, it.kind, strip_generics(&it.name))
-    };
-    let (old_left, new_left) = pair_groups(old_left, new_left, loose, ITEM_PASSES, &mut changed);
-    for it in old_left {
+    // Two impls of one type, or `#[cfg]` variants of a module, give their items the same
+    // container path, and an item moved from one to the other changes its bounds or its cfg. So
+    // items pair only when their containers are the same: paired with each other, or with the
+    // same header (kind, name, signature and attributes) in the same container, as when an
+    // impl is split in two. Containers pair first, by depth.
+    let [old_items, new_items] =
+        [old, new].map(|o| o.items.iter().chain(&o.generated).collect::<Vec<_>>());
+    let [old_parents, new_parents] = [&old_items, &new_items].map(|items| parents(items));
+    let mut ids = Containers::default();
+    let mut old_ids = vec![0; old_items.len()];
+    let mut new_ids = vec![0; new_items.len()];
+    // The old partner of each new item.
+    let mut partner: Vec<Option<usize>> = vec![None; new_items.len()];
+    let (mut removed, mut added) = (Vec::new(), Vec::new());
+    let depths = old_items
+        .iter()
+        .chain(&new_items)
+        .map(|it| it.container.len())
+        .max()
+        .unwrap_or(0);
+    for depth in 0..=depths {
+        let nodes = |items: &[&'a Item], parents: &[Option<usize>], ids: &[usize]| {
+            items
+                .iter()
+                .enumerate()
+                .filter(|(_, it)| it.kind != Kind::Use && it.container.len() == depth)
+                .map(|(i, &item)| Node {
+                    index: i,
+                    item,
+                    parent: Containers::of(depth, parents[i], ids),
+                })
+                .collect::<Vec<_>>()
+        };
+        let old_nodes = nodes(&old_items, &old_parents, &old_ids);
+        let new_nodes = nodes(&new_items, &new_parents, &new_ids);
+        let mut paired = |o: &Node, n: &Node| {
+            changed(o.item, n.item);
+            partner[n.index] = Some(o.index);
+        };
+        let exact = |n: &Node| {
+            (
+                n.parent,
+                n.item.container.clone(),
+                n.item.kind,
+                n.item.name.clone(),
+            )
+        };
+        let (old_left, new_left) = pair_groups(
+            old_nodes.iter().collect(),
+            new_nodes.iter().collect(),
+            exact,
+            NODE_PASSES,
+            &mut paired,
+        );
+        let loose = |n: &Node| {
+            let it = n.item;
+            let container: Vec<String> = it.container.iter().map(|s| strip_generics(s)).collect();
+            (n.parent, container, it.kind, strip_generics(&it.name))
+        };
+        let (old_left, new_left) = pair_groups(old_left, new_left, loose, NODE_PASSES, &mut paired);
+        removed.extend(old_left.into_iter().map(|n| n.item));
+        added.extend(new_left.into_iter().map(|n| n.item));
+        for n in &old_nodes {
+            old_ids[n.index] = ids.id(n.parent, n.item);
+        }
+        for n in &new_nodes {
+            new_ids[n.index] = match partner[n.index] {
+                Some(o) => old_ids[o],
+                None => ids.id(n.parent, n.item),
+            };
+        }
+    }
+    for it in removed {
         out.push((3, it.line, Change::Removed(it.clone())));
     }
-    for it in new_left {
+    for it in added {
         out.push((4, it.line, Change::Added(it.clone())));
     }
 
@@ -1016,18 +1074,49 @@ pub fn diff_outlines(old: &Outline, new: &Outline) -> Vec<Change> {
     }
 
     // Edges with the same path pair by visibility and attributes first, then by order, so
-    // `#[cfg]` variants of one import pair with themselves.
-    let key = |u: &UseEdge| (u.container.clone(), u.path.clone(), u.alias.clone(), u.glob);
-    let passes: &[fn(&UseEdge, &UseEdge) -> bool] = &[
-        |a, b| a.vis == b.vis && a.attr_hash == b.attr_hash,
+    // `#[cfg]` variants of one import pair with themselves. As items, they pair only when the
+    // modules that hold them paired.
+    let edges = |o: &'a Outline, items: &[&Item], parents: &[Option<usize>], ids: &[usize]| {
+        let mut use_items: BTreeMap<(&[String], u32), usize> = BTreeMap::new();
+        for (i, it) in items.iter().enumerate() {
+            if it.kind == Kind::Use && !it.generated {
+                use_items
+                    .entry((it.container.as_slice(), it.line))
+                    .or_insert(i);
+            }
+        }
+        o.uses
+            .iter()
+            .map(|u| {
+                let parent = use_items
+                    .get(&(u.container.as_slice(), u.line))
+                    .and_then(|&i| parents[i]);
+                (Containers::of(u.container.len(), parent, ids), u)
+            })
+            .collect::<Vec<_>>()
+    };
+    let old_edges = edges(old, &old_items, &old_parents, &old_ids);
+    let new_edges = edges(new, &new_items, &new_parents, &new_ids);
+    type EdgeNode<'e> = (usize, &'e UseEdge);
+    let key = |(p, u): &EdgeNode| {
+        (
+            *p,
+            u.container.clone(),
+            u.path.clone(),
+            u.alias.clone(),
+            u.glob,
+        )
+    };
+    let passes: &[fn(&EdgeNode, &EdgeNode) -> bool] = &[
+        |a, b| a.1.vis == b.1.vis && a.1.attr_hash == b.1.attr_hash,
         |_, _| true,
     ];
     let (old_left, new_left) = pair_groups(
-        old.uses.iter().collect(),
-        new.uses.iter().collect(),
+        old_edges.iter().collect(),
+        new_edges.iter().collect(),
         key,
         passes,
-        |o, n| {
+        |(_, o), (_, n)| {
             let signature = o.vis != n.vis;
             let attrs = o.attr_hash != n.attr_hash;
             if signature || attrs {
@@ -1035,8 +1124,8 @@ pub fn diff_outlines(old: &Outline, new: &Outline) -> Vec<Change> {
                     2,
                     n.line,
                     Change::UseChanged {
-                        old: o.clone(),
-                        new: n.clone(),
+                        old: (*o).clone(),
+                        new: (*n).clone(),
                         signature,
                         attrs,
                     },
@@ -1044,15 +1133,128 @@ pub fn diff_outlines(old: &Outline, new: &Outline) -> Vec<Change> {
             }
         },
     );
-    for u in old_left {
-        out.push((0, u.line, Change::UseRemoved(u.clone())));
+    for (_, u) in old_left {
+        out.push((0, u.line, Change::UseRemoved((*u).clone())));
     }
-    for u in new_left {
-        out.push((1, u.line, Change::UseAdded(u.clone())));
+    for (_, u) in new_left {
+        out.push((1, u.line, Change::UseAdded((*u).clone())));
     }
     out.sort_by_key(|(group, line, _)| (*group, *line));
     out.into_iter().map(|(_, _, c)| c).collect()
 }
+
+/// An item of one side of a diff, with the id of the container that holds it.
+struct Node<'a> {
+    index: usize,
+    item: &'a Item,
+    parent: usize,
+}
+
+/// Ids of containers for [`diff_outlines`]: `0` for the file, `1` for a container not found,
+/// and one id for each header (kind, name, signature and attributes) in a container. A new
+/// container that paired takes the id of its old partner.
+#[derive(Default)]
+struct Containers {
+    ids: BTreeMap<(usize, Kind, String, String, [u8; 16]), usize>,
+}
+
+impl Containers {
+    /// The id of the container that holds an item at `depth`, given its parent's index.
+    fn of(depth: usize, parent: Option<usize>, ids: &[usize]) -> usize {
+        match parent {
+            None if depth == 0 => 0,
+            None => 1,
+            Some(p) => ids[p],
+        }
+    }
+
+    /// The id of `item` as a container inside the container `parent`.
+    fn id(&mut self, parent: usize, item: &Item) -> usize {
+        let next = self.ids.len() + 2;
+        *self
+            .ids
+            .entry((
+                parent,
+                item.kind,
+                item.name.clone(),
+                item.signature.clone(),
+                item.attr_hash,
+            ))
+            .or_insert(next)
+    }
+}
+
+/// The index of the `mod`, `impl` or `trait` that holds each item of `items`, the written
+/// items of an outline and then its generated ones. A written item is inside its container's
+/// span. The items one macro call generates share the call's span and come in the order of
+/// the expansion, containers first.
+fn parents(items: &[&Item]) -> Vec<Option<usize>> {
+    let holds = |it: &Item| matches!(it.kind, Kind::Mod | Kind::Impl | Kind::Trait);
+    let fits = |c: &Item, it: &Item| {
+        holds(c)
+            && c.container.len() + 1 == it.container.len()
+            && it.container.starts_with(&c.container)
+    };
+    let mut out = vec![None; items.len()];
+    let mut open: Vec<usize> = Vec::new();
+    let written: Vec<usize> = (0..items.len())
+        .filter(|&i| !items[i].generated && holds(items[i]))
+        .collect();
+    let mut call = None;
+    let mut generated: BTreeMap<usize, usize> = BTreeMap::new();
+    for (i, &it) in items.iter().enumerate() {
+        let depth = it.container.len();
+        if !it.generated {
+            while open.last().is_some_and(|&j| items[j].end <= it.start) {
+                open.pop();
+            }
+            out[i] = open
+                .last()
+                .copied()
+                .filter(|&j| depth > 0 && fits(items[j], it));
+            if holds(it) {
+                open.push(i);
+            }
+            continue;
+        }
+        if call != Some((it.start, it.end)) {
+            call = Some((it.start, it.end));
+            generated.clear();
+        }
+        out[i] = match depth.checked_sub(1) {
+            None => None,
+            Some(d) => generated
+                .get(&d)
+                .copied()
+                .filter(|&j| fits(items[j], it))
+                .or_else(|| {
+                    // The innermost written container around the call.
+                    written
+                        .iter()
+                        .copied()
+                        .filter(|&j| {
+                            items[j].start <= it.start
+                                && it.end <= items[j].end
+                                && fits(items[j], it)
+                        })
+                        .max_by_key(|&j| items[j].start)
+                }),
+        };
+        if holds(it) {
+            generated.retain(|&d, _| d < depth);
+            generated.insert(depth, i);
+        }
+    }
+    out
+}
+
+const NODE_PASSES: &[fn(&Node, &Node) -> bool] = &[
+    |a, b| ITEM_PASSES[0](a.item, b.item),
+    |a, b| ITEM_PASSES[1](a.item, b.item),
+    |a, b| ITEM_PASSES[2](a.item, b.item),
+    |a, b| ITEM_PASSES[3](a.item, b.item),
+    |a, b| ITEM_PASSES[4](a.item, b.item),
+];
 
 /// How items that share a key are paired: same attributes, body and signature, then same
 /// attributes and body, same attributes, same body, and last by order. So a `#[cfg]` variant
