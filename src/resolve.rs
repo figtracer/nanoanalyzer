@@ -3,6 +3,12 @@
 //! the crates of the repository, or the answer is [`Outcome::Unknown`] with a reason. There is
 //! no guess by name.
 //!
+//! A method call resolves where the syntax gives the type of its receiver: a declared type, a
+//! constructor, the written return type of a call, a field, a pattern on an `Option` or a
+//! `Result`, the item of a loop, or the bounds of a generic parameter. [`Type`] is that type,
+//! and [`Resolver::method_on`] looks the method up as rustc does: inherent, then trait, then
+//! through `Deref`.
+//!
 //! The world is built in three states, each a type: [`Loaded`] (files, facts, crates),
 //! [`Laid`] (module tree) and [`World`] (impl index). A path walk is a state machine too: a
 //! [`Step`] is where the walk stands after a segment, and [`Resolver::member`] takes a step
@@ -12,8 +18,8 @@ use std::io;
 
 use crate::{
     facts::{
-        ABSOLUTE, CTOR, DYN, Def, Facts, HEAD_BOUND, METHOD, NONE, OPAQUE, OwnerKind, PathRef,
-        Recv, Seg, Site, SiteKind, Use, Vis,
+        ABSOLUTE, ASYNC, CTOR, Def, Expr, ExprKind, Facts, HEAD_BOUND, METHOD, NONE, OPAQUE,
+        OwnerKind, PathRef, Recv, Seg, Site, SiteKind, TyKind, Use, Vis,
     },
     layout::{self, DepTarget, File, Layout, resolve_path},
     outline::Kind,
@@ -133,8 +139,227 @@ enum Step {
     Def(DefId, u32),
     /// A function of a trait, named through the trait: which impl runs is not in the path.
     TraitFn(DefId),
-    External,
+    External(Ext),
     Unknown(Reason),
+}
+
+/// What a name of another crate is, as far as the type of a receiver needs it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ext {
+    Other,
+    /// The `std`, `core` or `alloc` crate, or a module of one.
+    Std,
+    /// Another crate, or a module of one.
+    Dep,
+    /// A type of the standard library that holds its first type argument.
+    Wrap(Wrap),
+    /// `Some`.
+    Some,
+    /// `Ok`.
+    Ok,
+}
+
+impl Ext {
+    /// A name of the standard prelude, or of a module of the standard library.
+    fn std(name: &str) -> Ext {
+        match name {
+            "Option" => Ext::Wrap(Wrap::Option),
+            "Result" => Ext::Wrap(Wrap::Result),
+            "Vec" => Ext::Wrap(Wrap::Vec),
+            "Box" => Ext::Wrap(Wrap::Box),
+            "Rc" => Ext::Wrap(Wrap::Rc),
+            "Arc" => Ext::Wrap(Wrap::Arc),
+            "Pin" => Ext::Wrap(Wrap::Pin),
+            "Some" => Ext::Some,
+            "Ok" => Ext::Ok,
+            _ => Ext::Other,
+        }
+    }
+
+    /// What `name` is inside this.
+    fn member(self, name: &str) -> Ext {
+        match (self, Ext::std(name)) {
+            (Ext::Std, Ext::Other) => Ext::Std,
+            (Ext::Std, item) => item,
+            // A `Result` of any crate is the standard one with the error type filled in.
+            (Ext::Dep, Ext::Wrap(Wrap::Result)) => Ext::Wrap(Wrap::Result),
+            (Ext::Dep, _) => Ext::Dep,
+            (Ext::Wrap(Wrap::Option), Ext::Some) => Ext::Some,
+            (Ext::Wrap(Wrap::Result), Ext::Ok) => Ext::Ok,
+            _ => Ext::Other,
+        }
+    }
+}
+
+/// A type that holds one type of interest: its first type argument, or what it points to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Wrap {
+    Ref,
+    Box,
+    Rc,
+    Arc,
+    Pin,
+    Option,
+    Result,
+    Vec,
+    /// A slice or an array.
+    Slice,
+    /// An iterator of the standard library over the type.
+    Iter,
+    /// What a call of an `async fn` gives.
+    Future,
+}
+
+const WRAPS: [Wrap; 11] = [
+    Wrap::Ref,
+    Wrap::Box,
+    Wrap::Rc,
+    Wrap::Arc,
+    Wrap::Pin,
+    Wrap::Option,
+    Wrap::Result,
+    Wrap::Vec,
+    Wrap::Slice,
+    Wrap::Iter,
+    Wrap::Future,
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Core {
+    Unknown,
+    /// A type of another crate without type arguments: it holds no type of the repository.
+    Foreign,
+    /// A struct, enum or union with the module of its definition, or a trait for `Self`
+    /// inside it.
+    Def(DefId, u32),
+    /// Some type with the traits of a [`TyKind::Traits`] row, written at a place.
+    Traits {
+        place: Place,
+        within: u32,
+        ty: u32,
+    },
+}
+
+/// The type of a value: a core inside wrappers. A wrapper takes four bits, the outermost the
+/// lowest, so a type is a plain value and no query allocates for one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Type {
+    core: Core,
+    wraps: u64,
+}
+
+impl Type {
+    const UNKNOWN: Type = Type::of(Core::Unknown);
+
+    const fn of(core: Core) -> Type {
+        Type { core, wraps: 0 }
+    }
+
+    /// Unknown, if the wrappers nest deeper than the bits hold.
+    fn wrap(self, w: Wrap) -> Type {
+        match self.wraps >> 60 {
+            0 => Type {
+                core: self.core,
+                wraps: self.wraps << 4 | (w as u64 + 1),
+            },
+            _ => Type::UNKNOWN,
+        }
+    }
+
+    fn peel(self) -> Option<(Wrap, Type)> {
+        let inner = Type {
+            core: self.core,
+            wraps: self.wraps >> 4,
+        };
+        match self.wraps & 15 {
+            0 => None,
+            w => Some((WRAPS[w as usize - 1], inner)),
+        }
+    }
+
+    fn unref(mut self) -> Type {
+        while let Some((Wrap::Ref, inner)) = self.peel() {
+            self = inner;
+        }
+        self
+    }
+}
+
+/// The methods that a pointer of the standard library or a derive may give a type, so a
+/// method of this name is not looked up in what the type dereferences to.
+const POINTER_METHODS: [&str; 22] = [
+    "as_mut",
+    "as_ref",
+    "borrow",
+    "borrow_mut",
+    "clone",
+    "clone_from",
+    "cmp",
+    "deref",
+    "deref_mut",
+    "eq",
+    "fmt",
+    "get_mut",
+    "get_ref",
+    "hash",
+    "into",
+    "ne",
+    "partial_cmp",
+    "set",
+    "to_owned",
+    "to_string",
+    "try_into",
+    "type_id",
+];
+
+/// How deep the type of a receiver is followed through calls, aliases and dereferences.
+const MAX_TYPE_DEPTH: u32 = 64;
+
+/// The type that a method of the standard library gives on a wrapper `w` of `inner`.
+fn std_method(w: Wrap, inner: Type, whole: Type, name: &str) -> Type {
+    use Wrap::{Iter, Option, Result, Slice, Vec};
+    match (w, name) {
+        (
+            Option | Result,
+            "unwrap" | "expect" | "unwrap_or" | "unwrap_or_else" | "unwrap_or_default"
+            | "unwrap_unchecked",
+        ) => inner,
+        (Option, "get_or_insert" | "get_or_insert_with" | "get_or_insert_default" | "insert") => {
+            inner
+        }
+        (
+            Option,
+            "as_ref" | "as_mut" | "cloned" | "copied" | "take" | "clone" | "or" | "or_else"
+            | "filter" | "replace" | "inspect",
+        ) => whole,
+        (Option, "ok_or" | "ok_or_else") => inner.wrap(Result),
+        (Result, "ok") => inner.wrap(Option),
+        (
+            Result,
+            "as_ref" | "as_mut" | "map_err" | "or_else" | "clone" | "cloned" | "copied" | "inspect"
+            | "inspect_err",
+        ) => whole,
+        (Option | Result | Vec | Slice, "iter" | "iter_mut" | "into_iter") | (Vec, "drain") => {
+            inner.wrap(Iter)
+        }
+        (Vec | Slice, "first" | "last" | "first_mut" | "last_mut") | (Vec, "pop") => {
+            inner.wrap(Option)
+        }
+        (Vec, "clone") | (Vec | Slice, "to_vec") => inner.wrap(Vec),
+        (Vec, "remove" | "swap_remove") => inner,
+        (Vec, "as_slice" | "as_mut_slice") => inner.wrap(Slice),
+        (
+            Iter,
+            "next" | "last" | "next_back" | "nth" | "min" | "max" | "find" | "min_by_key"
+            | "max_by_key" | "min_by" | "max_by" | "peek" | "reduce",
+        ) => inner.wrap(Option),
+        (
+            Iter,
+            "rev" | "skip" | "take" | "filter" | "peekable" | "cloned" | "copied" | "skip_while"
+            | "take_while" | "step_by" | "chain" | "cycle" | "inspect" | "fuse" | "by_ref",
+        ) => whole,
+        _ => Type::UNKNOWN,
+    }
 }
 
 /// The result of a lookup in one scope.
@@ -372,6 +597,7 @@ impl Laid {
             laid: &self,
             impls: &[],
             trait_names: &[],
+            open_methods: &[],
         };
         // The names of the items of every trait and trait impl.
         let mut trait_names: Vec<String> = Vec::new();
@@ -420,6 +646,35 @@ impl Laid {
         }
         impls.sort_unstable_by_key(|i| (i.ty, i.file, i.owner, i.module));
         impls.dedup_by_key(|i| (i.ty, i.file, i.owner));
+        // The functions that a type of another crate can have from the repository: those of
+        // a trait of the repository, and those of an impl for a type that is not of it.
+        let mut placed: Vec<(u32, u32)> = impls.iter().map(|i| (i.file, i.owner)).collect();
+        placed.sort_unstable();
+        let mut open_methods: Vec<String> = Vec::new();
+        for (file, &blob) in self.loaded.blob_of.iter().enumerate() {
+            let facts = &self.loaded.by_blob[blob as usize];
+            let open = |d: &&Def| {
+                let closed = |o: u32| placed.binary_search(&(file as u32, o)).is_ok();
+                d.kind == Kind::Fn
+                    && facts
+                        .owners
+                        .get(d.owner as usize)
+                        .is_some_and(|o| match o.kind {
+                            OwnerKind::Trait => true,
+                            OwnerKind::Impl => o.has_trait && !closed(d.owner),
+                            _ => false,
+                        })
+            };
+            open_methods.extend(
+                facts
+                    .defs
+                    .iter()
+                    .filter(open)
+                    .map(|d| facts.name(d.name).to_string()),
+            );
+        }
+        open_methods.sort_unstable();
+        open_methods.dedup();
         let mut by_trait: Vec<u32> = (0..impls.len() as u32)
             .filter(|&i| impls[i as usize].trait_ != NO_DEF)
             .collect();
@@ -432,6 +687,7 @@ impl Laid {
             by_trait,
             by_decl,
             trait_names,
+            open_methods,
         }
     }
 }
@@ -446,6 +702,9 @@ pub struct World {
     by_decl: Vec<u32>,
     /// The names of the items of every trait and trait impl, sorted.
     trait_names: Vec<String>,
+    /// The names of the functions that a type of another crate can have from the
+    /// repository, sorted.
+    open_methods: Vec<String>,
 }
 
 impl World {
@@ -480,6 +739,7 @@ impl World {
             laid: &self.laid,
             impls: &self.impls,
             trait_names: &self.trait_names,
+            open_methods: &self.open_methods,
         }
     }
 
@@ -670,7 +930,7 @@ struct At<'a> {
     method: Option<&'a Site>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Place {
     module: u32,
     scope: u32,
@@ -691,6 +951,7 @@ struct Resolver<'w> {
     laid: &'w Laid,
     impls: &'w [ImplRow],
     trait_names: &'w [String],
+    open_methods: &'w [String],
 }
 
 impl<'w> Resolver<'w> {
@@ -713,7 +974,7 @@ impl<'w> Resolver<'w> {
             return out.push(Outcome::Unknown(Reason::MacroArgs));
         }
         if let Some(call) = site.method {
-            return out.push(self.method(place, call));
+            return out.push(self.call(place.module, call, 0).0);
         }
         let ns = match site.kind {
             SiteKind::Type => Ns::Type,
@@ -740,7 +1001,11 @@ impl<'w> Resolver<'w> {
         };
         steps.resize(n, tail);
         // `Buf<LEN>`: a name in a generic argument is a type first, then a const.
-        if site.kind == SiteKind::Type && n == 1 && !site.import && tail == Step::External {
+        if site.kind == SiteKind::Type
+            && n == 1
+            && !site.import
+            && matches!(tail, Step::External(_))
+        {
             let mut value = Vec::new();
             let (place, within, path) = (place, site.within, site.path);
             let found = self.walk(
@@ -764,7 +1029,10 @@ impl<'w> Resolver<'w> {
         let segs = facts.segs(site.path);
         for k in (1..n).rev() {
             let name = facts.name(segs[k].name);
-            let outside = steps[k] == Step::External && steps[k - 1] == Step::External;
+            let outside = matches!(
+                (steps[k], steps[k - 1]),
+                (Step::External(_), Step::External(_))
+            );
             if outside
                 && !site.import
                 && self
@@ -786,7 +1054,7 @@ impl<'w> Resolver<'w> {
                 NO_DEF => Outcome::Root(self.module(m).krate),
                 decl => Outcome::Resolved(decl),
             },
-            Step::External => Outcome::External,
+            Step::External(_) => Outcome::External,
             Step::Unknown(r) => Outcome::Unknown(r),
         }
     }
@@ -836,7 +1104,7 @@ impl<'w> Resolver<'w> {
             let via = (import && i + 1 == segs.len()).then_some(place.module);
             step = match self.member(step, name(seg), seg_ns(i), via, guard) {
                 Found::Is(s) => s,
-                Found::Not { shadow: true } => Step::External,
+                Found::Not { shadow: true } => Step::External(Ext::Other),
                 Found::Not { shadow: false } if i + 1 == segs.len() => return None,
                 Found::Not { shadow: false } => Step::Unknown(Reason::NotFound),
             };
@@ -939,7 +1207,12 @@ impl<'w> Resolver<'w> {
             if def.kind != Kind::Type {
                 return step;
             }
-            if def.owner != NONE || def.path.len == 0 {
+            let target = match facts.types.get(def.ty as usize) {
+                Some(t) if t.kind == TyKind::Lambda => &facts.types[facts.kids(t)[0] as usize],
+                Some(t) => t,
+                None => return Step::Unknown(Reason::Alias),
+            };
+            if def.owner != NONE || target.kind != TyKind::Path {
                 return Step::Unknown(Reason::Alias);
             }
             let at = Place {
@@ -951,7 +1224,7 @@ impl<'w> Resolver<'w> {
                     at,
                     NONE,
                     facts,
-                    def.path,
+                    target.path,
                     Ns::Type,
                     false,
                     guard,
@@ -969,11 +1242,15 @@ impl<'w> Resolver<'w> {
         match layout.dep(krate, name) {
             Some(DepTarget::Crate(_)) if shadow => Step::Unknown(Reason::ExternalGlob),
             Some(DepTarget::Crate(c)) => self.root(c),
-            Some(DepTarget::External) => Step::External,
+            Some(DepTarget::External) => Step::External(Ext::Dep),
             Some(DepTarget::Unknown) => Step::Unknown(Reason::Dependency),
             None if layout.crates[krate as usize].opaque => Step::Unknown(Reason::Manifest),
             // The standard library, the prelude or the language.
-            None => Step::External,
+            None => Step::External(match name {
+                _ if shadow => Ext::Other,
+                "std" | "core" | "alloc" => Ext::Std,
+                _ => Ext::std(name),
+            }),
         }
     }
 
@@ -999,7 +1276,8 @@ impl<'w> Resolver<'w> {
         let krate = self.module(place.module).krate;
         match ns {
             Ns::Type => self.extern_crate(krate, name, shadowed),
-            Ns::Value => Step::External,
+            Ns::Value if shadowed => Step::External(Ext::Other),
+            Ns::Value => Step::External(Ext::std(name)),
         }
     }
 
@@ -1020,7 +1298,8 @@ impl<'w> Resolver<'w> {
             }
             Step::Def(..) => Found::Is(self.assoc(step, name, ns, guard)),
             Step::TraitFn(_) => Found::Is(Step::Unknown(Reason::NotFound)),
-            Step::External | Step::Unknown(_) => Found::Is(step),
+            Step::External(e) => Found::Is(Step::External(e.member(name))),
+            Step::Unknown(_) => Found::Is(step),
         }
     }
 
@@ -1055,7 +1334,10 @@ impl<'w> Resolver<'w> {
                     Kind::Enum => one(held(def.link)),
                     _ => None,
                 };
-                variant.unwrap_or_else(|| self.impl_item(id, name, ns, None))
+                variant.unwrap_or_else(|| {
+                    self.impl_item(id, name, ns, None)
+                        .unwrap_or(Step::Unknown(Reason::TraitItem))
+                })
             }
             _ => Step::Unknown(Reason::NotFound),
         }
@@ -1065,8 +1347,8 @@ impl<'w> Resolver<'w> {
     /// impls. With `method`, only functions that take `self` (or only those that do not).
     /// An impl of a trait with generic arguments does not count: a macro can write another
     /// impl of that trait for the type. An associated type of a trait impl is named by the
-    /// trait's declaration of it.
-    fn impl_item(&self, ty: DefId, name: &str, ns: Ns, method: Option<bool>) -> Step {
+    /// trait's declaration of it. `None` if no impl has the item.
+    fn impl_item(&self, ty: DefId, name: &str, ns: Ns, method: Option<bool>) -> Option<Step> {
         let from = self.impls.partition_point(|i| i.ty < ty);
         let rows = self.impls[from..].iter().take_while(|i| i.ty == ty);
         // The matches in inherent impls, and those in trait impls.
@@ -1102,9 +1384,9 @@ impl<'w> Resolver<'w> {
             }
         }
         match found {
-            [(Some(step), 1), _] | [(None, _), (Some(step), 1)] => step,
-            [(None, _), (None, _)] => Step::Unknown(Reason::TraitItem),
-            _ => Step::Unknown(Reason::Ambiguous),
+            [(Some(step), 1), _] | [(None, _), (Some(step), 1)] => Some(step),
+            [(None, _), (None, _)] => None,
+            _ => Some(Step::Unknown(Reason::Ambiguous)),
         }
     }
 
@@ -1256,7 +1538,7 @@ impl<'w> Resolver<'w> {
                     Some(step) => Found::Is(step),
                     None => Found::Not { shadow: false },
                 },
-                Some(Step::External) => Found::Not { shadow: true },
+                Some(Step::External(_)) => Found::Not { shadow: true },
                 Some(Step::TraitFn(_)) => Found::Not { shadow: false },
                 Some(Step::Unknown(r)) => Found::Is(Step::Unknown(r)),
                 None => Found::Is(Step::Unknown(Reason::Glob)),
@@ -1349,80 +1631,437 @@ impl<'w> Resolver<'w> {
         }
     }
 
-    /// The outcome of a method call: exact where the receiver's type is declared.
-    fn method(&self, place: Place, site: &Site) -> Outcome {
-        let facts = self.file_of(place.module);
+    /// The outcome of a method call and the type of its value: exact where the syntax gives
+    /// the type of the receiver.
+    fn call(&self, module: u32, site: &Site, depth: u32) -> (Outcome, Type) {
+        let facts = self.file_of(module);
         let name = facts.name(facts.segs(site.path)[0].name);
-        let unknown = Outcome::Unknown(Reason::Method);
-        // The receiver's type, and whether it is a trait object.
-        let (ty, dynamic) = match site.recv {
-            Recv::Other | Recv::Tokens => return unknown,
-            Recv::SelfValue => (self.self_type(place, site.within), false),
-            Recv::Typed => (self.type_of(place, site.within, site.recv_path), false),
-            Recv::TypedDyn => (self.type_of(place, site.within, site.recv_path), true),
-            Recv::SelfField => {
-                let Step::Def(ty, home) =
-                    self.unalias(self.self_type(place, site.within), &mut Guard::default())
-                else {
-                    return unknown;
-                };
-                let f = self.facts(ty.file);
-                let def = &f.defs[ty.def as usize];
-                let field = facts.name(facts.segs(site.recv_path)[0].name);
-                let fields = match (def.kind, f.sym(field)) {
-                    (Kind::Struct | Kind::Union, Some(sym)) => {
-                        f.defs_named(def.link, def.scope, sym)
+        match site.recv {
+            Recv::Expr(e) if depth <= MAX_TYPE_DEPTH => {
+                let recv = self.eval_expr(module, site.within, e, depth + 1);
+                self.method_on(recv, name, depth + 1)
+            }
+            _ => (Outcome::Unknown(Reason::Method), Type::UNKNOWN),
+        }
+    }
+
+    /// The method `name` of a value of type `t`: inherent, then of a trait impl, then of
+    /// what the type dereferences to.
+    fn method_on(&self, mut t: Type, name: &str, depth: u32) -> (Outcome, Type) {
+        let unknown = (Outcome::Unknown(Reason::Method), Type::UNKNOWN);
+        let open = |names: &[String]| names.binary_search_by(|n| n.as_str().cmp(name)).is_ok();
+        for _ in 0..MAX_DEPTH {
+            let (id, home) = match (t.peel(), t.core) {
+                (Some((Wrap::Ref, inner)), _) => {
+                    t = inner;
+                    continue;
+                }
+                (Some((Wrap::Box | Wrap::Rc | Wrap::Arc | Wrap::Pin, inner)), _) => {
+                    if POINTER_METHODS.contains(&name) {
+                        let same = if name == "clone" { t } else { Type::UNKNOWN };
+                        return (Outcome::Unknown(Reason::Method), same);
                     }
+                    t = inner;
+                    continue;
+                }
+                // A method of the standard library, unless a trait of the repository has it.
+                (Some(_), _) | (None, Core::Foreign) if open(self.open_methods) => return unknown,
+                (Some((w, inner)), _) => return (Outcome::External, std_method(w, inner, t, name)),
+                (None, Core::Foreign) => return (Outcome::External, Type::UNKNOWN),
+                (None, Core::Unknown) => return unknown,
+                (None, Core::Traits { place, within, ty }) => {
+                    return self.bound_method(place, within, ty, name, depth);
+                }
+                (None, Core::Def(id, home)) => (id, home),
+            };
+            let facts = self.facts(id.file);
+            let def = &facts.defs[id.def as usize];
+            if def.kind == Kind::Trait {
+                // `self.m()` in the trait itself names the trait's method.
+                return match self.trait_method(id, name) {
+                    Some(m) => (Outcome::Resolved(m), self.returns(m, home, depth)),
+                    None => unknown,
+                };
+            }
+            match self.impl_item(id, name, Ns::Value, Some(true)) {
+                Some(Step::Def(m, at)) => {
+                    return (Outcome::Resolved(m), self.returns(m, at, depth));
+                }
+                Some(Step::Unknown(Reason::Ambiguous)) => {
+                    return (Outcome::Unknown(Reason::Ambiguous), Type::UNKNOWN);
+                }
+                Some(_) => return unknown,
+                None => {}
+            }
+            // No impl has it: a derive, a blanket impl, or the target of `Deref`.
+            let same = matches!(name, "clone" | "to_owned");
+            match self.deref_target(id, depth) {
+                _ if same => return (Outcome::Unknown(Reason::Method), t),
+                Some(target) if !POINTER_METHODS.contains(&name) && !open(self.open_methods) => {
+                    t = target;
+                }
+                _ => return unknown,
+            }
+        }
+        unknown
+    }
+
+    /// The method `name` that the trait itself declares.
+    fn trait_method(&self, trait_: DefId, name: &str) -> Option<DefId> {
+        let facts = self.facts(trait_.file);
+        let def = &facts.defs[trait_.def as usize];
+        let found = facts.defs_named(def.link, def.scope, facts.sym(name)?);
+        match found {
+            [d] if def.kind == Kind::Trait && d.kind == Kind::Fn && d.flags & METHOD != 0 => {
+                Some(DefId {
+                    file: trait_.file,
+                    def: facts.def_index(found),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// A method call on a value of some type with the traits of the row `ty`: a dispatch to
+    /// the one trait of them that declares the method.
+    fn bound_method(
+        &self,
+        place: Place,
+        within: u32,
+        ty: u32,
+        name: &str,
+        depth: u32,
+    ) -> (Outcome, Type) {
+        let facts = self.file_of(place.module);
+        let row = &facts.types[ty as usize];
+        let mut found = None;
+        let mut count = 0;
+        for &kid in facts.kids(row).iter().filter(|&&k| k != NONE) {
+            let path = facts.types[kid as usize].path;
+            if let Step::Def(id, home) = self.type_of(place, within, path)
+                && let Some(m) = self.trait_method(id, name)
+            {
+                found = Some((m, home));
+                count += 1;
+            }
+        }
+        match (found, count) {
+            (Some((m, home)), 1) => (Outcome::Dispatch(m), self.returns(m, home, depth)),
+            _ => (Outcome::Unknown(Reason::Method), Type::UNKNOWN),
+        }
+    }
+
+    /// The type of a call of the function `f`, which the module `home` holds.
+    fn returns(&self, f: DefId, home: u32, depth: u32) -> Type {
+        let def = &self.facts(f.file).defs[f.def as usize];
+        if home == NONE || def.kind != Kind::Fn {
+            return Type::UNKNOWN;
+        }
+        let at = Place {
+            module: home,
+            scope: def.scope,
+        };
+        let ty = self.eval_ty(at, def.owner, def.ty, &[], depth + 1);
+        match def.flags & ASYNC {
+            0 => ty,
+            _ => ty.wrap(Wrap::Future),
+        }
+    }
+
+    /// The type that `Deref` gives a struct, enum or union, if it has one impl of it.
+    fn deref_target(&self, ty: DefId, depth: u32) -> Option<Type> {
+        let from = self.impls.partition_point(|i| i.ty < ty);
+        let mut targets = self.impls[from..]
+            .iter()
+            .take_while(|i| i.ty == ty)
+            .filter(|i| i.has_trait && i.trait_ == NO_DEF)
+            .filter_map(|row| {
+                let facts = self.facts(row.file);
+                let owner = &facts.owners[row.owner as usize];
+                let last = facts.segs(owner.trait_path).last()?;
+                let target = match facts.name(last.name) {
+                    "Deref" => facts.defs_named(row.owner, owner.scope, facts.sym("Target")?),
                     _ => &[],
                 };
-                let [field] = fields else {
-                    return unknown;
+                let at = Place {
+                    module: row.module,
+                    scope: owner.scope,
                 };
+                match target {
+                    [d] if d.kind == Kind::Type => {
+                        Some(self.eval_ty(at, row.owner, d.ty, &[], depth + 1))
+                    }
+                    _ => None,
+                }
+            });
+        match (targets.next(), targets.next()) {
+            (Some(t), None) => Some(t),
+            _ => None,
+        }
+    }
+
+    /// The type of the field `name` of a value of type `t`.
+    fn field_of(&self, mut t: Type, name: &str, depth: u32) -> Type {
+        for _ in 0..MAX_DEPTH {
+            let (id, home) = match (t.peel(), t.core) {
+                (Some((Wrap::Ref | Wrap::Box | Wrap::Rc | Wrap::Arc | Wrap::Pin, inner)), _) => {
+                    t = inner;
+                    continue;
+                }
+                (None, Core::Def(id, home)) => (id, home),
+                _ => break,
+            };
+            let facts = self.facts(id.file);
+            let def = &facts.defs[id.def as usize];
+            let fields = match (def.kind, facts.sym(name)) {
+                (Kind::Struct | Kind::Union, Some(sym)) => {
+                    facts.defs_named(def.link, def.scope, sym)
+                }
+                _ => &[],
+            };
+            let at = Place {
+                module: home,
+                scope: def.scope,
+            };
+            match (fields, self.deref_target(id, depth)) {
+                ([field], _) => return self.eval_ty(at, def.link, field.ty, &[], depth + 1),
+                ([], Some(target)) => t = target,
+                _ => break,
+            }
+        }
+        Type::UNKNOWN
+    }
+
+    /// The type of `*value` for a value of type `t`.
+    fn deref(&self, t: Type, depth: u32) -> Type {
+        match (t.peel(), t.core) {
+            (Some((Wrap::Ref | Wrap::Box | Wrap::Rc | Wrap::Arc, inner)), _) => inner,
+            (Some((Wrap::Pin, inner)), _) => inner.peel().map_or(Type::UNKNOWN, |p| p.1),
+            (Some(_), _) => Type::UNKNOWN,
+            // A reference that the syntax does not show: a binding of a pattern.
+            (None, Core::Def(id, _)) if self.deref_target(id, depth).is_none() => t,
+            (None, Core::Foreign) => t,
+            (None, _) => Type::UNKNOWN,
+        }
+    }
+
+    /// The struct, enum, union or trait that a step names, as a type. A variant gives its
+    /// enum.
+    fn nominal(&self, step: Step) -> Type {
+        let Step::Def(id, home) = self.unalias(step, &mut Guard::default()) else {
+            return Type::UNKNOWN;
+        };
+        let facts = self.facts(id.file);
+        let def = &facts.defs[id.def as usize];
+        match def.kind {
+            Kind::Struct | Kind::Enum | Kind::Union | Kind::Trait => Type::of(Core::Def(id, home)),
+            Kind::Variant => {
+                let of = DefId {
+                    file: id.file,
+                    def: facts.owners[def.owner as usize].def,
+                };
+                Type::of(Core::Def(of, home))
+            }
+            _ => Type::UNKNOWN,
+        }
+    }
+
+    /// The type that the row `ty` of the file of `place` names there. `env` gives the types
+    /// of the parameters of the alias that the row is the target of.
+    fn eval_ty(&self, place: Place, within: u32, ty: u32, env: &[(u32, Type)], depth: u32) -> Type {
+        let facts = self.file_of(place.module);
+        let Some(row) = facts
+            .types
+            .get(ty as usize)
+            .filter(|_| depth <= MAX_TYPE_DEPTH)
+        else {
+            return Type::UNKNOWN;
+        };
+        let kids = facts.kids(row);
+        let kid = |k: Option<&u32>| match k {
+            Some(&k) => self.eval_ty(place, within, k, env, depth + 1),
+            None => Type::UNKNOWN,
+        };
+        let segs = facts.segs(row.path);
+        match row.kind {
+            TyKind::Ref => kid(kids.first()).wrap(Wrap::Ref),
+            TyKind::Seq => kid(kids.first()).wrap(Wrap::Slice),
+            TyKind::Traits => Type::of(Core::Traits { place, within, ty }),
+            TyKind::Lambda => Type::UNKNOWN,
+            TyKind::Path if row.path.flags & HEAD_BOUND != 0 => match segs {
+                [s] => env
+                    .iter()
+                    .find(|e| e.0 == s.name)
+                    .map_or(Type::UNKNOWN, |e| e.1),
+                _ => Type::UNKNOWN,
+            },
+            TyKind::Path => {
+                let mut guard = Guard::default();
+                let mut steps = Vec::new();
+                let last = self.walk(
+                    place,
+                    within,
+                    facts,
+                    row.path,
+                    Ns::Type,
+                    false,
+                    &mut guard,
+                    &mut steps,
+                );
+                let (id, home) = match last {
+                    Some(Step::Def(id, home)) => (id, home),
+                    Some(Step::External(Ext::Wrap(w))) => return kid(kids.first()).wrap(w),
+                    Some(Step::External(_)) if kids.is_empty() => return Type::of(Core::Foreign),
+                    _ => return Type::UNKNOWN,
+                };
+                let f = self.facts(id.file);
+                let def = &f.defs[id.def as usize];
+                let own = matches!(segs, [s] if facts.name(s.name) == "Self");
+                match (def.kind, f.types.get(def.ty as usize)) {
+                    (Kind::Struct | Kind::Enum | Kind::Union, _) => Type::of(Core::Def(id, home)),
+                    (Kind::Trait, _) if own => Type::of(Core::Def(id, home)),
+                    (Kind::Type, Some(target)) if def.owner == NONE && home != NONE => {
+                        let (params, body) = match target.kind {
+                            TyKind::Lambda => (f.segs(target.path), f.kids(target)[0]),
+                            _ => (&[][..], def.ty),
+                        };
+                        // An alias used with other arguments than it has parameters keeps
+                        // its parameters unknown.
+                        let given: Vec<(u32, Type)> = params
+                            .iter()
+                            .zip(kids)
+                            .filter(|_| params.len() == kids.len())
+                            .map(|(p, k)| (p.name, kid(Some(k))))
+                            .collect();
+                        let at = Place {
+                            module: home,
+                            scope: def.scope,
+                        };
+                        self.eval_ty(at, NONE, body, &given, depth + 1)
+                    }
+                    _ => Type::UNKNOWN,
+                }
+            }
+        }
+    }
+
+    /// The type of the value that the row `expr` of the module's file stands for.
+    fn eval_expr(&self, module: u32, within: u32, expr: u32, depth: u32) -> Type {
+        let facts = self.file_of(module);
+        let Some(&e) = facts
+            .exprs
+            .get(expr as usize)
+            .filter(|_| depth <= MAX_TYPE_DEPTH)
+        else {
+            return Type::UNKNOWN;
+        };
+        let sub = |x: u32| self.eval_expr(module, within, x, depth + 1);
+        match e.kind {
+            ExprKind::SelfValue | ExprKind::SelfType => {
+                self.nominal(self.self_type(Place { module, scope: 0 }, within))
+            }
+            ExprKind::Literal => Type::of(Core::Foreign),
+            ExprKind::Typed => {
+                let at = Place { module, scope: e.b };
+                self.eval_ty(at, within, e.a, &[], depth + 1)
+            }
+            ExprKind::Path | ExprKind::Call | ExprKind::Record => self.path_type(module, e, depth),
+            ExprKind::Method => self.call(module, &facts.sites[e.a as usize], depth + 1).1,
+            ExprKind::Field => self.field_of(sub(e.a), facts.name(e.b), depth),
+            ExprKind::Ref => sub(e.a).wrap(Wrap::Ref),
+            ExprKind::Deref => self.deref(sub(e.a), depth),
+            ExprKind::Try => match sub(e.a).peel() {
+                Some((Wrap::Option | Wrap::Result, t)) => t,
+                _ => Type::UNKNOWN,
+            },
+            ExprKind::Await => match sub(e.a).peel() {
+                Some((Wrap::Future, t)) => t,
+                _ => Type::UNKNOWN,
+            },
+            ExprKind::Elem => match sub(e.a).unref().peel() {
+                Some((Wrap::Vec | Wrap::Slice | Wrap::Iter | Wrap::Option, t)) => t,
+                _ => Type::UNKNOWN,
+            },
+            ExprKind::Payload => {
+                let (last, _) = self.site_steps(module, &facts.sites[e.b as usize], Ns::Value);
+                match (last, sub(e.a).unref().peel()) {
+                    (Some(Step::External(Ext::Some)), Some((Wrap::Option, t)))
+                    | (Some(Step::External(Ext::Ok)), Some((Wrap::Result, t))) => t,
+                    _ => Type::UNKNOWN,
+                }
+            }
+        }
+    }
+
+    /// The steps of a site's path in `ns`, and the last of them.
+    fn site_steps(&self, module: u32, site: &Site, ns: Ns) -> (Option<Step>, Vec<Step>) {
+        let place = Place {
+            module,
+            scope: site.scope,
+        };
+        let mut steps = Vec::new();
+        let facts = self.file_of(module);
+        let mut guard = Guard::default();
+        let last = self.walk(
+            place,
+            site.within,
+            facts,
+            site.path,
+            ns,
+            false,
+            &mut guard,
+            &mut steps,
+        );
+        (last, steps)
+    }
+
+    /// The type of the value of a path, of a call of it, or of a struct literal of it.
+    fn path_type(&self, module: u32, e: Expr, depth: u32) -> Type {
+        let facts = self.file_of(module);
+        let site = &facts.sites[e.a as usize];
+        let ns = match e.kind {
+            ExprKind::Record => Ns::Type,
+            _ => Ns::Value,
+        };
+        let (last, steps) = self.site_steps(module, site, ns);
+        let arg = || self.eval_expr(module, site.within, e.b, depth + 1);
+        let name = facts.segs(site.path).last().map(|s| facts.name(s.name));
+        let before = steps.len().checked_sub(2).map(|i| steps[i]);
+        match (e.kind, last) {
+            (ExprKind::Record, Some(step)) => self.nominal(step),
+            (ExprKind::Call, Some(Step::External(Ext::Some))) => arg().wrap(Wrap::Option),
+            (ExprKind::Call, Some(Step::External(Ext::Ok))) => arg().wrap(Wrap::Result),
+            // `Box::new(x)`, `Arc::new(x)`, `Box::pin(x)`.
+            (ExprKind::Call, Some(Step::External(_))) => match (before, name) {
+                (Some(Step::External(Ext::Wrap(w))), Some("new"))
+                    if matches!(w, Wrap::Box | Wrap::Rc | Wrap::Arc) =>
+                {
+                    arg().wrap(w)
+                }
+                (Some(Step::External(Ext::Wrap(w))), Some("pin"))
+                    if matches!(w, Wrap::Box | Wrap::Rc | Wrap::Arc) =>
+                {
+                    arg().wrap(w).wrap(Wrap::Pin)
+                }
+                _ => Type::UNKNOWN,
+            },
+            (_, Some(Step::Def(id, home))) => {
+                let f = self.facts(id.file);
+                let def = &f.defs[id.def as usize];
                 let at = Place {
                     module: home,
                     scope: def.scope,
                 };
-                (
-                    self.type_of(at, def.link, field.path),
-                    field.flags & DYN != 0,
-                )
-            }
-        };
-        let Step::Def(ty, _) = ty else {
-            return unknown;
-        };
-        let def = &self.facts(ty.file).defs[ty.def as usize];
-        match (def.kind, dynamic) {
-            (Kind::Trait, _) => {
-                let f = self.facts(ty.file);
-                let found = match f.sym(name) {
-                    Some(sym) => f.defs_named(def.link, def.scope, sym),
-                    None => &[],
-                };
-                match found {
-                    [d] if d.kind == Kind::Fn && d.flags & METHOD != 0 => {
-                        let id = DefId {
-                            file: ty.file,
-                            def: f.def_index(found),
-                        };
-                        match (dynamic, site.recv) {
-                            // `self.m()` in the trait itself names the trait's method.
-                            (false, Recv::SelfValue) => Outcome::Resolved(id),
-                            (true, _) => Outcome::Dispatch(id),
-                            _ => unknown,
-                        }
+                match (e.kind, def.kind) {
+                    (ExprKind::Call, Kind::Fn) => self.returns(id, home, depth),
+                    (ExprKind::Path, Kind::Const | Kind::Static) if home != NONE => {
+                        self.eval_ty(at, def.owner, def.ty, &[], depth + 1)
                     }
-                    _ => unknown,
+                    (_, Kind::Struct | Kind::Variant) => self.nominal(Step::Def(id, home)),
+                    _ => Type::UNKNOWN,
                 }
             }
-            (Kind::Struct | Kind::Enum | Kind::Union, false) => {
-                match self.impl_item(ty, name, Ns::Value, Some(true)) {
-                    Step::Def(id, _) => Outcome::Resolved(id),
-                    Step::Unknown(Reason::Ambiguous) => Outcome::Unknown(Reason::Ambiguous),
-                    _ => unknown,
-                }
-            }
-            _ => unknown,
+            _ => Type::UNKNOWN,
         }
     }
 }

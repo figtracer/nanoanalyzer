@@ -410,7 +410,7 @@ fn unknown_is_never_a_guess() {
              fn local() { let target = || (); target(); }\n\
              fn generic<T: Default>() { T::default(); }\n\
              fn qualified() { <S as Clone>::clone(&S); }\n\
-             fn method(x: Vec<S>) { x.len(); }\n",
+             fn method(x: Vec<S>, y: impl Fn() -> S) { x.len(); y().size(); }\n",
         ),
         (
             "macros.rs",
@@ -429,7 +429,9 @@ fn unknown_is_never_a_guess() {
     assert_eq!(lib("target"), ["unknown: generic parameter or local"]);
     assert_eq!(lib("default"), ["unknown: generic parameter or local"]);
     assert_eq!(lib("clone"), ["unknown: qualified path"]);
-    assert_eq!(lib("len"), ["unknown: method call"]);
+    // `Vec` is of another crate, and no trait of this one gives it a method.
+    assert_eq!(lib("len"), ["external"]);
+    assert_eq!(lib("size"), ["unknown: method call"]);
     // A macro call in the module may declare `target` or `Vec`; `explicit` is written.
     assert_eq!(
         one(&w, "src/macros.rs", "target"),
@@ -623,16 +625,16 @@ fn method_calls_on_declared_receivers() {
     assert_eq!(
         at("step"),
         [
-            "k::S::step",           // self.step()
-            "k::S::step",           // s.step() on a parameter
-            "k::S::step",           // s.step() on a `let` with a type
-            "unknown: method call", // t.step(): the type of `t` is not declared
-            "unknown: method call", // s.step() where `s` is bound twice
-            "unknown: method call", // self.step() where `self` has a declared type
+            "k::S::step", // self.step()
+            "k::S::step", // s.step() on a parameter
+            "k::S::step", // s.step() on a `let` with a type
+            "k::S::step", // t.step(): `other` returns `S`
+            "k::S::step", // s.step() before another `let s`
+            "k::S::step", // self.step() where `self` is `Pin<&mut Self>`
         ]
     );
-    // `self.inner` has the declared type `Inner`; `Box<Inner>` is not a type of the crate.
-    assert_eq!(at("poke"), ["k::Inner::poke", "unknown: method call"]);
+    // `self.inner` has the declared type `Inner`, and `Box<Inner>` dereferences to it.
+    assert_eq!(at("poke"), ["k::Inner::poke", "k::Inner::poke"]);
     assert_eq!(
         at("area"),
         [
@@ -644,6 +646,129 @@ fn method_calls_on_declared_receivers() {
     let area = edges::find_defs(&w, "Shape::area")[0];
     let impls: Vec<String> = w.dispatch(area).into_iter().map(|d| w.path_of(d)).collect();
     assert_eq!(impls, ["k::S::area", "k::Inner::area"]);
+}
+
+/// A crate whose `lib.rs` is the common types of the receiver tests, then `body`.
+fn typed(body: &str) -> World {
+    let common = "pub struct A;\npub struct B { pub a: A }\npub struct T(pub A);\n\
+                  impl A {\n  pub fn new() -> Self { A }\n  pub fn go(&self) {}\n\
+                    pub fn b(&self) -> B { B { a: A } }\n  pub fn me(&self) -> &A { self }\n}\n\
+                  impl B { pub fn make() -> B { B { a: A } } pub fn hit(&self) {} }\n\
+                  fn free() -> A { A }\nfn opt() -> Option<A> { None }\n\
+                  fn res() -> Result<A, ()> { Err(()) }\nfn list() -> Vec<A> { Vec::new() }\n";
+    Repo::krate(&[("lib.rs", &format!("{common}{body}"))]).world()
+}
+
+/// The outcomes of the method calls `name` in the body of [`typed`].
+fn calls(w: &World, name: &str) -> Vec<String> {
+    named(w, "src/lib.rs", name)
+}
+
+#[test]
+fn a_receiver_has_the_type_of_its_constructor_or_call() {
+    let w = typed(
+        "fn f(t: T) {\n  let x = A::new(); x.go();\n  let y = B { a: A }; y.hit();\n\
+           let z = T(A); z.0.go();\n  free().go();\n  x.b().hit();\n  x.b().a.go();\n\
+           x.me().me().go();\n  let w = &x; w.go(); (*w).go();\n  t.0.go();\n  A.go();\n\
+           let u = x; u.go();\n  B::make().a.go();\n  (x as A).go();\n}\n",
+    );
+    assert_eq!(calls(&w, "go"), vec!["k::A::go"; 12]);
+    assert_eq!(calls(&w, "hit"), vec!["k::B::hit"; 2]);
+    assert_eq!(calls(&w, "me"), vec!["k::A::me"; 2]);
+}
+
+#[test]
+fn a_receiver_is_seen_through_the_wrappers_of_the_standard_library() {
+    let w = typed(
+        "use std::{rc::Rc, sync::Arc};\n\
+         struct S { a: Arc<A>, b: Box<A>, o: Option<A>, v: Vec<A>, s: [A; 2] }\n\
+         fn io() -> std::io::Result<A> { todo!() }\n\
+         fn f(s: &S, r: Rc<A>) -> Option<()> {\n  s.a.go(); s.b.go(); r.go();\n\
+           opt()?.go(); res().unwrap().go(); io().ok()?.go();\n\
+           if let Some(x) = &s.o { x.go(); }\n\
+           match res() { Ok(x) => x.go(), Err(e) => e.go() }\n\
+           for x in &s.v { x.go(); }\n  for x in s.s.iter().rev() { x.go(); }\n\
+           s.v.first().unwrap().go();\n  let _ = |q: &A| q.go();\n\
+           let p = Arc::new(A); p.go(); s.a.clone().go();\n\
+           while let Some(x) = list().pop() { x.go(); }\n\
+           Box::pin(A).go(); Some(A).unwrap().go();\n  s.v.len(); s.a.clone();\n  None\n}\n",
+    );
+    let mut want = vec!["k::A::go"; 18];
+    // The error of a `Result` is not followed.
+    want[8] = "unknown: method call";
+    assert_eq!(calls(&w, "go"), want);
+    assert_eq!(calls(&w, "len"), ["external"]);
+    // `Arc` has `clone`, and so may `A`: which one runs is not read from the syntax.
+    assert_eq!(calls(&w, "clone"), vec!["unknown: method call"; 2]);
+    assert_eq!(calls(&w, "unwrap"), vec!["external"; 3]);
+}
+
+#[test]
+fn a_bounded_receiver_dispatches_to_the_trait() {
+    let w = typed(
+        "pub trait Tr { fn m(&self); }\npub trait Other { fn o(&self); }\n\
+         impl Tr for A { fn m(&self) {} }\n\
+         fn a<X: Tr>(x: X) { x.m(); }\n\
+         fn b<X>(x: &X) where X: Tr + Other { x.m(); x.o(); }\n\
+         fn c(x: impl Tr + Send, y: &(dyn Tr + Sync), z: Box<dyn Tr>) { x.m(); y.m(); z.m(); }\n\
+         fn d<X: Tr>() -> X { todo!() }\nfn e() { d::<A>().m(); }\n\
+         struct W<X: Tr> { x: X }\nimpl<X: Tr> W<X> { fn f(&self) { self.x.m(); } }\n\
+         impl<X> W<X> where X: Tr { fn g(&self, y: X) where X: Other { y.o(); y.m(); } }\n\
+         fn free_param<X>(x: X) { x.m(); }\nfn two<X: Tr + Twin>(x: X) { x.m(); }\n\
+         pub trait Twin { fn m(&self); }\n",
+    );
+    let mut want = vec!["dispatch k::Tr::m"; 8];
+    // No bound, and two bounds with the method.
+    want.extend(["unknown: method call"; 2]);
+    assert_eq!(calls(&w, "m"), want);
+    assert_eq!(calls(&w, "o"), vec!["dispatch k::Other::o"; 2]);
+}
+
+#[test]
+fn a_binding_is_the_one_in_scope() {
+    let w = typed(
+        "fn f(a: A, b: B) {\n  let x = a; x.go();\n  { let x = b; x.hit(); }\n  x.go();\n\
+           let x = B::make(); x.hit();\n\
+           if let Some(x) = opt() { x.go(); } else { x.hit(); }\n\
+           for x in list() { x.go(); }\n  let _ = |x: A| x.go();\n  x.hit();\n\
+           match opt() { Some(x) => x.go(), None => x.hit() }\n\
+           let x = x.a; x.go();\n  let y = y_later(); fn y_later() -> A { A }\n\
+           fn inner() { x.go(); }\n}\n",
+    );
+    let mut want = vec!["k::A::go"; 7];
+    // The bindings of `f` are not in scope in the function inside it.
+    want.push("unknown: method call");
+    assert_eq!(calls(&w, "go"), want);
+    assert_eq!(calls(&w, "hit"), vec!["k::B::hit"; 5]);
+}
+
+#[test]
+fn deref_aliases_async_and_what_stays_unknown() {
+    let w = typed(
+        "use std::{ops::Deref, pin::Pin, sync::Arc};\n\
+         pub struct P(A);\nimpl Deref for P { type Target = A; fn deref(&self) -> &A { &self.0 } }\n\
+         pub trait Ext { fn ext(&self); }\nimpl<X> Ext for X { fn ext(&self) {} }\n\
+         impl A { fn ext(&self) {} fn pinned(self: Pin<&mut Self>) { self.go(); }\n\
+           fn shared(self: Arc<Self>) { self.go(); } }\n\
+         type R<X> = Result<X, ()>;\ntype AA = A;\nfn r() -> R<AA> { todo!() }\n\
+         async fn later() -> A { A }\nasync fn g() { later().await.go(); later().go(); }\n\
+         fn f(p: P, s: String, n: u8, x: AA) {\n  p.go(); p.b().hit(); p.ext(); p.clone();\n\
+           r().unwrap().go(); x.go();\n  s.len(); n.pow(2); \"x\".len(); s.ext();\n\
+           let t = (A, A); t.0.go();\n  let c = |q| q; c(A).go();\n}\n",
+    );
+    let mut want = vec!["k::A::go"; 7];
+    // A future has the methods of the traits of other crates only.
+    want[3] = "external";
+    // A tuple and the value of a closure are not followed.
+    want.extend(["unknown: method call"; 2]);
+    assert_eq!(calls(&w, "go"), want);
+    assert_eq!(calls(&w, "hit"), ["k::B::hit"]);
+    // `P` may have `ext` from the blanket impl, and `clone` from a derive: neither is taken
+    // from `A`. A `String` may have `ext` too.
+    assert_eq!(calls(&w, "ext"), vec!["unknown: method call"; 2]);
+    assert_eq!(calls(&w, "clone"), ["unknown: method call"]);
+    assert_eq!(calls(&w, "len"), vec!["external"; 2]);
+    assert_eq!(calls(&w, "pow"), ["external"]);
 }
 
 #[test]
@@ -687,7 +812,7 @@ fn callers_and_callees() {
     let want = [
         ("helper", "k::helper"),
         (".area", "dispatch k::Shape::area"),
-        (".len", "unknown: method call"),
+        (".len", "external"),
         ("Vec::new", "external"),
     ];
     let want: Vec<(String, String)> = want
@@ -742,7 +867,7 @@ fn cli(repo: &Repo, args: &[&str]) -> (String, String) {
 fn commands_print_text_and_json() {
     let repo = Repo::krate(&[(
         "lib.rs",
-        "pub fn helper() {}\npub fn run(v: Vec<u8>) {\n    helper();\n    v.helper();\n}\n",
+        "pub fn helper() {}\npub fn run(v: impl Sized) {\n    helper();\n    v.helper();\n}\n",
     )]);
     let (text, _) = cli(&repo, &["callers", "HEAD", "helper"]);
     assert_eq!(
@@ -803,8 +928,7 @@ fn commands_print_text_and_json() {
     let (text, _) = cli(&repo, &["edges", "HEAD"]);
     assert_eq!(
         text,
-        "src/lib.rs:2:15\ttype\tVec\texternal\t\t\n\
-         src/lib.rs:2:19\ttype\tu8\texternal\t\t\n\
+        "src/lib.rs:2:20\ttype\tSized\texternal\t\t\n\
          src/lib.rs:3:5\tcall\thelper\tresolved\tsrc/lib.rs:1:8\tk::helper\n\
          src/lib.rs:4:7\tmethod\thelper\tunknown\t\tmethod call\n"
     );

@@ -1,6 +1,8 @@
 //! Per-file facts for name resolution: a pure function of a `.rs` file's bytes, stored by blob
 //! id like the outline. A record holds the file's scopes, `mod` declarations, `use` leaves,
 //! definitions, impl headers, and the path and method-call sites with their enclosing item.
+//! A method call carries its receiver as an [`Expr`]: what the syntax says about the value, down
+//! to the declared types ([`Ty`]) and the sites that it is made of.
 //!
 //! Every table is a `Vec` of fixed-size rows. A name is a `u32` rank in the sorted name arena,
 //! and a reference to a row is a `u32` index. `defs` and `uses` are sorted by their lookup key,
@@ -9,8 +11,10 @@
 use std::{collections::BTreeMap, io};
 
 use ra_ap_syntax::{
-    AstNode, SourceFile, SyntaxKind, SyntaxNode, WalkEvent,
-    ast::{self, HasGenericArgs, HasGenericParams, HasName, HasVisibility},
+    AstNode, Direction, SourceFile, SyntaxKind, SyntaxNode, TextSize, WalkEvent,
+    ast::{
+        self, HasArgList, HasGenericArgs, HasGenericParams, HasName, HasTypeBounds, HasVisibility,
+    },
 };
 
 use crate::{
@@ -19,7 +23,7 @@ use crate::{
 };
 
 const MAGIC: &[u8; 4] = b"NAFX";
-const FORMAT: u8 = 1;
+const FORMAT: u8 = 2;
 
 /// No row: the file's root scope has no parent, a glob has no name, and so on.
 pub const NONE: u32 = u32::MAX;
@@ -96,8 +100,9 @@ pub struct Def {
     pub col: u32,
     /// The scope of an inline module; the [`Owner`] of a struct, enum, union or trait.
     pub link: u32,
-    /// The target of a type alias, or the declared type of a field, when it is a plain path.
-    pub path: PathRef,
+    /// The [`Ty`] of a field, a const or a static, the return type of a function, or the
+    /// target of a type alias.
+    pub ty: u32,
 }
 
 /// A tuple or unit struct or variant: its name is also a value.
@@ -106,8 +111,8 @@ pub const CTOR: u8 = 1;
 pub const CFG: u8 = 2;
 /// A function with a `self` parameter.
 pub const METHOD: u8 = 4;
-/// [`Def::path`] names a trait: the type is `dyn Trait` or `impl Trait`.
-pub const DYN: u8 = 8;
+/// An `async fn`: a call gives a future of the return type.
+pub const ASYNC: u8 = 8;
 
 /// One leaf of a `use` tree, or an `extern crate`. `uses` is sorted by `(scope, name)`; a glob
 /// has the name [`NONE`], so the globs of a scope come last.
@@ -171,38 +176,147 @@ const SITE_KINDS: [SiteKind; 4] = [
     SiteKind::Method,
 ];
 
-/// What a method call's receiver is, as far as the syntax declares it.
+/// What a method call's receiver is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Recv {
+    /// Not a method call, or a receiver that the syntax says nothing about.
     Other,
     /// Not a receiver: the site is a call read from the tokens of a macro's arguments, which
     /// the macro may use in any way.
     Tokens,
-    /// `self`.
-    SelfValue,
-    /// `self.field`: [`Site::recv_path`] is the field's name.
-    SelfField,
-    /// A parameter or `let` with a declared type: [`Site::recv_path`] is the type's path.
-    Typed,
-    /// As [`Recv::Typed`], for `dyn Trait` and `impl Trait`: the path is the trait's.
-    TypedDyn,
+    /// The receiver, as an [`Expr`].
+    Expr(u32),
 }
 
-impl Recv {
-    /// Whether [`Site::recv_path`] is stored.
-    fn has_path(self) -> bool {
-        matches!(self, Recv::SelfField | Recv::Typed | Recv::TypedDyn)
+/// A type as written. `kids` is a run of `ty_kids`, which holds [`Ty`] indices or [`NONE`]
+/// for a type that has no row (a tuple, a function pointer).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ty {
+    pub kind: TyKind,
+    pub path: PathRef,
+    pub kids: Run,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Run {
+    pub start: u32,
+    pub len: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TyKind {
+    /// A path. The kids are the type and const arguments of its last segment, in order.
+    Path,
+    /// `&T`, `&mut T`, `*const T`, `*mut T`: one kid.
+    Ref,
+    /// `[T]` or `[T; N]`: one kid.
+    Seq,
+    /// A value of some type with these traits: `dyn A + B`, `impl A`, or a generic parameter
+    /// with bounds. The kids are the paths of the traits.
+    Traits,
+    /// The target of a type alias with parameters: the path lists their names, and the one
+    /// kid is the target.
+    Lambda,
+}
+
+const TY_KINDS: [TyKind; 5] = [
+    TyKind::Path,
+    TyKind::Ref,
+    TyKind::Seq,
+    TyKind::Traits,
+    TyKind::Lambda,
+];
+
+/// A value whose type the syntax may give: the receiver of a method call, or what it is made
+/// of. `a` and `b` are rows of the table that the kind names, or [`NONE`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Expr {
+    pub kind: ExprKind,
+    pub a: u32,
+    pub b: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ExprKind {
+    /// `self`, where the function does not declare its type.
+    SelfValue,
+    /// `Self { .. }` or `Self(..)`.
+    SelfType,
+    /// A literal: a value of a type of the language.
+    Literal,
+    /// A value of a declared type: `a` is the [`Ty`], `b` the scope that it is written in.
+    Typed,
+    /// A path that is not called: `a` is its site.
+    Path,
+    /// `path(..)`: `a` is the site of the path, `b` the argument if there is exactly one.
+    Call,
+    /// `receiver.name(..)`: `a` is its site.
+    Method,
+    /// `Path { .. }`: `a` is the site of the path.
+    Record,
+    /// `a.name`: `b` is the name.
+    Field,
+    /// `&a`.
+    Ref,
+    /// `*a`.
+    Deref,
+    /// `a?`.
+    Try,
+    /// `a.await`.
+    Await,
+    /// An item of `a`, as `for x in a` binds it.
+    Elem,
+    /// What the one-field pattern `Path(x)` binds when it matches `a`: `b` is the site of the
+    /// pattern's path.
+    Payload,
+}
+
+const EXPR_KINDS: [ExprKind; 15] = [
+    ExprKind::SelfValue,
+    ExprKind::SelfType,
+    ExprKind::Literal,
+    ExprKind::Typed,
+    ExprKind::Path,
+    ExprKind::Call,
+    ExprKind::Method,
+    ExprKind::Record,
+    ExprKind::Field,
+    ExprKind::Ref,
+    ExprKind::Deref,
+    ExprKind::Try,
+    ExprKind::Await,
+    ExprKind::Elem,
+    ExprKind::Payload,
+];
+
+/// What the fields of an [`Expr`] index.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Slot {
+    Unused,
+    Expr,
+    Site,
+    Ty,
+    Scope,
+    Name,
+}
+
+impl ExprKind {
+    fn slots(self) -> (Slot, Slot) {
+        match self {
+            ExprKind::SelfValue | ExprKind::SelfType | ExprKind::Literal => {
+                (Slot::Unused, Slot::Unused)
+            }
+            ExprKind::Typed => (Slot::Ty, Slot::Scope),
+            ExprKind::Path | ExprKind::Method | ExprKind::Record => (Slot::Site, Slot::Unused),
+            ExprKind::Call => (Slot::Site, Slot::Expr),
+            ExprKind::Field => (Slot::Expr, Slot::Name),
+            ExprKind::Ref | ExprKind::Deref | ExprKind::Try | ExprKind::Await | ExprKind::Elem => {
+                (Slot::Expr, Slot::Unused)
+            }
+            ExprKind::Payload => (Slot::Expr, Slot::Site),
+        }
     }
 }
-
-const RECVS: [Recv; 6] = [
-    Recv::Other,
-    Recv::Tokens,
-    Recv::SelfValue,
-    Recv::SelfField,
-    Recv::Typed,
-    Recv::TypedDyn,
-];
 
 /// A use of a path, or a method call. `sites` is in file order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -215,7 +329,6 @@ pub struct Site {
     pub kind: SiteKind,
     pub path: PathRef,
     pub recv: Recv,
-    pub recv_path: PathRef,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -229,6 +342,9 @@ pub struct Facts {
     pub owners: Vec<Owner>,
     pub sites: Vec<Site>,
     pub segs: Vec<Seg>,
+    pub types: Vec<Ty>,
+    pub ty_kids: Vec<u32>,
+    pub exprs: Vec<Expr>,
 }
 
 impl Facts {
@@ -246,6 +362,10 @@ impl Facts {
 
     pub fn segs(&self, p: PathRef) -> &[Seg] {
         &self.segs[p.start as usize..(p.start + p.len) as usize]
+    }
+
+    pub fn kids(&self, ty: &Ty) -> &[u32] {
+        &self.ty_kids[ty.kids.start as usize..(ty.kids.start + ty.kids.len) as usize]
     }
 
     /// The definitions of `name` that `owner` holds, or with [`NONE`], that `scope` declares.
@@ -325,7 +445,7 @@ impl Facts {
             w.varint(d.line.into());
             w.varint(d.col.into());
             opt(&mut w, d.link);
-            path(&mut w, d.path);
+            opt(&mut w, d.ty);
         }
         w.varint(self.uses.len() as u64);
         for u in &self.uses {
@@ -348,11 +468,34 @@ impl Facts {
             opt(&mut w, s.owner);
             w.varint(s.scope.into());
             opt(&mut w, s.within);
-            w.u8(s.kind as u8 | (s.recv as u8) << 2 | s.path.flags << 5);
+            let (tag, expr) = match s.recv {
+                Recv::Other => (0, None),
+                Recv::Tokens => (1, None),
+                Recv::Expr(e) => (2, Some(e)),
+            };
+            w.u8(s.kind as u8 | tag << 2 | s.path.flags << 5);
             w.varint(s.path.len.into());
-            if s.recv.has_path() {
-                w.varint(s.recv_path.len.into());
-                w.u8(s.recv_path.flags);
+            if let Some(e) = expr {
+                w.varint(e.into());
+            }
+        }
+        w.varint(self.types.len() as u64);
+        for t in &self.types {
+            w.u8(t.kind as u8);
+            path(&mut w, t.path);
+            w.varint(t.kids.len.into());
+            for &k in self.kids(t) {
+                opt(&mut w, k);
+            }
+        }
+        w.varint(self.exprs.len() as u64);
+        for e in &self.exprs {
+            w.u8(e.kind as u8);
+            let (a, b) = e.kind.slots();
+            for (slot, v) in [(a, e.a), (b, e.b)] {
+                if slot != Slot::Unused {
+                    opt(&mut w, v);
+                }
             }
         }
         w.buf
@@ -405,7 +548,7 @@ impl Facts {
                 line: r.u32()?,
                 col: r.u32()?,
                 link: unopt(&mut r)?,
-                path: unpath(&mut r)?,
+                ty: unopt(&mut r)?,
             });
         }
         for _ in 0..r.count()? {
@@ -431,20 +574,17 @@ impl Facts {
         }
         for _ in 0..r.count()? {
             let (owner, scope, within, bits) = (unopt(&mut r)?, r.u32()?, unopt(&mut r)?, r.u8()?);
-            let mut run = |len: u32, flags: u8| {
-                let p = PathRef {
-                    start: next,
-                    len,
-                    flags,
-                };
-                next = next.saturating_add(len);
-                p
+            let path = PathRef {
+                start: next,
+                len: r.u32()?,
+                flags: bits >> 5,
             };
-            let recv = *pick(&RECVS, (bits >> 2) & 7)?;
-            let path = run(r.u32()?, bits >> 5);
-            let recv_path = match recv.has_path() {
-                true => run(r.u32()?, r.u8()?),
-                false => PathRef::default(),
+            next = next.saturating_add(path.len);
+            let recv = match (bits >> 2) & 7 {
+                0 => Recv::Other,
+                1 => Recv::Tokens,
+                2 => Recv::Expr(r.u32()?),
+                _ => return Err(invalid("unknown facts tag")),
             };
             f.sites.push(Site {
                 owner,
@@ -453,7 +593,31 @@ impl Facts {
                 kind: *pick(&SITE_KINDS, bits & 3)?,
                 path,
                 recv,
-                recv_path,
+            });
+        }
+        for _ in 0..r.count()? {
+            let kind = *pick(&TY_KINDS, r.u8()?)?;
+            let path = unpath(&mut r)?;
+            let kids = Run {
+                start: f.ty_kids.len() as u32,
+                len: r.count()? as u32,
+            };
+            for _ in 0..kids.len {
+                f.ty_kids.push(unopt(&mut r)?);
+            }
+            f.types.push(Ty { kind, path, kids });
+        }
+        for _ in 0..r.count()? {
+            let kind = *pick(&EXPR_KINDS, r.u8()?)?;
+            let mut read = |slot: Slot| match slot {
+                Slot::Unused => Ok(NONE),
+                _ => unopt(&mut r),
+            };
+            let (a, b) = kind.slots();
+            f.exprs.push(Expr {
+                kind,
+                a: read(a)?,
+                b: read(b)?,
             });
         }
         r.finish()?;
@@ -466,6 +630,8 @@ impl Facts {
         let bad = || invalid("facts index out of range");
         let (names, scopes) = (self.names.len() as u32, self.scopes.len() as u32);
         let (defs, owners) = (self.defs.len() as u32, self.owners.len() as u32);
+        let (sites, types) = (self.sites.len() as u32, self.types.len() as u32);
+        let exprs = self.exprs.len() as u32;
         let in_or_none = |v: u32, n: u32| v == NONE || v < n;
         let path_ok = |p: PathRef| {
             p.start
@@ -483,7 +649,7 @@ impl Facts {
                     && d.scope < scopes
                     && d.name < names
                     && in_or_none(d.link, links)
-                    && path_ok(d.path)
+                    && in_or_none(d.ty, types)
             })
             && self
                 .uses
@@ -500,7 +666,30 @@ impl Facts {
                     && s.scope < scopes
                     && in_or_none(s.within, owners)
                     && path_ok(s.path)
-                    && path_ok(s.recv_path)
+                    && match s.recv {
+                        Recv::Expr(e) => e < exprs,
+                        _ => true,
+                    }
+            })
+            // A kid comes before its parent, so a walk down ends.
+            && self.types.iter().enumerate().all(|(i, t)| {
+                let kids = self.kids(t);
+                let one = matches!(t.kind, TyKind::Ref | TyKind::Seq | TyKind::Lambda);
+                path_ok(t.path)
+                    && kids.iter().all(|&k| k == NONE || (k as usize) < i)
+                    && (!one || (kids.len() == 1 && kids[0] != NONE))
+            })
+            && self.exprs.iter().enumerate().all(|(i, e)| {
+                let fits = |slot: Slot, v: u32| match slot {
+                    Slot::Unused => true,
+                    Slot::Expr => v == NONE || (v as usize) < i,
+                    Slot::Site => v < sites,
+                    Slot::Ty => in_or_none(v, types),
+                    Slot::Scope => v < scopes,
+                    Slot::Name => v < names,
+                };
+                let (a, b) = e.kind.slots();
+                fits(a, e.a) && fits(b, e.b)
             });
         if ok { Ok(()) } else { Err(bad()) }
     }
@@ -563,7 +752,11 @@ fn build(text: &str) -> Facts {
         owners: Vec::new(),
         defs: Vec::new(),
         bound: Vec::new(),
-        locals: Vec::new(),
+        env: Vec::new(),
+        floor: 0,
+        path_sites: Vec::new(),
+        method_sites: Vec::new(),
+        shared: BTreeMap::new(),
         frames: Vec::new(),
     };
     x.out.scopes.push(Scope {
@@ -621,16 +814,50 @@ struct Frame {
     owner: bool,
     def: bool,
     bound: usize,
-    locals: bool,
+    /// The lengths of the bindings and their floor when the walk entered the node.
+    env: usize,
+    floor: usize,
+    /// The site of a method call, whose receiver is read when the walk leaves the call.
+    call: u32,
 }
 
-/// A local binding name of a function, how often the function binds it, and its declared
-/// type if it is bound once, by a parameter or a `let`.
-struct Local {
+/// A generic parameter in scope, and the [`TyKind::Traits`] row of its bounds, if it has any.
+struct Generic {
     name: String,
-    count: u32,
-    ty: Option<ast::Type>,
+    ty: u32,
 }
+
+/// A local binding in scope.
+struct Binding {
+    name: String,
+    source: Source,
+    /// Where the binding is written: the scope, the shift of its tree, and how many
+    /// bindings were in scope before its pattern.
+    scope: u32,
+    shift: i64,
+    limit: usize,
+    /// The [`Expr`] of its value, once a receiver has asked for it.
+    expr: Option<u32>,
+}
+
+#[derive(Clone)]
+enum Source {
+    Pat(ast::IdentPat),
+    /// `self` with a declared type.
+    SelfParam(ast::Type),
+}
+
+/// Where an expression is read: the tree's shift, the scope, and the bindings that it sees.
+#[derive(Clone, Copy)]
+struct Cx {
+    shift: i64,
+    scope: u32,
+    limit: usize,
+    depth: u32,
+}
+
+/// How deep the value of a receiver is followed through bindings and operands.
+const MAX_EXPR_DEPTH: u32 = 64;
 
 struct Extract {
     line_starts: Vec<u32>,
@@ -648,9 +875,17 @@ struct Extract {
     owners: Vec<u32>,
     defs: Vec<u32>,
     /// The generic parameters in scope.
-    bound: Vec<String>,
-    /// The bindings of each enclosing item with a body, sorted by name.
-    locals: Vec<Vec<Local>>,
+    bound: Vec<Generic>,
+    /// The local bindings in scope, innermost last. Those from `floor` on are of the
+    /// innermost function, const or static.
+    env: Vec<Binding>,
+    floor: usize,
+    /// The site of each path, by the file offset where the path starts, and of each method
+    /// call, by the offset where the call ends. Both are sorted.
+    path_sites: Vec<(u32, u32)>,
+    method_sites: Vec<(u32, u32)>,
+    /// The row of each distinct [`Expr`].
+    shared: BTreeMap<Expr, u32>,
     frames: Vec<Frame>,
 }
 
@@ -739,28 +974,9 @@ impl Extract {
                 let start: u32 = tree.text_range().start().into();
                 let shift = self.shift;
                 self.shift += i64::from(start) + 1 - ARGS_PREFIX.len() as i64;
-                // The bindings of the arguments, as of a closure in them, with those around.
-                let mut bindings = locals(&args);
-                if let Some(outer) = self.locals.last() {
-                    bindings.extend(outer.iter().map(|l| Local {
-                        name: l.name.clone(),
-                        count: l.count,
-                        ty: l.ty.clone(),
-                    }));
-                    bindings.sort_by(|a, b| a.name.cmp(&b.name));
-                    bindings.dedup_by(|b, a| {
-                        let same = a.name == b.name;
-                        if same {
-                            a.count += b.count;
-                        }
-                        same
-                    });
-                }
-                self.locals.push(bindings);
                 self.macro_depth += 1;
                 self.walk(&args);
                 self.macro_depth -= 1;
-                self.locals.pop();
                 self.shift = shift;
                 return;
             }
@@ -788,7 +1004,7 @@ impl Extract {
                 col,
             };
             let path = self.store(vec![seg], 0, true);
-            self.site(kind, path, Recv::Tokens, PathRef::default());
+            self.site(kind, path, Recv::Tokens);
         }
     }
 
@@ -834,7 +1050,7 @@ impl Extract {
                             line,
                             col,
                             link: NONE,
-                            path: PathRef::default(),
+                            ty: NONE,
                         });
                         self.out.mods.push(ModDecl {
                             def,
@@ -863,17 +1079,29 @@ impl Extract {
                 owner: false,
                 def: false,
                 bound: self.bound.len(),
-                locals: false,
+                env: self.env.len(),
+                floor: self.floor,
+                call: NONE,
             });
         }
         self.frames.last_mut().expect("pushed")
     }
 
     fn leave(&mut self, node: &SyntaxNode) {
+        use SyntaxKind as K;
+        // A `let` binds its names for what follows it.
+        match node.kind() {
+            K::LET_STMT => self.bind(ast::LetStmt::cast(node.clone()).and_then(|l| l.pat())),
+            K::LET_EXPR => self.bind(ast::LetExpr::cast(node.clone()).and_then(|l| l.pat())),
+            _ => {}
+        }
         if self.frames.last().is_none_or(|f| f.node != *node) {
             return;
         }
         let f = self.frames.pop().expect("checked");
+        if f.call != NONE {
+            self.receiver(node, f.call);
+        }
         if f.scope {
             self.scopes.pop();
         }
@@ -883,10 +1111,42 @@ impl Extract {
         if f.def {
             self.defs.pop();
         }
-        if f.locals {
-            self.locals.pop();
-        }
         self.bound.truncate(f.bound);
+        self.env.truncate(f.env);
+        self.floor = f.floor;
+        // The bindings of `if let` are in scope in its first block only.
+        let parent = node.parent().and_then(ast::IfExpr::cast);
+        if let (Some(parent), Some(outer)) = (parent, self.frames.last())
+            && parent.then_branch().is_some_and(|b| b.syntax() == node)
+            && outer.node == *parent.syntax()
+        {
+            self.env.truncate(outer.env);
+        }
+    }
+
+    /// Puts the names that a pattern binds in scope.
+    fn bind(&mut self, pat: Option<ast::Pat>) {
+        let Some(pat) = pat else { return };
+        let (scope, shift, limit) = (self.scope(), self.shift, self.env.len());
+        for p in pat.syntax().descendants().filter_map(ast::IdentPat::cast) {
+            if let Some(name) = p.name() {
+                self.env.push(Binding {
+                    name: unraw(name.text()).to_string(),
+                    source: Source::Pat(p),
+                    scope,
+                    shift,
+                    limit,
+                    expr: None,
+                });
+            }
+        }
+    }
+
+    /// The innermost binding of `name` among the first `limit` in scope.
+    fn bound_at(&self, name: &str, limit: usize) -> Option<usize> {
+        (self.floor..limit)
+            .rev()
+            .find(|&i| self.env[i].name == name)
     }
 
     fn push_scope(&mut self, node: &SyntaxNode, module: bool, path_attr: bool) -> u32 {
@@ -905,11 +1165,22 @@ impl Extract {
     /// Adds a definition named by `name`, in the current scope or owner. Returns its
     /// provisional index.
     fn def(&mut self, kind: Kind, name: Option<SyntaxNode>, node: &SyntaxNode, owned: bool) -> u32 {
-        let (text, at) = match &name {
-            Some(n) => (n.text().to_string(), n),
-            None => ("_".to_string(), node),
-        };
-        let seg = self.seg(&text, at);
+        match &name {
+            Some(n) => self.def_named(kind, &n.text().to_string(), n, node, owned),
+            None => self.def_named(kind, "_", node, node, owned),
+        }
+    }
+
+    /// As [`Extract::def`], with the name as text and the node that gives its place.
+    fn def_named(
+        &mut self,
+        kind: Kind,
+        text: &str,
+        at: &SyntaxNode,
+        node: &SyntaxNode,
+        owned: bool,
+    ) -> u32 {
+        let seg = self.seg(text, at);
         let vis = match (owned, ast::AnyHasVisibility::cast(node.clone())) {
             (false, Some(v)) => visibility(v.visibility()),
             _ => Vis::Pub,
@@ -932,7 +1203,7 @@ impl Extract {
             line: seg.line,
             col: seg.col,
             link: NONE,
-            path: PathRef::default(),
+            ty: NONE,
         });
         self.out.defs.len() as u32 - 1
     }
@@ -941,25 +1212,144 @@ impl Extract {
     fn open(&mut self, node: &SyntaxNode, def: u32) {
         self.defs.push(def);
         self.frame(node).def = true;
-        self.bind_generics(node);
+        self.bind_generics(node, true);
     }
 
-    fn bind_generics(&mut self, node: &SyntaxNode) {
-        self.frame(node);
-        let Some(list) =
-            ast::AnyHasGenericParams::cast(node.clone()).and_then(|n| n.generic_param_list())
-        else {
+    /// Binds the generic parameters of a node. With `bounds`, a parameter carries the traits
+    /// of its bounds and of the node's `where` clause.
+    fn bind_generics(&mut self, node: &SyntaxNode, bounds: bool) {
+        let from = self.frame(node).bound;
+        let Some(it) = ast::AnyHasGenericParams::cast(node.clone()) else {
             return;
         };
-        for p in list.generic_params() {
-            let name = match p {
-                ast::GenericParam::TypeParam(p) => p.name(),
-                ast::GenericParam::ConstParam(p) => p.name(),
-                ast::GenericParam::LifetimeParam(_) => None,
+        let params: Vec<ast::GenericParam> = it
+            .generic_param_list()
+            .map_or_else(Vec::new, |l| l.generic_params().collect());
+        let mut inline = Vec::new();
+        for p in params {
+            let (name, list) = match p {
+                ast::GenericParam::TypeParam(p) => (p.name(), p.type_bound_list()),
+                ast::GenericParam::ConstParam(p) => (p.name(), None),
+                ast::GenericParam::LifetimeParam(_) => (None, None),
             };
             if let Some(n) = name {
-                self.bound.push(unraw(n.text()).to_string());
+                self.bound.push(Generic {
+                    name: unraw(n.text()).to_string(),
+                    ty: NONE,
+                });
+                inline.push((self.bound.len() - 1, list));
             }
+        }
+        if !bounds {
+            return;
+        }
+        // Every name is bound before a bound is read: a bound can name another parameter.
+        for (i, list) in inline {
+            let kids = self.bounds(list);
+            self.bound[i].ty = self.traits(kids);
+        }
+        let predicates = it.where_clause().into_iter().flat_map(|w| w.predicates());
+        for pred in predicates {
+            let name = match pred.ty() {
+                Some(ast::Type::PathType(p)) => lone_name(p.path()),
+                _ => None,
+            };
+            let Some(i) = name.and_then(|n| self.bound.iter().rposition(|g| g.name == n)) else {
+                continue;
+            };
+            let mut kids = match self.bound[i].ty {
+                NONE => Vec::new(),
+                ty => self.out.kids(&self.out.types[ty as usize]).to_vec(),
+            };
+            kids.extend(self.bounds(pred.type_bound_list()));
+            let ty = self.traits(kids);
+            if i >= from {
+                self.bound[i].ty = ty;
+            } else {
+                // A parameter of an outer item: the bound holds inside this one only.
+                let name = self.bound[i].name.clone();
+                self.bound.push(Generic { name, ty });
+            }
+        }
+    }
+
+    /// The rows of the traits in a list of bounds.
+    fn bounds(&mut self, list: Option<ast::TypeBoundList>) -> Vec<u32> {
+        let bounds = list.into_iter().flat_map(|l| l.bounds());
+        let traits: Vec<ast::Type> = bounds
+            .filter(|b| b.question_mark_token().is_none())
+            .filter_map(|b| b.ty())
+            .filter(|t| matches!(t, ast::Type::PathType(_)))
+            .collect();
+        traits.into_iter().map(|t| self.ty(Some(t))).collect()
+    }
+
+    fn traits(&mut self, kids: Vec<u32>) -> u32 {
+        if kids.is_empty() {
+            return NONE;
+        }
+        self.ty_row(TyKind::Traits, PathRef::default(), &kids)
+    }
+
+    fn ty_row(&mut self, kind: TyKind, path: PathRef, kids: &[u32]) -> u32 {
+        let run = Run {
+            start: self.out.ty_kids.len() as u32,
+            len: kids.len() as u32,
+        };
+        self.out.ty_kids.extend_from_slice(kids);
+        self.out.types.push(Ty {
+            kind,
+            path,
+            kids: run,
+        });
+        self.out.types.len() as u32 - 1
+    }
+
+    /// The row of a type as written, or [`NONE`] for a type that has none.
+    fn ty(&mut self, ty: Option<ast::Type>) -> u32 {
+        let one = |x: &mut Extract, kind, inner: Option<ast::Type>| match x.ty(inner) {
+            NONE => NONE,
+            kid => x.ty_row(kind, PathRef::default(), &[kid]),
+        };
+        match ty {
+            Some(ast::Type::ParenType(p)) => self.ty(p.ty()),
+            Some(ast::Type::RefType(r)) => one(self, TyKind::Ref, r.ty()),
+            Some(ast::Type::PtrType(r)) => one(self, TyKind::Ref, r.ty()),
+            Some(ast::Type::SliceType(s)) => one(self, TyKind::Seq, s.ty()),
+            Some(ast::Type::ArrayType(a)) => one(self, TyKind::Seq, a.ty()),
+            Some(ast::Type::DynTraitType(d)) => {
+                let kids = self.bounds(d.type_bound_list());
+                self.traits(kids)
+            }
+            Some(ast::Type::ImplTraitType(d)) => {
+                let kids = self.bounds(d.type_bound_list());
+                self.traits(kids)
+            }
+            Some(ast::Type::PathType(p)) => {
+                let bounded = lone_name(p.path())
+                    .and_then(|n| self.bound.iter().rfind(|g| g.name == n))
+                    .map(|g| g.ty);
+                if let Some(ty) = bounded.filter(|&ty| ty != NONE) {
+                    return ty;
+                }
+                let args = p
+                    .path()
+                    .and_then(|p| p.segment())
+                    .and_then(|s| s.generic_arg_list());
+                let args: Vec<ast::GenericArg> =
+                    args.map_or_else(Vec::new, |l| l.generic_args().collect());
+                let mut kids = Vec::new();
+                for arg in args {
+                    match arg {
+                        ast::GenericArg::TypeArg(t) => kids.push(self.ty(t.ty())),
+                        ast::GenericArg::ConstArg(_) => kids.push(NONE),
+                        _ => {}
+                    }
+                }
+                let path = self.path_of(p.path(), false, false);
+                self.ty_row(TyKind::Path, path, &kids)
+            }
+            _ => NONE,
         }
     }
 
@@ -990,6 +1380,7 @@ impl Extract {
                 SyntaxKind::ASSOC_ITEM_LIST
                     | SyntaxKind::VARIANT_LIST
                     | SyntaxKind::RECORD_FIELD_LIST
+                    | SyntaxKind::TUPLE_FIELD_LIST
             ) && p.parent().is_some_and(|pp| {
                 // A field of a variant is not listed: the enum owns variants only.
                 self.frames
@@ -1030,15 +1421,34 @@ impl Extract {
                     _ => Kind::Static,
                 };
                 let def = self.def(kind, name(), node, self.owned(node));
-                if ast::Fn::cast(node.clone())
-                    .and_then(|f| f.param_list())
-                    .is_some_and(|p| p.self_param().is_some())
-                {
-                    self.out.defs[def as usize].flags |= METHOD;
-                }
                 self.open(node, def);
-                self.locals.push(locals(node));
-                self.frame(node).locals = true;
+                // The bindings of the item around are not in scope in this one.
+                self.floor = self.env.len();
+                let ty = match ast::Fn::cast(node.clone()) {
+                    Some(f) => {
+                        let params = f.param_list();
+                        let receiver = params.as_ref().and_then(|p| p.self_param());
+                        let flags = &mut self.out.defs[def as usize].flags;
+                        *flags |= if receiver.is_some() { METHOD } else { 0 };
+                        *flags |= if f.async_token().is_some() { ASYNC } else { 0 };
+                        if let Some(ty) = receiver.and_then(|r| r.ty()) {
+                            self.env.push(Binding {
+                                name: "self".to_string(),
+                                source: Source::SelfParam(ty),
+                                scope: self.scope(),
+                                shift: self.shift,
+                                limit: self.env.len(),
+                                expr: None,
+                            });
+                        }
+                        for p in params.into_iter().flat_map(|p| p.params()) {
+                            self.bind(p.pat());
+                        }
+                        f.ret_type().and_then(|r| r.ty())
+                    }
+                    None => node.children().find_map(ast::Type::cast),
+                };
+                self.out.defs[def as usize].ty = self.ty(ty);
             }
             K::STRUCT | K::UNION | K::ENUM | K::TRAIT => {
                 let Some(name) = name() else {
@@ -1072,30 +1482,49 @@ impl Extract {
                 if let Some(name) = name().filter(|_| self.owned(node)) {
                     let def = self.def(Kind::Field, Some(name), node, true);
                     let ty = ast::RecordField::cast(node.clone()).and_then(|f| f.ty());
-                    let (path, dynamic) = self.type_path(ty, false);
-                    let d = &mut self.out.defs[def as usize];
-                    d.path = path;
-                    d.flags |= if dynamic { DYN } else { 0 };
+                    self.out.defs[def as usize].ty = self.ty(ty);
                 }
+            }
+            // A field of a tuple struct is named by its place: `0`, `1`.
+            K::TUPLE_FIELD if self.owned(node) => {
+                let place = node.siblings(Direction::Prev).skip(1);
+                let place = place.filter(|n| n.kind() == K::TUPLE_FIELD).count();
+                let def = self.def_named(Kind::Field, &place.to_string(), node, node, true);
+                let ty = ast::TupleField::cast(node.clone()).and_then(|f| f.ty());
+                self.out.defs[def as usize].ty = self.ty(ty);
             }
             K::TYPE_ALIAS => {
                 let Some(name) = name() else {
                     return Descend::No;
                 };
                 let def = self.def(Kind::Type, Some(name), node, self.owned(node));
-                self.open(node, def);
+                self.defs.push(def);
+                self.frame(node).def = true;
+                let from = self.bound.len();
+                // The parameters stay names: a use of the alias gives their types.
+                self.bind_generics(node, false);
+                let params: Vec<Seg> = (from..self.bound.len())
+                    .map(|i| {
+                        let name = self.bound[i].name.clone();
+                        self.seg(&name, node)
+                    })
+                    .collect();
                 let ty = ast::TypeAlias::cast(node.clone()).and_then(|t| t.ty());
-                self.out.defs[def as usize].path = match ty {
-                    Some(ast::Type::PathType(p)) => self.path_of(p.path(), false, false),
-                    _ => PathRef::default(),
+                let target = self.ty(ty);
+                self.out.defs[def as usize].ty = match (params.is_empty(), target) {
+                    (true, _) | (_, NONE) => target,
+                    (false, _) => {
+                        let params = self.store(params, 0, false);
+                        self.ty_row(TyKind::Lambda, params, &[target])
+                    }
                 };
             }
             K::IMPL => {
-                self.bind_generics(node);
+                self.bind_generics(node, true);
                 let mut owner = self.owner(OwnerKind::Impl, NONE, node);
                 if let Some(it) = ast::Impl::cast(node.clone()) {
                     owner.has_trait = it.for_token().is_some();
-                    owner.self_path = self.type_path(it.self_ty(), false).0;
+                    owner.self_path = self.type_path(it.self_ty());
                     owner.trait_path = match it.trait_() {
                         Some(ast::Type::PathType(p)) => {
                             owner.trait_args = p
@@ -1147,17 +1576,42 @@ impl Extract {
                 return Descend::No;
             }
             K::BLOCK_EXPR => {
+                self.frame(node);
                 let list = node.children().find(|n| n.kind() == K::STMT_LIST);
                 let (items, macros) = list.map_or((false, false), |l| block_items(&l));
                 if items || macros {
                     let scope = self.push_scope(node, false, false);
                     self.out.scopes[scope as usize].macros = macros;
                 }
+                // The pattern of a `for` is in scope in its body, not in what it iterates.
+                if let Some(parent) = node.parent().and_then(ast::ForExpr::cast) {
+                    self.bind(parent.pat());
+                }
+            }
+            K::MATCH_ARM => {
+                self.frame(node);
+                self.bind(ast::MatchArm::cast(node.clone()).and_then(|a| a.pat()));
+            }
+            K::CLOSURE_EXPR => {
+                self.frame(node);
+                let params = ast::ClosureExpr::cast(node.clone()).and_then(|c| c.param_list());
+                for p in params.into_iter().flat_map(|p| p.params()) {
+                    self.bind(p.pat());
+                }
+            }
+            // The bindings of a `let` in a condition end with the expression.
+            K::IF_EXPR | K::WHILE_EXPR => {
+                self.frame(node);
             }
             K::PATH if node.parent().is_none_or(|p| p.kind() != K::PATH) => self.path_site(node),
             K::METHOD_CALL_EXPR => {
-                if let Some(call) = ast::MethodCallExpr::cast(node.clone()) {
-                    self.method_site(&call);
+                if let Some(name) =
+                    ast::MethodCallExpr::cast(node.clone()).and_then(|c| c.name_ref())
+                {
+                    let seg = self.seg(name.text(), name.syntax());
+                    let path = self.store(vec![seg], 0, true);
+                    self.site(SiteKind::Method, path, Recv::Other);
+                    self.frame(node).call = self.out.sites.len() as u32 - 1;
                 }
             }
             K::ATTR | K::VISIBILITY => return Descend::No,
@@ -1293,18 +1747,17 @@ impl Extract {
         {
             let text = head.text();
             let head = unraw(text);
-            let local =
-                value && segs.len() == 1 && self.locals.iter().any(|l| local(l, head).is_some());
-            if local || self.bound.iter().any(|b| b == head) {
+            let local = value && segs.len() == 1 && self.bound_at(head, self.env.len()).is_some();
+            if local || self.bound.iter().any(|b| b.name == head) {
                 flags |= HEAD_BOUND;
             }
         }
         self.store(segs, flags, site)
     }
 
-    /// The path of a declared type, references and parentheses aside, and whether it names a
-    /// trait (`dyn Trait`, `impl Trait`). Empty if the type is anything else.
-    fn type_path(&mut self, ty: Option<ast::Type>, site: bool) -> (PathRef, bool) {
+    /// The path of the self type of an impl, references and parentheses aside. Empty if the
+    /// type is not a path or one trait.
+    fn type_path(&mut self, ty: Option<ast::Type>) -> PathRef {
         let mut ty = ty;
         loop {
             ty = match ty {
@@ -1321,18 +1774,15 @@ impl Extract {
             }
         };
         match ty {
-            Some(ast::Type::PathType(p)) => (self.path_of(p.path(), false, site), false),
+            Some(ast::Type::PathType(p)) => self.path_of(p.path(), false, false),
             Some(ast::Type::DynTraitType(d)) => {
-                (self.path_of(bound(d.type_bound_list()), false, site), true)
+                self.path_of(bound(d.type_bound_list()), false, false)
             }
-            Some(ast::Type::ImplTraitType(d)) => {
-                (self.path_of(bound(d.type_bound_list()), false, site), true)
-            }
-            _ => (PathRef::default(), false),
+            _ => PathRef::default(),
         }
     }
 
-    fn site(&mut self, kind: SiteKind, path: PathRef, recv: Recv, recv_path: PathRef) {
+    fn site(&mut self, kind: SiteKind, path: PathRef, recv: Recv) {
         self.out.sites.push(Site {
             owner: self.defs.last().copied().unwrap_or(NONE),
             scope: self.scope(),
@@ -1340,7 +1790,6 @@ impl Extract {
             kind,
             path,
             recv,
-            recv_path,
         });
     }
 
@@ -1367,12 +1816,7 @@ impl Extract {
             return;
         };
         // `self` alone is the receiver, and `Self` alone names no item by a path.
-        let lone_keyword = path.qualifier().is_none()
-            && path.segment().is_some_and(|s| {
-                !matches!(s.kind(), Some(ast::PathSegmentKind::Name(_)))
-                    && s.coloncolon_token().is_none()
-            });
-        if lone_keyword {
+        if lone_keyword(&path) {
             return;
         }
         let segs = self.site_segs.len();
@@ -1383,66 +1827,276 @@ impl Extract {
             return;
         }
         if path.len != 0 {
-            self.site(kind, path, Recv::Other, PathRef::default());
+            self.site(kind, path, Recv::Other);
+            let at = offset(node.text_range().start(), self.shift);
+            self.path_sites.push((at, self.out.sites.len() as u32 - 1));
         }
     }
 
-    fn method_site(&mut self, call: &ast::MethodCallExpr) {
-        let Some(name) = call.name_ref() else { return };
-        let seg = self.seg(name.text(), name.syntax());
-        let path = self.store(vec![seg], 0, true);
-        let mut receiver = call.receiver();
-        while let Some(ast::Expr::ParenExpr(p)) = receiver {
-            receiver = p.expr();
+    /// Reads the receiver of a method call when the walk leaves the call: the sites of the
+    /// receiver are listed by then.
+    fn receiver(&mut self, node: &SyntaxNode, site: u32) {
+        let cx = Cx {
+            shift: self.shift,
+            scope: self.scope(),
+            limit: self.env.len(),
+            depth: 0,
+        };
+        let receiver = ast::MethodCallExpr::cast(node.clone()).and_then(|c| c.receiver());
+        let expr = self.expr_of(receiver, cx);
+        if expr != NONE {
+            self.out.sites[site as usize].recv = Recv::Expr(expr);
         }
-        let single = |e: &ast::PathExpr| {
-            let p = e.path()?;
-            match (p.qualifier(), p.segment()?.kind()?) {
-                (None, kind) => Some(kind),
-                _ => None,
-            }
+        let at = offset(node.text_range().end(), self.shift);
+        self.method_sites.push((at, site));
+    }
+
+    /// The site of the path that starts at `node`, or of the method call that ends with it.
+    fn site_at(&self, node: &SyntaxNode, cx: Cx) -> u32 {
+        let (sites, at) = match node.kind() {
+            SyntaxKind::METHOD_CALL_EXPR => (&self.method_sites, node.text_range().end()),
+            _ => (&self.path_sites, node.text_range().start()),
         };
-        let typed_self = self
-            .locals
-            .last()
-            .is_some_and(|l| local(l, "self").is_some());
-        let (recv, recv_path) = match receiver {
-            _ if typed_self => (Recv::Other, PathRef::default()),
-            Some(ast::Expr::PathExpr(e)) => match single(&e) {
-                Some(ast::PathSegmentKind::SelfKw) => (Recv::SelfValue, PathRef::default()),
-                Some(ast::PathSegmentKind::Name(n)) => {
-                    let text = n.text();
-                    let ty = self
-                        .locals
-                        .last()
-                        .and_then(|l| local(l, unraw(text)))
-                        .filter(|l| l.count == 1)
-                        .and_then(|l| l.ty.clone());
-                    match self.type_path(ty, true) {
-                        (p, _) if p.len == 0 => (Recv::Other, p),
-                        (p, true) => (Recv::TypedDyn, p),
-                        (p, false) => (Recv::Typed, p),
-                    }
-                }
-                _ => (Recv::Other, PathRef::default()),
-            },
-            Some(ast::Expr::FieldExpr(f)) => {
-                let on_self = matches!(
-                    f.expr(),
-                    Some(ast::Expr::PathExpr(e))
-                        if matches!(single(&e), Some(ast::PathSegmentKind::SelfKw))
-                );
-                match f.name_ref().filter(|_| on_self) {
+        let at = offset(at, cx.shift);
+        match sites.binary_search_by_key(&at, |s| s.0) {
+            Ok(i) => sites[i].1,
+            Err(_) => NONE,
+        }
+    }
+
+    /// The row of an [`Expr`], or [`NONE`] if a row that it needs is missing.
+    fn expr(&mut self, kind: ExprKind, a: u32, b: u32) -> u32 {
+        let (first, _) = kind.slots();
+        if first != Slot::Unused && a == NONE {
+            return NONE;
+        }
+        let row = Expr { kind, a, b };
+        let next = self.out.exprs.len() as u32;
+        let at = *self.shared.entry(row).or_insert(next);
+        if at == next {
+            self.out.exprs.push(row);
+        }
+        at
+    }
+
+    /// The value of an expression, as far as the syntax gives its type.
+    fn expr_of(&mut self, e: Option<ast::Expr>, cx: Cx) -> u32 {
+        let Some(e) = e else { return NONE };
+        if cx.depth > MAX_EXPR_DEPTH {
+            return NONE;
+        }
+        let cx = Cx {
+            depth: cx.depth + 1,
+            ..cx
+        };
+        match e {
+            ast::Expr::ParenExpr(p) => self.expr_of(p.expr(), cx),
+            ast::Expr::RefExpr(r) => {
+                let a = self.expr_of(r.expr(), cx);
+                self.expr(ExprKind::Ref, a, NONE)
+            }
+            ast::Expr::PrefixExpr(p) if p.op_kind() == Some(ast::UnaryOp::Deref) => {
+                let a = self.expr_of(p.expr(), cx);
+                self.expr(ExprKind::Deref, a, NONE)
+            }
+            ast::Expr::TryExpr(t) => {
+                let a = self.expr_of(t.expr(), cx);
+                self.expr(ExprKind::Try, a, NONE)
+            }
+            ast::Expr::AwaitExpr(w) => {
+                let a = self.expr_of(w.expr(), cx);
+                self.expr(ExprKind::Await, a, NONE)
+            }
+            ast::Expr::CastExpr(c) => {
+                let ty = self.ty(c.ty());
+                self.expr(ExprKind::Typed, ty, cx.scope)
+            }
+            ast::Expr::FieldExpr(f) => {
+                let a = self.expr_of(f.expr(), cx);
+                match f.name_ref() {
                     Some(n) => {
-                        let seg = self.seg(n.text(), n.syntax());
-                        (Recv::SelfField, self.store(vec![seg], 0, true))
+                        let name = self.sym(n.text());
+                        self.expr(ExprKind::Field, a, name)
                     }
-                    None => (Recv::Other, PathRef::default()),
+                    None => NONE,
                 }
             }
-            _ => (Recv::Other, PathRef::default()),
+            ast::Expr::Literal(_) => self.expr(ExprKind::Literal, NONE, NONE),
+            ast::Expr::PathExpr(p) => {
+                let Some(path) = p.path() else { return NONE };
+                let name = match path.segment().and_then(|s| s.kind()) {
+                    Some(ast::PathSegmentKind::SelfKw) if path.qualifier().is_none() => {
+                        Some("self".to_string())
+                    }
+                    _ => lone_name(Some(path.clone())),
+                };
+                match name.as_deref().map(|n| (n, self.bound_at(n, cx.limit))) {
+                    Some((_, Some(i))) => self.binding(i, cx.depth),
+                    Some(("self", None)) => self.expr(ExprKind::SelfValue, NONE, NONE),
+                    _ => {
+                        let at = self.site_at(path.syntax(), cx);
+                        self.expr(ExprKind::Path, at, NONE)
+                    }
+                }
+            }
+            ast::Expr::CallExpr(c) => {
+                let Some(ast::Expr::PathExpr(callee)) = c.expr() else {
+                    return NONE;
+                };
+                let Some(path) = callee.path() else {
+                    return NONE;
+                };
+                if lone_keyword(&path) {
+                    return self.expr(ExprKind::SelfType, NONE, NONE);
+                }
+                let at = self.site_at(path.syntax(), cx);
+                // The argument, where the call may wrap its type: `Some(x)`, `Box::new(x)`.
+                let wraps = path
+                    .segment()
+                    .and_then(|s| s.name_ref())
+                    .is_some_and(|n| matches!(n.text(), "Some" | "Ok" | "new" | "pin"));
+                let mut args = c.arg_list().into_iter().flat_map(|l| l.args());
+                let arg = match (wraps && at != NONE, args.next(), args.next()) {
+                    (true, Some(arg), None) => self.expr_of(Some(arg), cx),
+                    _ => NONE,
+                };
+                self.expr(ExprKind::Call, at, arg)
+            }
+            ast::Expr::MethodCallExpr(m) => {
+                let at = self.site_at(m.syntax(), cx);
+                self.expr(ExprKind::Method, at, NONE)
+            }
+            ast::Expr::RecordExpr(r) => match r.path() {
+                Some(p) if lone_keyword(&p) => self.expr(ExprKind::SelfType, NONE, NONE),
+                Some(p) => {
+                    let at = self.site_at(p.syntax(), cx);
+                    self.expr(ExprKind::Record, at, NONE)
+                }
+                None => NONE,
+            },
+            // A block that is only its last expression binds no name.
+            ast::Expr::BlockExpr(b)
+                if b.statements().next().is_none()
+                    && b.label().is_none()
+                    && b.async_token().is_none()
+                    && b.const_token().is_none()
+                    && b.try_block_modifier().is_none() =>
+            {
+                self.expr_of(b.tail_expr(), cx)
+            }
+            _ => NONE,
+        }
+    }
+
+    /// The value of a binding in scope.
+    fn binding(&mut self, i: usize, depth: u32) -> u32 {
+        if let Some(e) = self.env[i].expr {
+            return e;
+        }
+        let b = &self.env[i];
+        let cx = Cx {
+            shift: b.shift,
+            scope: b.scope,
+            limit: b.limit,
+            depth,
         };
-        self.site(SiteKind::Method, path, recv, recv_path);
+        let e = match b.source.clone() {
+            Source::Pat(p) => self.pat_value(p.syntax(), cx),
+            Source::SelfParam(ty) => {
+                let ty = self.ty(Some(ty));
+                self.expr(ExprKind::Typed, ty, cx.scope)
+            }
+        };
+        self.env[i].expr = Some(e);
+        e
+    }
+
+    /// The value that a pattern matches.
+    fn pat_value(&mut self, pat: &SyntaxNode, cx: Cx) -> u32 {
+        use SyntaxKind as K;
+        let Some(parent) = pat.parent() else {
+            return NONE;
+        };
+        if cx.depth > MAX_EXPR_DEPTH {
+            return NONE;
+        }
+        let cx = Cx {
+            depth: cx.depth + 1,
+            ..cx
+        };
+        // A declared type, or else the value that is bound.
+        let declared = |x: &mut Extract, ty: Option<ast::Type>, value: Option<ast::Expr>| match ty {
+            Some(ty) => {
+                let ty = x.ty(Some(ty));
+                x.expr(ExprKind::Typed, ty, cx.scope)
+            }
+            None => x.expr_of(value, cx),
+        };
+        match parent.kind() {
+            K::LET_STMT => {
+                let it = ast::LetStmt::cast(parent).expect("kind");
+                declared(self, it.ty(), it.initializer())
+            }
+            K::LET_EXPR => {
+                let it = ast::LetExpr::cast(parent).expect("kind");
+                self.expr_of(it.expr(), cx)
+            }
+            K::PARAM => {
+                let it = ast::Param::cast(parent).expect("kind");
+                declared(self, it.ty(), None)
+            }
+            K::MATCH_ARM => {
+                let scrutinee = parent
+                    .ancestors()
+                    .nth(2)
+                    .and_then(ast::MatchExpr::cast)
+                    .and_then(|m| m.expr());
+                self.expr_of(scrutinee, cx)
+            }
+            K::FOR_EXPR => {
+                let it = ast::ForExpr::cast(parent).expect("kind");
+                let a = self.expr_of(it.iterable(), cx);
+                self.expr(ExprKind::Elem, a, NONE)
+            }
+            K::TUPLE_STRUCT_PAT => {
+                let it = ast::TupleStructPat::cast(parent.clone()).expect("kind");
+                let at = match (it.fields().count(), it.path()) {
+                    (1, Some(path)) => self.site_at(path.syntax(), cx),
+                    _ => NONE,
+                };
+                match at {
+                    NONE => NONE,
+                    at => {
+                        let a = self.pat_value(&parent, cx);
+                        self.expr(ExprKind::Payload, a, at)
+                    }
+                }
+            }
+            K::REF_PAT => {
+                let a = self.pat_value(&parent, cx);
+                self.expr(ExprKind::Deref, a, NONE)
+            }
+            // `name @ pattern`: the pattern matches what the name binds.
+            K::PAREN_PAT | K::IDENT_PAT => self.pat_value(&parent, cx),
+            K::RECORD_PAT_FIELD => {
+                let name = ast::RecordPatField::cast(parent.clone())
+                    .and_then(|f| f.field_name())
+                    .map(|n| n.to_string());
+                let whole = parent
+                    .ancestors()
+                    .nth(2)
+                    .filter(|n| n.kind() == K::RECORD_PAT);
+                match (name, whole) {
+                    (Some(name), Some(whole)) => {
+                        let a = self.pat_value(&whole, cx);
+                        let name = self.sym(&name);
+                        self.expr(ExprKind::Field, a, name)
+                    }
+                    _ => NONE,
+                }
+            }
+            _ => NONE,
+        }
     }
 
     /// Ranks the names, sorts `defs` and `uses` by their keys, and puts the site segments last.
@@ -1472,8 +2126,10 @@ impl Extract {
         }
         for s in &mut f.sites {
             s.path.start += head;
-            if s.recv_path.len != 0 {
-                s.recv_path.start += head;
+        }
+        for e in &mut f.exprs {
+            if e.kind == ExprKind::Field {
+                e.b = sym(e.b);
             }
         }
         // Sort the definitions, then point every reference at the new places.
@@ -1507,52 +2163,31 @@ fn unraw(name: &str) -> &str {
     name.strip_prefix("r#").unwrap_or(name)
 }
 
-fn local<'a>(locals: &'a [Local], name: &str) -> Option<&'a Local> {
-    locals
-        .binary_search_by(|l| l.name.as_str().cmp(name))
-        .ok()
-        .map(|i| &locals[i])
+/// The offset in the file of an offset in a tree with this shift.
+fn offset(at: TextSize, shift: i64) -> u32 {
+    (i64::from(u32::from(at)) + shift) as u32
 }
 
-/// The names that the patterns under an item bind, sorted. A name bound once by a parameter
-/// or a `let` carries its declared type.
-fn locals(item: &SyntaxNode) -> Vec<Local> {
-    let mut all: Vec<Local> = item
-        .descendants()
-        .filter_map(ast::IdentPat::cast)
-        .filter_map(|p| {
-            let name = unraw(p.name()?.text()).to_string();
-            let parent = p.syntax().parent()?;
-            let ty = match parent.kind() {
-                SyntaxKind::PARAM => ast::Param::cast(parent)?.ty(),
-                SyntaxKind::LET_STMT => ast::LetStmt::cast(parent)?.ty(),
-                _ => None,
-            };
-            Some(Local { name, count: 1, ty })
-        })
-        .collect();
-    // `self: Pin<&mut Self>`: the receiver is not a plain `Self`. It counts as a local.
-    let typed_self = |p: ast::SelfParam| p.ty().is_some();
-    if item
-        .descendants()
-        .filter_map(ast::SelfParam::cast)
-        .any(typed_self)
-    {
-        all.push(Local {
-            name: "self".to_string(),
-            count: 1,
-            ty: None,
-        });
+/// The name of a path that is one plain segment without arguments.
+fn lone_name(path: Option<ast::Path>) -> Option<String> {
+    let path = path?;
+    let seg = path.segment()?;
+    let plain = path.qualifier().is_none()
+        && seg.coloncolon_token().is_none()
+        && seg.generic_arg_list().is_none();
+    match seg.kind()? {
+        ast::PathSegmentKind::Name(n) if plain => Some(unraw(n.text()).to_string()),
+        _ => None,
     }
-    all.sort_by(|a, b| a.name.cmp(&b.name));
-    all.dedup_by(|b, a| {
-        let same = a.name == b.name;
-        if same {
-            a.count += 1;
-        }
-        same
-    });
-    all
+}
+
+/// Whether a path is `self` or `Self` alone.
+fn lone_keyword(path: &ast::Path) -> bool {
+    path.qualifier().is_none()
+        && path.segment().is_some_and(|s| {
+            !matches!(s.kind(), Some(ast::PathSegmentKind::Name(_)))
+                && s.coloncolon_token().is_none()
+        })
 }
 
 /// Whether a block declares items or imports, and whether a macro call in it may declare some.
