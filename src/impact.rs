@@ -64,8 +64,9 @@ pub struct Side {
     blob_of: Vec<u32>,
     /// The first global unit of each file, and after the last file the number of units.
     base: Vec<u32>,
-    /// `(hash of a name, file)` for each name in a file's marks, sorted.
-    by_name: Vec<(u64, u32)>,
+    /// `(hash of a name, file, symbol)` for each name in a file's marks, sorted: a lookup
+    /// hashes no name again.
+    by_name: Vec<(u64, u32, u32)>,
     /// `(hash of a name, global unit)`: what a use of the name may be a use of, sorted. A
     /// unit by its own name, an enum by its variants, a macro call by its tokens, a macro
     /// definition by the names that it declares.
@@ -582,7 +583,7 @@ impl Side {
             let m = self.marks(file);
             let h = &hashes[self.blob_of[file as usize] as usize];
             let base = self.base[file as usize];
-            by_name.extend(h.iter().map(|&h| (h, file)));
+            by_name.extend(h.iter().enumerate().map(|(sym, &h)| (h, file, sym as u32)));
             for (i, u) in m.units.iter().enumerate() {
                 let named = !matches!(
                     u.kind,
@@ -617,10 +618,9 @@ impl Side {
         let roots = modules.filter(|(_, m)| m.scope == 0);
         self.roots = roots.map(|(i, m)| (m.file, i as u32)).collect();
         self.roots.sort_unstable();
-        for table in [&mut by_name, &mut definers] {
-            table.sort_unstable();
-            table.dedup();
-        }
+        by_name.sort_unstable();
+        definers.sort_unstable();
+        definers.dedup();
         aliases.sort_unstable();
         aliases.dedup();
         self.aliased = aliases.iter().map(|&(a, n)| (n, a)).collect();
@@ -760,15 +760,12 @@ impl Side {
         let mut sites = Vec::new();
         for name in names.iter().flat_map(|&n| self.spellings(n)) {
             let from = self.by_name.partition_point(|n| n.0 < name);
-            for &(_, file) in self.by_name[from..].iter().take_while(|n| n.0 == name) {
+            for &(_, file, sym) in self.by_name[from..].iter().take_while(|n| n.0 == name) {
                 if !sees_macro(file) {
                     continue;
                 }
                 let m = self.marks(file);
-                let Some(sym) = m.names.iter().position(|n| id_hash(n) == name) else {
-                    continue;
-                };
-                let toks = m.toks_named(sym as u32).iter();
+                let toks = m.toks_named(sym).iter();
                 sites.extend(toks.map(|t| self.global(file, m.unit_at(t.at))));
             }
         }
@@ -1142,17 +1139,13 @@ impl<'a> Walk<'a> {
         let mut list = Vec::new();
         let mut targets = Vec::new();
         let from = side.by_name.partition_point(|n| n.0 < name);
-        let files: Vec<u32> = side.by_name[from..]
+        let files: Vec<(u32, u32)> = side.by_name[from..]
             .iter()
             .take_while(|n| n.0 == name)
-            .map(|n| n.1)
+            .map(|n| (n.1, n.2))
             .collect();
-        for file in files {
+        for (file, sym) in files {
             let m = side.marks(file);
-            let Some(sym) = m.names.iter().position(|n| id_hash(n) == name) else {
-                continue;
-            };
-            let sym = sym as u32;
             for tok in m.toks_named(sym) {
                 self.out.counters.tokens += 1;
                 let pred = side.global(file, m.unit_at(tok.at));
@@ -1398,7 +1391,12 @@ impl<'a> Walk<'a> {
                             };
                             // The code it writes names what the caller's crate sees.
                             let sites = self.expansions[i].1.iter();
-                            let seen = sites.filter(|&&s| side.can_name(side.place(s).0, file));
+                            // A unit already reached gains nothing from a possible step.
+                            let level = &self.out.level;
+                            let seen = sites.filter(|&&s| {
+                                level[s as usize] == Level::No
+                                    && side.can_name(side.place(s).0, file)
+                            });
                             out.extend(seen.map(|&s| (s, Step::Expands, false)));
                         }
                         None => out.push((occ.pred, step, exact)),
