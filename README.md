@@ -25,9 +25,10 @@ rust-analyzer.
   928 pairs of concurrent reth PRs it flags 172 of the 173 pairs where git conflicts; 40
   branches take 0.4 s on a warm store ([results](docs/results.md#swarm)).
 - `tests` selects the tests that can reach a change, with a nextest filter and `cargo test`
-  commands; `impact` lists what reaches each changed item. On 44 commits and 66 mutants of
-  ripgrep, axum and stateless it missed none of 2090 failing tests; it still selects most
-  tests ([results](docs/results.md#impact-and-tests)).
+  commands; `impact` lists what reaches each changed item. On 72 commits and 84 mutants of
+  ripgrep, axum, stateless and serde it missed none of 3442 failing tests, and saved 15% to
+  73% of suite time; ripgrep's binary tests keep its selection near three quarters
+  ([results](docs/results.md#impact-and-tests)).
 - Cost follows the change: an edit to one file parses that file only and rebuilds only the
   directory nodes on its path. Unchanged subtrees are skipped by digest. `item-diff` parses
   only the files that differ, also from an empty store.

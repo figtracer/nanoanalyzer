@@ -294,50 +294,54 @@ two; `swarm` runs on the same base and commits. See [benchmarking](benchmarking.
 
 ## impact and tests
 
-`tests` against real test results (`bench/impact/mutate.py`, Linux runner, run 49143555925 at
-e687e81). For each commit: the parent's and the commit's full suite (`cargo nextest run
---workspace` and the doc tests), and two mutants of functions the commit changed (a
-`panic!` at the start of the body, or a number literal plus one). A failing test counts when
-it fails twice on one side and passes twice on the other; tests that flip otherwise are
-flaky and left out.
+`tests` against real test results (`bench/impact/mutate.py`, Linux runner, run 49171461767 at
+d4008a6). For each commit: the parent's and the commit's full suite (`cargo nextest run
+--workspace`, 60 s per test, and the doc tests), and two mutants of functions the commit
+changed (a `panic!` at the start of the body, or a number literal plus one). A failing test
+counts when it fails twice on one side and passes twice on the other, and, if missed, also
+when it runs alone; tests that flip otherwise are flaky and left out. Each check also records
+what main's binary (b60e4c6) selects.
 
 | Repository | Commits | Mutants | Failing tests | Missed | Flaky, left out |
 | --- | --- | --- | --- | --- | --- |
-| ripgrep 3e85c6c, 20 commits | 20 | 24 | 1192 | 0 | 147 |
-| axum 7b4c83c, 16 commits | 16 | 29 | 857 | 0 | 0 |
-| stateless b7c1466, 8 commits | 8 | 13 | 41 | 0 | 4 |
+| ripgrep 3e85c6c | 30 | 36 | 2519 | 0 | 160 |
+| axum 7b4c83c | 16 | 29 | 884 | 0 | 0 |
+| stateless b7c1466 | 12 | 19 | 39 | 0 | 0 |
+| serde 0233d41 | 14 (2 do not build) | 0 | 0 | 0 | 0 |
 
-Selection and time over the commits (history checks):
+Selection and time over the commits (history checks), main then this version:
 
-| Repository | Tests selected | Suite time | Selected time | `tests` time | Commits: every package / whole packages / by name |
+| Repository | Tests selected | Suite time | Selected time | Time saved | `tests` time |
 | --- | --- | --- | --- | --- | --- |
-| ripgrep | 24831 of 26124 (95%) | 187.0 s | 166.3 s (11% less) | 0.39 s per commit | 0 / 6 / 14 |
-| axum | 7534 of 7534 (100%) | 357.9 s | 376.6 s | 0.25 s per commit | 3 / 13 / 0 |
-| stateless | 213 of 309 (69%) | 1646 s | 1727 s | 0.06 s per commit | 2 / 6 / 0 |
+| ripgrep | 88.7% → 74.2% of 38743 | 239.9 s | 150.6 s → 131.3 s | 37% → 45% | 0.21 s per commit |
+| axum | 100% → 93.8% of 7534 | 352.4 s | 215.8 s → 182.3 s | 39% → 48% | 0.22 s per commit |
+| stateless | 73.1% → 49.3% of 432 | 722.4 s | 640.7 s → 616.3 s | 11% → 15% | 0.08 s per commit |
+| serde | 92.6% → 92.6% of 5740 | 148.1 s | 38.5 s → 39.3 s | 74% → 73% | 0.13 s per commit |
 
-On mutants, which change one function, the selection is smaller: 70% of ripgrep's tests,
-49% of axum's and 33% of stateless's. Times are single runs on a shared runner; a selection
-of whole packages runs no faster. Precision is low: a name with no exact answer (`new`,
-`from`, a method on an unknown receiver) is a possible use of every unit of that name in a
-crate that can see it, and a `Cargo.lock` change selects every package. Of stateless's last
-30 commits (`bench/impact/score.py`), 12 select every package, 7 whole packages, 10 tests by
-name and 1 nothing. The `mutate (axum, 0)` job took about 2.5 hours: a `panic!` in
-`handle_connection` makes the server tests wait, and the harness gives nextest no timeout.
+On mutants: ripgrep 63.2% → 61.3%, axum 49.1% → 49.1%, stateless 28.6% → 15.4%. Selected
+time is the shorter of two runs of each selection, in turns. Where precision stays low:
+ripgrep's integration tests run the `rg` binary, so a change the binary reaches selects all
+of them; serde's commits change crate-level attributes and manifest versions, which select
+the package and its dependents; stateless's slow fixture tests are reached by most commits.
+Of stateless's last 30 commits (`bench/impact/score.py`), 4 select every package (12 before),
+9 whole packages, 16 tests by name and 1 nothing.
 
-sem 0.30.1, `sem impact --diff <range> --tests`, replayed on the same checks
-(`bench/impact/sem.py`, local; a failing test counts as listed when sem lists a test of its
-name or it is the mutated function):
+sem 0.30.1, `sem impact --diff <range> --tests`, replayed on the checks of run 49167104980,
+the same commits and mutants (`bench/impact/sem.py`, local; a failing test counts as listed
+when sem lists a test of its name or it is the mutated function):
 
 | Repository | Failing tests | Listed by `tests` | Listed by sem |
 | --- | --- | --- | --- |
-| ripgrep | 1192 | 1192 | 6 |
-| axum | 857 | 857 | 12 |
-| stateless | 41 | 41 | 9 |
+| ripgrep | 2524 | 2522 | 114 |
+| axum | 884 | 884 | 12 |
+| stateless | 39 | 39 | 5 |
+
+The 2 ripgrep tests are `ignore` walk tests that fail next to other walk tests at the parent
+and pass alone; run 49171461767 leaves them out as flaky.
 
 Speed on reth: `tests <merge base>..<head>` for 10 PR heads (`bench/impact/speed.py`, Linux
-runner, run 49143555925): median 6.45 s with an empty store, 4.78 s warm (0 records
-parsed; 2436 to 2452 facts and marks records reused). Most of the warm time is building the
-resolver's world on both revisions; the walk reads about 400 thousand edges.
+runner, run 49162595811): median 4.95 s with an empty store (6.45 s before), 3.26 s warm
+(4.78 s before). A name lookup no longer hashes every name of the file that holds it.
 
 swarm: the 62% false alarms are the textual flag (two edits of one item, container or `use`
 group that git merges). `impact` does not change which pairs git merges, so the flag stays
