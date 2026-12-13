@@ -1174,6 +1174,58 @@ fn code_nested_over_the_limit_fails_with_one_line() {
     );
 }
 
+/// Runs `index HEAD` on a repository whose `src/x.rs` holds `text`, and returns how the
+/// command ended if it did not refuse the file with one line, as for any code that nests over
+/// `nesting::MAX_NESTING`.
+fn not_refused(name: &str, text: &str) -> Option<String> {
+    let repo = Repo::new();
+    repo.write("src/a.rs", "pub fn a() {}\n");
+    repo.write("src/x.rs", text);
+    repo.commit();
+    let store = TempDir::new().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_nanoanalyzer"))
+        .arg("-C")
+        .arg(repo.path())
+        .args(["index", "HEAD"])
+        .env("NANOANALYZER_STORE", store.path())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let refused = out.status.code() == Some(1)
+        && out.stdout.is_empty()
+        && stderr.starts_with("nanoanalyzer: src/x.rs:1: code nests too deeply to parse (nesting ")
+        && stderr.ends_with(", limit 4096)\n")
+        && stderr.lines().count() == 1;
+    (!refused).then(|| format!("{name}: {:?}: {stderr}", out.status))
+}
+
+/// The nesting bound counted only the groups of a macro call's token tree, since the parser
+/// does not read those tokens, and nothing of `#` and `#!`. But the parser reads a token tree
+/// as code where it takes no macro call: after a field name (`x.y!(..)`), in a field list, for
+/// `macro_rules! m (..)` in an expression, and for `do yeet !(..)`. And `#` or `#!` that start
+/// no attribute nest. So these files of 200000 levels had a bound of 6 to 12, were parsed, and
+/// overflowed the 32 MB stack of the parse thread (SIGABRT).
+#[test]
+fn tokens_that_the_parser_reads_as_code_count_toward_the_limit() {
+    let n = 200_000;
+    let deep = format!("{}x", "!".repeat(n));
+    let inputs = [
+        ("field", format!("fn f() {{ x.y !({deep}) }}\n")),
+        ("field list", format!("struct S {{ y !{{ {deep} }} }}\n")),
+        (
+            "macro_rules in an expression",
+            format!("fn f() {{ let _ = macro_rules! y ( {deep} ); }}\n"),
+        ),
+        ("yeet", format!("fn f() {{ do yeet !({deep}) }}\n")),
+        ("#!", format!("fn f() {{ if {}x {{}} }}\n", "#! ".repeat(n))),
+    ];
+    let failed: Vec<String> = inputs
+        .iter()
+        .filter_map(|(name, text)| not_refused(name, text))
+        .collect();
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
 /// `ra_ap_syntax` frees each parse tree on a thread of its own, which it starts with the
 /// default stack size, and freeing a tree recurses with its depth. That thread holds the last
 /// reference to a tree when the tree is parsed and used while the thread sleeps between its
