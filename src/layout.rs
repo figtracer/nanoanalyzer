@@ -119,7 +119,16 @@ pub struct Dep {
     pub krate: u32,
     pub name: String,
     pub target: DepTarget,
+    /// The tables that list it: bits of [`NORMAL`], [`DEV`] and [`BUILD`].
+    pub tables: u8,
 }
+
+/// `[dependencies]`, and the library of its own package for the other targets.
+pub const NORMAL: u8 = 1;
+/// `[dev-dependencies]`.
+pub const DEV: u8 = 2;
+/// `[build-dependencies]`.
+pub const BUILD: u8 = 4;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Layout {
@@ -202,6 +211,7 @@ struct DepEntry {
     path: Option<String>,
     version: Option<String>,
     workspace: bool,
+    tables: u8,
 }
 
 /// A target with an explicit `path`, or the `[lib]` table.
@@ -323,7 +333,7 @@ impl Manifest {
         let (deps, base) = match table {
             ["workspace", "dependencies", ..] => (&mut self.workspace_deps, 2),
             ["patch", _, ..] => (&mut self.patches, 2),
-            [t, ..] if is_dep_table(t) => (&mut self.deps, 1),
+            [t, ..] if dep_table(t).is_some() => (&mut self.deps, 1),
             [t] if target_array(t).is_some() => {
                 let kind = target_array(t).expect("checked");
                 match (key, self.targets.last_mut()) {
@@ -361,6 +371,9 @@ impl Manifest {
             }
         };
         let dep = &mut deps[i];
+        if let Some(t) = table.first().and_then(|t| dep_table(t)) {
+            dep.tables |= t;
+        }
         let mut set = |field: &[&str], value: &toml::Value| match field {
             // `foo = "1.2"` is the version requirement.
             [] | ["version"] => dep.version = value.str(),
@@ -381,15 +394,14 @@ impl Manifest {
     }
 }
 
-fn is_dep_table(t: &str) -> bool {
-    matches!(
-        t,
-        "dependencies"
-            | "dev-dependencies"
-            | "build-dependencies"
-            | "dev_dependencies"
-            | "build_dependencies"
-    )
+/// The bit of a dependency table.
+fn dep_table(t: &str) -> Option<u8> {
+    match t {
+        "dependencies" => Some(NORMAL),
+        "dev-dependencies" | "dev_dependencies" => Some(DEV),
+        "build-dependencies" | "build_dependencies" => Some(BUILD),
+        _ => None,
+    }
 }
 
 fn target_array(t: &str) -> Option<TargetKind> {
@@ -546,7 +558,7 @@ fn lay_out(manifests: &[(String, Manifest)], files: &[File]) -> Layout {
     for (i, range, has_lib) in &packages {
         let (dir, m) = &manifests[*i];
         let ws = workspace(dir);
-        let mut rows: Vec<(String, DepTarget)> = Vec::new();
+        let mut rows: Vec<(String, DepTarget, u8)> = Vec::new();
         for d in &m.deps {
             // A `workspace = true` entry takes its source from the workspace's table.
             let (from, source) = match (d.workspace, ws) {
@@ -555,7 +567,7 @@ fn lay_out(manifests: &[(String, Manifest)], files: &[File]) -> Layout {
                 (true, None) => (dir.as_str(), None),
             };
             let Some(source) = source else {
-                rows.push((crate_name(&d.key), DepTarget::Unknown));
+                rows.push((crate_name(&d.key), DepTarget::Unknown, d.tables));
                 continue;
             };
             let at = |from: &str, p: &str| {
@@ -596,7 +608,7 @@ fn lay_out(manifests: &[(String, Manifest)], files: &[File]) -> Layout {
                 DepTarget::Crate(c) if !renamed => layout.crates[c as usize].name.clone(),
                 _ => crate_name(&d.key),
             };
-            rows.push((name, target));
+            rows.push((name, target, d.tables));
         }
         for c in range.clone() {
             // Every other target of a package depends on its library.
@@ -606,13 +618,15 @@ fn lay_out(manifests: &[(String, Manifest)], files: &[File]) -> Layout {
                     krate: c as u32,
                     name: lib.name.clone(),
                     target: DepTarget::Crate(range.start as u32),
+                    tables: NORMAL,
                 });
             }
-            for (name, target) in &rows {
+            for (name, target, tables) in &rows {
                 layout.deps.push(Dep {
                     krate: c as u32,
                     name: name.clone(),
                     target: *target,
+                    tables: *tables,
                 });
             }
         }
@@ -626,6 +640,9 @@ fn lay_out(manifests: &[(String, Manifest)], files: &[File]) -> Layout {
         let same = a.krate == b.krate && a.name == b.name;
         if same && a.target != b.target {
             a.target = DepTarget::Unknown;
+        }
+        if same {
+            a.tables |= b.tables;
         }
         same
     });
