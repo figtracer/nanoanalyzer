@@ -1444,7 +1444,7 @@ impl<'w> Resolver<'w> {
                     )
                 }
             };
-            if !named || !self.takes_expr(name, g.count as usize, g.arg as usize) {
+            if !named || !self.takes_expr(name, g.count as usize, g.arg as usize, g.items) {
                 return false;
             }
             guard = g.parent;
@@ -1482,8 +1482,9 @@ impl<'w> Resolver<'w> {
     }
 
     /// Whether every `macro_rules!` named `name` in the repository takes argument `arg` of a
-    /// call with `count` arguments as an expression of the place of the call.
-    fn takes_expr(&self, name: &str, count: usize, arg: usize) -> bool {
+    /// call with `count` arguments as an expression of the place of the call. With `items`, the
+    /// call is among items.
+    fn takes_expr(&self, name: &str, count: usize, arg: usize, items: bool) -> bool {
         let fits = Cell::new(false);
         let every = self.laid.every_rule(name, |facts, rule| {
             let args = facts.rule_args(rule);
@@ -1496,7 +1497,7 @@ impl<'w> Resolver<'w> {
                 Rest::Any(k) => Some(args.get(arg).copied().unwrap_or(k)),
             };
             fits.set(true);
-            kind == Some(ArgKind::Expr)
+            kind == Some(ArgKind::Expr) || (items && kind == Some(ArgKind::Beside))
         });
         every && fits.get()
     }

@@ -23,7 +23,7 @@ use crate::{
 };
 
 const MAGIC: &[u8; 4] = b"NAFX";
-const FORMAT: u8 = 12;
+const FORMAT: u8 = 13;
 
 /// No row: the file's root scope has no parent, a glob has no name, and so on.
 pub const NONE: u32 = u32::MAX;
@@ -429,6 +429,8 @@ pub struct Guard {
     pub count: u32,
     /// The guard of the argument around the call, or [`NONE`].
     pub parent: u32,
+    /// The call is among items, not in a body.
+    pub items: bool,
 }
 
 /// What a rule of a `macro_rules!` does with one argument.
@@ -436,8 +438,14 @@ pub struct Guard {
 pub enum ArgKind {
     /// An `expr` fragment that the rule writes as code of the place of the call.
     Expr,
+    /// As [`ArgKind::Expr`], beside an item at the top of the transcriber: the item is in the
+    /// block of a call in a body, so the argument is code of the place only for a call
+    /// among items.
+    Beside,
     Other,
 }
+
+const ARG_KINDS: [ArgKind; 3] = [ArgKind::Expr, ArgKind::Beside, ArgKind::Other];
 
 /// What follows the listed arguments of a rule.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -453,9 +461,10 @@ pub enum Rest {
     Items,
 }
 
-const RESTS: [Rest; 5] = [
+const RESTS: [Rest; 6] = [
     Rest::End,
     Rest::Any(ArgKind::Expr),
+    Rest::Any(ArgKind::Beside),
     Rest::Any(ArgKind::Other),
     Rest::Opaque,
     Rest::Items,
@@ -712,14 +721,15 @@ impl Facts {
             w.varint(g.arg.into());
             w.varint(g.count.into());
             opt(&mut w, g.parent);
+            w.u8(g.items.into());
         }
         w.varint(self.macro_rules.len() as u64);
         for r in &self.macro_rules {
             w.varint(r.def.into());
             w.u8(RESTS.iter().position(|x| *x == r.rest).expect("listed") as u8);
             w.varint(r.args.len.into());
-            for &k in self.rule_args(r) {
-                w.u8(k as u8);
+            for k in self.rule_args(r) {
+                w.u8(ARG_KINDS.iter().position(|x| x == k).expect("listed") as u8);
             }
         }
         w.varint(self.templates.len() as u64);
@@ -868,6 +878,7 @@ impl Facts {
                 arg: r.u32()?,
                 count: r.u32()?,
                 parent: unopt(&mut r)?,
+                items: r.u8()? != 0,
             });
         }
         for _ in 0..r.count()? {
@@ -877,10 +888,7 @@ impl Facts {
                 len: r.count()? as u32,
             };
             for _ in 0..args.len {
-                f.rule_args.push(match r.u8()? {
-                    0 => ArgKind::Expr,
-                    _ => ArgKind::Other,
-                });
+                f.rule_args.push(*pick(&ARG_KINDS, r.u8()?)?);
             }
             f.macro_rules.push(MacroRule { def, args, rest });
         }
@@ -1277,7 +1285,7 @@ impl Extract {
                 self.macro_depth += 1;
                 match (standard, path) {
                     (true, _) => self.walk(&args),
-                    (false, Some(path)) => self.guarded_args(&path, &args),
+                    (false, Some(path)) => self.guarded_args(&path, &args, in_items),
                     (false, None) => {}
                 }
                 self.macro_depth -= 1;
@@ -1391,7 +1399,7 @@ impl Extract {
 
     /// Reads the arguments of a macro that is not a standard one as expressions, each under
     /// a [`Guard`]: the resolver takes its sites only if the macro's rules allow it.
-    fn guarded_args(&mut self, path: &ast::Path, args: &SyntaxNode) {
+    fn guarded_args(&mut self, path: &ast::Path, args: &SyntaxNode, items: bool) {
         let mut segs = Vec::new();
         let flags = self.segments(path, &mut segs);
         if flags & OPAQUE != 0 || segs.is_empty() {
@@ -1411,6 +1419,7 @@ impl Extract {
                 arg: i as u32,
                 count: args.len() as u32,
                 parent: outer,
+                items,
             });
             self.guard = at as u32;
             self.walk(arg);
@@ -1445,11 +1454,14 @@ impl Extract {
             let rest = match matcher_args(&matcher) {
                 _ if gives_items(&matcher, &transcriber) => Rest::Items,
                 Some((args, rest)) => {
-                    let kind = |arg: &Fragment| match arg.expr
-                        && written_in_place(&transcriber, &arg.name)
-                    {
-                        true => ArgKind::Expr,
-                        false => ArgKind::Other,
+                    let beside = shadow(&transcriber) == Shadow::Items;
+                    let kind = |arg: &Fragment| match (
+                        arg.expr && written_in_place(&transcriber, &arg.name),
+                        beside,
+                    ) {
+                        (true, false) => ArgKind::Expr,
+                        (true, true) => ArgKind::Beside,
+                        (false, _) => ArgKind::Other,
                     };
                     self.out.rule_args.extend(args.iter().map(kind));
                     match rest {
@@ -3033,7 +3045,7 @@ fn shadow(tokens: &[Token]) -> Shadow {
 /// the call. It is not if a module, an impl or a trait of the macro is around it, if an item
 /// or an import of the macro is in a block around it, or if it is in the arguments of a
 /// macro other than a standard expression macro. An item at the top of the transcriber is
-/// in the scope of the call, where the resolver knows of the macro.
+/// in the scope of the call: see [`ArgKind::Beside`].
 fn written_in_place(transcriber: &[Token], name: &str) -> bool {
     /// Counts the uses in `uses`; false if one is not in place.
     fn scan(tokens: &[Token], name: &str, top: bool, blocked: bool, uses: &mut u32) -> bool {
@@ -3080,7 +3092,6 @@ fn offset(at: TextSize, shift: i64) -> u32 {
     (i64::from(u32::from(at)) + shift) as u32
 }
 
-/// The name of a path that is one plain segment without arguments.
 /// Whether a macro call is a statement of a block, where it may bind names for what follows.
 fn statement(call: &SyntaxNode) -> bool {
     use SyntaxKind as K;
@@ -3101,6 +3112,7 @@ fn bare(mut ty: Option<ast::Type>) -> Option<ast::Type> {
     }
 }
 
+/// The name of a path that is one plain segment without arguments.
 fn lone_name(path: Option<ast::Path>) -> Option<String> {
     let path = path?;
     let seg = path.segment()?;

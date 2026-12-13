@@ -189,7 +189,7 @@ What resolves:
 - calls in an argument of a `macro_rules!` of the repository, if every rule of every macro
   of that name takes the argument as `$x:expr` and writes it as code of the place of the
   call: not under a module, impl or trait of the macro, not in a block beside an item or
-  import of the macro, not in the arguments of another macro (`rgtest!(name, |dir, cmd|
+  import of the macro, not beside an item at the top of the macro for a call in a body, not in the arguments of another macro (`rgtest!(name, |dir, cmd|
   { .. })`, `assert_ready!(fut.poll())`);
 - items in the braces of a macro call in a module, as `cfg_rt! { fn spawn() {} }`, if every
   rule of every macro of that name is `($($i:item)*) => { $( #[..] $i )* }`: the items are
