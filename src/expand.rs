@@ -586,7 +586,10 @@ fn fragment_len(frag: Frag, toks: &[Tt], pos: usize, unsure: &Cell<bool>) -> Opt
                     // keyword such as `return`, starts one.
                     operand = open == 0
                         && t.text().is_some_and(|s| match frag {
-                            Frag::Expr => starts_operand(s),
+                            Frag::Expr => {
+                                starts_operand(s)
+                                    || (operand && continues_prefix(t, prev, toks.get(end + 1)))
+                            }
                             _ => starts_subpattern(s),
                         });
                 }
@@ -676,6 +679,22 @@ fn starts_operand(s: &str) -> bool {
             | "else"
             | "yield"
     )
+}
+
+/// Whether `t` continues a prefix after which an operand still starts: the `mut` of `&mut`,
+/// the `raw` and `const` or `mut` of `&raw const` and `&raw mut`, and the label of
+/// `break 'a`. A `<` after them opens a qualified path, as in `&mut <T as Tr<A, B>>::C`.
+fn continues_prefix(t: &Tt, prev: Option<&Tt>, next: Option<&Tt>) -> bool {
+    let after = |ss: &[&str]| prev.is_some_and(|p| ss.iter().any(|s| p.is(s)));
+    match t {
+        Tt::Leaf { text, kind, .. } => match text.as_str() {
+            "mut" => after(&["&", "&&", "raw"]),
+            "const" => after(&["raw"]),
+            "raw" => after(&["&", "&&"]) && next.is_some_and(|n| n.is("const") || n.is("mut")),
+            _ => *kind == SyntaxKind::LIFETIME_IDENT && after(&["break"]),
+        },
+        Tt::Group { .. } => false,
+    }
 }
 
 /// Whether `t` can continue the type after `as` in an expression, such as `&dyn Tr<A, B>`,
