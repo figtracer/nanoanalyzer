@@ -1366,3 +1366,25 @@ fn a_trait_method_with_another_self_may_come_before_the_inherent_one() {
     // The same `self`: the two are found at the same step, and the inherent one is taken.
     assert_eq!(calls(&w, "same"), ["k::A::same"]);
 }
+
+#[test]
+fn an_impl_for_some_arguments_of_a_type_does_not_speak_for_the_others() {
+    // rustc: `C<u16>` has no inherent `m`; the impl is for `C<u8>`. It has `Tc::m`, and
+    // `only` through `Deref`.
+    let w = typed(
+        "pub struct C<X>(X);\npub trait Tc { fn m(&self); fn f(); }\n\
+         impl Tc for C<u16> { fn m(&self) {} fn f() {} }\n\
+         impl C<u8> { pub fn m(&self) {} pub fn f() {} pub fn only(&self) {} pub fn one(&self) {} }\n\
+         impl std::ops::Deref for C<u16> { type Target = D; fn deref(&self) -> &D { &D } }\n\
+         pub struct D;\nimpl D { pub fn only(&self) {} }\n\
+         pub struct G<X>(X);\nimpl<X> G<X> { pub fn all(&self) {} }\nimpl G<u8> { pub fn some(&self) {} }\n\
+         fn f(c: C<u16>, g: G<u8>) { c.m(); C::<u16>::f(); c.only(); g.all(); g.some(); }\n",
+    );
+    let unknown = "unknown: several definitions";
+    assert_eq!(calls(&w, "m"), [unknown]);
+    assert_eq!(calls(&w, "f"), [unknown]);
+    assert_eq!(calls(&w, "only"), [unknown]);
+    // No other impl and no `Deref`: the code compiles only if the type is `G<u8>`.
+    assert_eq!(calls(&w, "all"), ["k::G::all"]);
+    assert_eq!(calls(&w, "some"), ["k::G::some"]);
+}
