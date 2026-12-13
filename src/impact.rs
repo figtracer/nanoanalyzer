@@ -175,8 +175,8 @@ pub enum Widen {
     Builds(String),
     /// A change that reaches code that runs without being named.
     Startup(String),
-    /// A change that reaches a call of a macro that is not in the repository: it may declare
-    /// items under names that are not written.
+    /// A change that reaches a call of a macro that is not in the repository, or of one that
+    /// builds names: it may declare items under names that are not written.
     Foreign(String),
 }
 
@@ -193,7 +193,7 @@ impl Widen {
             }
             Widen::Startup(item) => format!("{item}: runs without being named"),
             Widen::Foreign(item) => {
-                format!("{item}: a macro of another crate may declare items")
+                format!("{item}: a macro may declare items under names that are not written")
             }
         }
     }
@@ -218,6 +218,11 @@ pub struct Seed {
 pub struct Sides {
     pub diff: ItemDiff,
     pub paths: Vec<PathChange>,
+    /// The changed paths that no code can read: not Rust code, not a build input, and
+    /// named by no `.rs` file of the new tree. Sorted.
+    pub unread: Vec<String>,
+    /// The `.rs` files read to find them.
+    pub texts_read: u64,
     pub old: Side,
     pub new: Side,
 }
@@ -259,13 +264,64 @@ impl Range {
             0,
             &mut paths,
         )?;
+        let new = Side::load(ix, &self.to)?;
+        let (unread, texts_read) = unread(ix, &new, &paths)?;
         Ok(Sides {
             diff,
             paths,
+            unread,
+            texts_read,
             old: Side::load(ix, &self.from)?,
-            new: Side::load(ix, &self.to)?,
+            new,
         })
     }
+}
+
+/// A build input of cargo: a change to it can change any build.
+fn build_input(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let config =
+        |dir: &str| path.starts_with(&format!("{dir}/")) || path.contains(&format!("/{dir}/"));
+    config(".cargo")
+        || config(".config")
+        || matches!(
+            name,
+            "Cargo.toml" | "Cargo.lock" | "rust-toolchain" | "rust-toolchain.toml"
+        )
+}
+
+/// The changed paths that are not Rust code or a build input, and that no `.rs` file of
+/// `side` names by a part of the path: neither `include_str!`, a build script nor a test
+/// can read them by name. A hidden file other than one under `.github/` is kept: tools
+/// such as `.env` readers find those without a name in the code. Sorted, with the number
+/// of `.rs` files read.
+fn unread<S: ObjectSource>(
+    ix: &mut Index<S>,
+    side: &Side,
+    paths: &[PathChange],
+) -> io::Result<(Vec<String>, u64)> {
+    let hidden = |p: &str| !p.starts_with(".github/") && p.split('/').any(|c| c.starts_with('.'));
+    let mut open: Vec<&str> = paths
+        .iter()
+        .map(|p| p.path.as_str())
+        .filter(|p| !p.ends_with(".rs") && !build_input(p) && !hidden(p))
+        .collect();
+    let mut blobs: Vec<&ObjectId> = side.world.files().iter().map(|f| &f.blob).collect();
+    blobs.sort_unstable();
+    blobs.dedup();
+    let mut read = 0;
+    for blob in blobs {
+        if open.is_empty() {
+            break;
+        }
+        let bytes = ix.blob(blob)?;
+        read += 1;
+        let text = String::from_utf8_lossy(&bytes);
+        open.retain(|p| !p.split('/').any(|part| text.contains(part)));
+    }
+    let mut out: Vec<String> = open.into_iter().map(String::from).collect();
+    out.sort_unstable();
+    Ok((out, read))
 }
 
 /// The paths of the blobs that differ between two trees, in path order. Equal subtrees are
@@ -1149,7 +1205,9 @@ impl Sides {
                     continue;
                 }
                 let name = p.path.rsplit('/').next().unwrap_or(&p.path);
-                let config = p.path.starts_with(".cargo/") || p.path.contains("/.cargo/");
+                if sides.unread.binary_search(&p.path).is_ok() {
+                    continue;
+                }
                 let widen = if p.path.ends_with(".rs") {
                     let in_crate = side
                         .file(&p.path)
@@ -1163,12 +1221,7 @@ impl Sides {
                         Widen::Manifest(p.path.clone()),
                         side.manifest_reach(&p.path),
                     )
-                } else if config
-                    || matches!(
-                        name,
-                        "Cargo.lock" | "rust-toolchain" | "rust-toolchain.toml"
-                    )
-                {
+                } else if build_input(&p.path) {
                     (Widen::Manifest(p.path.clone()), Reach::All)
                 } else {
                     (Widen::Other(p.path.clone()), side.reach_of(&p.path))
