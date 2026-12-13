@@ -236,3 +236,36 @@ fn json_has_the_filters() {
     assert!(out.contains("\"nextest\":\"(package(=k) & (kind(=lib) | kind(=proc-macro)) & (test(=tests::uses_a) | test(/^tests::uses_a::/)))\""), "{out}");
 }
 
+
+/// The filters of the `cargo test --doc` commands that `tests` prints.
+fn doc_filters(repo: &Repo) -> Vec<String> {
+    let lines = cargo_lines(repo);
+    let doc = lines.iter().find(|l| l.contains(" --doc")).expect("a doc command");
+    let filters = doc.split(" -- ").nth(1).unwrap_or("");
+    filters.split_whitespace().map(|f| f.trim_matches('\'').to_string()).collect()
+}
+
+#[test]
+fn doc_test_filters_match_the_names_that_rustdoc_gives() {
+    // rustdoc names a documentation test `<file> - <item path> (line <n>)`, and `cargo test`
+    // runs the tests whose name contains a filter.
+    let lib = "
+/// ```
+/// k::a();
+/// ```
+pub fn a() -> u32 { 1 }
+pub mod m {
+    /// ```
+    /// k::a();
+    /// ```
+    pub struct S;
+}
+";
+    let repo = Repo::new(&[("Cargo.toml", MANIFEST), ("src/lib.rs", lib)]);
+    repo.commit(&[("src/lib.rs", &lib.replace("{ 1 }", "{ 2 }"))]);
+    let names = ["src/lib.rs - a (line 2)", "src/lib.rs - m::S (line 7)"];
+    let filters = doc_filters(&repo);
+    for name in names {
+        assert!(filters.iter().any(|f| name.contains(f.as_str())), "{name}: {filters:?}");
+    }
+}
