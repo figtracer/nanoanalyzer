@@ -324,6 +324,110 @@ const POINTER_METHODS: [&str; 22] = [
     "type_id",
 ];
 
+/// The methods that the standard library gives a type of the repository: each with its trait
+/// and how it takes `self`. The trait is empty for a blanket impl for every type. Sorted by
+/// method.
+#[rustfmt::skip]
+const STD_METHODS: [(&str, &str, SelfKind); 214] = {
+    use SelfKind::{Mut as M, Other as O, Ref as R, Value as V};
+    [
+        ("add", "Add", V), ("add_assign", "AddAssign", M),
+        ("advance_back_by", "DoubleEndedIterator", M), ("advance_by", "Iterator", M),
+        ("all", "Iterator", M), ("any", "Iterator", M), ("array_chunks", "Iterator", V),
+        ("as_mut", "AsMut", M), ("as_ref", "AsRef", R), ("bitand", "BitAnd", V),
+        ("bitand_assign", "BitAndAssign", M), ("bitor", "BitOr", V), ("bitor_assign", "BitOrAssign", M),
+        ("bitxor", "BitXor", V), ("bitxor_assign", "BitXorAssign", M), ("borrow", "", R),
+        ("borrow", "Borrow", R), ("borrow_mut", "", M), ("borrow_mut", "BorrowMut", M),
+        ("by_ref", "Iterator", M), ("by_ref", "Read", M), ("by_ref", "Write", M), ("bytes", "Read", V),
+        ("call", "Fn", R), ("call_mut", "Fn", M), ("call_mut", "FnMut", M), ("call_once", "Fn", V),
+        ("call_once", "FnMut", V), ("call_once", "FnOnce", V), ("cause", "Error", R),
+        ("chain", "Iterator", V), ("chain", "Read", V), ("clamp", "Ord", V), ("clone", "Clone", R),
+        ("clone_from", "Clone", M), ("clone_into", "Clone", R), ("clone_into", "ToOwned", R),
+        ("cloned", "Iterator", V), ("cmp", "Iterator", V), ("cmp", "Ord", R), ("cmp_by", "Iterator", V),
+        ("collect", "Iterator", V), ("collect_into", "Iterator", V), ("consume", "BufRead", M),
+        ("copied", "Iterator", V), ("count", "Iterator", V), ("cycle", "Iterator", V),
+        ("deref", "Deref", R), ("deref_mut", "DerefMut", M), ("description", "Error", R),
+        ("div", "Div", V), ("div_assign", "DivAssign", M), ("drop", "Drop", M),
+        ("enumerate", "Iterator", V), ("eq", "Iterator", V), ("eq", "PartialEq", R),
+        ("eq_by", "Iterator", V), ("extend", "Extend", M), ("extend_one", "Extend", M),
+        ("extend_reserve", "Extend", M), ("fill_buf", "BufRead", M), ("filter", "Iterator", V),
+        ("filter_map", "Iterator", V), ("find", "Iterator", M), ("find_map", "Iterator", M),
+        ("finish", "Hasher", R), ("flat_map", "Iterator", V), ("flatten", "Iterator", V),
+        ("flush", "Write", M), ("fmt", "Debug", R), ("fmt", "Display", R), ("fold", "Iterator", V),
+        ("for_each", "Iterator", V), ("fuse", "Iterator", V), ("ge", "Iterator", V),
+        ("ge", "PartialOrd", R), ("gt", "Iterator", V), ("gt", "PartialOrd", R),
+        ("has_data_left", "BufRead", M), ("hash", "Hash", R), ("index", "Index", R),
+        ("index_mut", "IndexMut", M), ("inspect", "Iterator", V), ("intersperse", "Iterator", V),
+        ("intersperse_with", "Iterator", V), ("into", "", V), ("into", "Into", V),
+        ("into_future", "Future", V), ("into_future", "IntoFuture", V),
+        ("into_iter", "IntoIterator", V), ("into_iter", "Iterator", V),
+        ("is_empty", "ExactSizeIterator", R), ("is_partitioned", "Iterator", V),
+        ("is_read_vectored", "Read", R), ("is_sorted", "Iterator", V), ("is_sorted_by", "Iterator", V),
+        ("is_sorted_by_key", "Iterator", V), ("is_write_vectored", "Write", R), ("last", "Iterator", V),
+        ("le", "Iterator", V), ("le", "PartialOrd", R), ("len", "ExactSizeIterator", R),
+        ("lines", "BufRead", V), ("lt", "Iterator", V), ("lt", "PartialOrd", R), ("map", "Iterator", V),
+        ("map_while", "Iterator", V), ("map_windows", "Iterator", V), ("max", "Iterator", V),
+        ("max", "Ord", V), ("max_by", "Iterator", V), ("max_by_key", "Iterator", V),
+        ("min", "Iterator", V), ("min", "Ord", V), ("min_by", "Iterator", V),
+        ("min_by_key", "Iterator", V), ("mul", "Mul", V), ("mul_assign", "MulAssign", M),
+        ("ne", "Iterator", V), ("ne", "PartialEq", R), ("neg", "Neg", V), ("next", "Iterator", M),
+        ("next_back", "DoubleEndedIterator", M), ("next_chunk", "Iterator", M), ("not", "Not", V),
+        ("nth", "Iterator", M), ("nth_back", "DoubleEndedIterator", M), ("partial_cmp", "Iterator", V),
+        ("partial_cmp", "PartialOrd", R), ("partial_cmp_by", "Iterator", V),
+        ("partition", "Iterator", V), ("partition_in_place", "Iterator", V),
+        ("peekable", "Iterator", V), ("poll", "Future", O), ("position", "Iterator", M),
+        ("product", "Iterator", V), ("provide", "Error", R), ("read", "Read", M),
+        ("read_buf", "Read", M), ("read_buf_exact", "Read", M), ("read_exact", "Read", M),
+        ("read_line", "BufRead", M), ("read_to_end", "Read", M), ("read_to_string", "Read", M),
+        ("read_until", "BufRead", M), ("read_vectored", "Read", M), ("reduce", "Iterator", V),
+        ("rem", "Rem", V), ("rem_assign", "RemAssign", M), ("rev", "Iterator", V),
+        ("rewind", "Seek", M), ("rfind", "DoubleEndedIterator", M), ("rfold", "DoubleEndedIterator", V),
+        ("rposition", "Iterator", M), ("scan", "Iterator", V), ("seek", "Seek", M),
+        ("seek_relative", "Seek", M), ("shl", "Shl", V), ("shl_assign", "ShlAssign", M),
+        ("shr", "Shr", V), ("shr_assign", "ShrAssign", M), ("size_hint", "Iterator", R),
+        ("skip", "Iterator", V), ("skip_until", "BufRead", M), ("skip_while", "Iterator", V),
+        ("source", "Error", R), ("split", "BufRead", V), ("step_by", "Iterator", V),
+        ("stream_len", "Seek", M), ("stream_position", "Seek", M), ("sub", "Sub", V),
+        ("sub_assign", "SubAssign", M), ("sum", "Iterator", V), ("take", "Iterator", V),
+        ("take", "Read", V), ("take_while", "Iterator", V), ("to_owned", "Clone", R),
+        ("to_owned", "ToOwned", R), ("to_string", "Display", R), ("to_string", "ToString", R),
+        ("try_collect", "Iterator", M), ("try_find", "Iterator", M), ("try_fold", "Iterator", M),
+        ("try_for_each", "Iterator", M), ("try_into", "", V), ("try_into", "TryInto", V),
+        ("try_reduce", "Iterator", M), ("try_rfold", "DoubleEndedIterator", M), ("type_id", "", R),
+        ("type_id", "Any", R), ("unzip", "Iterator", V), ("write", "Hasher", M), ("write", "Write", M),
+        ("write_all", "Write", M), ("write_all_vectored", "Write", M), ("write_char", "Write", M),
+        ("write_fmt", "Write", M), ("write_i128", "Hasher", M), ("write_i16", "Hasher", M),
+        ("write_i32", "Hasher", M), ("write_i64", "Hasher", M), ("write_i8", "Hasher", M),
+        ("write_isize", "Hasher", M), ("write_length_prefix", "Hasher", M), ("write_str", "Hasher", M),
+        ("write_str", "Write", M), ("write_u128", "Hasher", M), ("write_u16", "Hasher", M),
+        ("write_u32", "Hasher", M), ("write_u64", "Hasher", M), ("write_u8", "Hasher", M),
+        ("write_usize", "Hasher", M), ("write_vectored", "Write", M), ("zip", "Iterator", V),
+    ]
+};
+
+/// The traits of [`STD_METHODS`] that a type may have with no impl in the repository: by a
+/// blanket impl or a derive.
+const GIVEN_TRAITS: [&str; 8] = [
+    "",
+    "Clone",
+    "Debug",
+    "Display",
+    "Hash",
+    "Ord",
+    "PartialEq",
+    "PartialOrd",
+];
+
+/// The ways that the methods `name` of the standard library take `self`, for the traits that
+/// `has` holds for: a bit for each [`SelfKind`].
+fn std_selves(name: &str, has: impl Fn(&str) -> bool) -> u8 {
+    let from = STD_METHODS.partition_point(|m| m.0 < name);
+    let named = STD_METHODS[from..].iter().take_while(|m| m.0 == name);
+    named
+        .filter(|m| has(m.1))
+        .fold(0, |bits, m| bits | 1 << m.2 as u8)
+}
+
 /// How deep the type of a receiver is followed through calls, aliases and dereferences.
 const MAX_TYPE_DEPTH: u32 = 64;
 
@@ -1970,7 +2074,9 @@ impl<'w> Resolver<'w> {
                 };
             }
             match self.impl_item(id, name, Ns::Value, Some(true)) {
-                Some(Step::Def(m, _)) if self.has_twin(m) || self.yields(m, refs) => {
+                Some(Step::Def(m, _))
+                    if self.has_twin(m) || self.yields(m, refs) || self.outrun(id, m, name) =>
+                {
                     return unknown;
                 }
                 Some(Step::Def(m, at)) => {
@@ -1986,7 +2092,11 @@ impl<'w> Resolver<'w> {
             let same = matches!(name, "clone" | "to_owned");
             match self.deref_target(id, depth) {
                 _ if same => return (Outcome::Unknown(Reason::Method), t),
-                Some(target) if !POINTER_METHODS.contains(&name) && !open(self.open_methods) => {
+                Some(target)
+                    if !POINTER_METHODS.contains(&name)
+                        && !open(self.open_methods)
+                        && self.given_selves(id, name) == 0 =>
+                {
                     t = target;
                 }
                 _ => return unknown,
@@ -2073,6 +2183,25 @@ impl<'w> Resolver<'w> {
             SelfKind::Value | SelfKind::Other => 0,
         };
         of_trait && refs > within
+    }
+
+    /// The ways that a method `name` that the standard library gives the type `ty` takes
+    /// `self`: by a blanket impl, a derive, or a trait that the type has an impl of.
+    fn given_selves(&self, ty: DefId, name: &str) -> u8 {
+        std_selves(name, |t| {
+            GIVEN_TRAITS.contains(&t)
+                || self
+                    .impls_of(ty)
+                    .any(|row| self.outer_trait(row) == Some(t))
+        })
+    }
+
+    /// Whether a method of the standard library may come before the method `m` of the type
+    /// `ty`: one of its name that takes `self` in another way, so at another step.
+    fn outrun(&self, ty: DefId, m: DefId, name: &str) -> bool {
+        let facts = self.facts(m.file);
+        let own = 1 << facts.self_kind(&facts.defs[m.def as usize]) as u8;
+        self.given_selves(ty, name) & !own != 0
     }
 
     /// Whether a macro call of the function's file may declare a function of its name: in
@@ -2453,5 +2582,20 @@ pub fn kind_str(kind: SiteKind) -> &'static str {
         SiteKind::Value => "value",
         SiteKind::Type => "type",
         SiteKind::Method => "method",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tables_of_names_are_sorted() {
+        assert!(
+            STD_METHODS
+                .windows(2)
+                .all(|w| (w[0].0, w[0].1) < (w[1].0, w[1].1))
+        );
+        assert!(std_selves("into", |t| t.is_empty()) == 1 << SelfKind::Value as u8);
     }
 }
