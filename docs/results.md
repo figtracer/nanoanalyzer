@@ -97,3 +97,42 @@ crates. syn's precision is low for both: most of its methods share a name.
 - item-diff: `python3 bench/compare/score.py --repos DIR [--sem BIN] --check`; the truth is
   `truth.json.gz`, rebuilt byte for byte by `oracle.py`.
 - defs and refs: `python3 bench/compare/queries.py --repo DIR --scip FILE [--sem BIN]`.
+
+## swarm
+
+`swarm` against `git merge-tree` on 928 pairs of reth PRs that were open at the same time
+(`bench/swarm`, Linux runner, run 49100913767):
+
+| Measure | Result |
+| --- | --- |
+| Pairs where git conflicts in a `.rs` file | 173 of 928 |
+| Of those, pairs that `swarm` flags | 172 (99.4%) |
+| Conflicted `.rs` files that a collision names | 284 of 285 (99.6%) |
+| Flagged pairs that git merges cleanly | 465 of 637 (73%) |
+| Clean pairs flagged | 465 of 755 (62%) |
+| 40 branches, warm store | 0.40 s (median of 7); 0 blobs parsed; 896 nodes, 367 outlines, 169 blobs read |
+| 40 branches, empty store | 5.1 s; 1706 blobs parsed |
+
+A pair is flagged when it has a same-item collision, or a same-container one in an impl,
+trait, inline module or `use` group. By class:
+
+| Class | Pairs flagged | Of them with a git conflict | Recall alone |
+| --- | --- | --- | --- |
+| same item | 284 | 130 (46%) | 75% |
+| same container | 489 | 129 (26%) | 75% |
+| same use group | 214 | 99 (46%) | 57% |
+| same file (not in the flag) | 242 | 83 (34%) | 48% |
+| signature use (heuristic, not in the flag) | 233 | 94 (40%) | 54% |
+| flag: item, container, use group | 637 | 172 (27%) | 99.4% |
+| flag plus same file | 704 | 173 (25%) | 100% |
+
+The missed pair adds test functions at the end of one file (`same file` only). Most false
+alarms are two edits of one item, or of one impl, that git merges because their lines are
+apart; they still change the same code, so a reviewer of the second branch should know.
+
+No other tool we know of compares N branches like this; the closest preview one branch
+against the working tree.
+
+Method: the PR that landed first is taken at its head, the other at its last commit before it
+merged main past the first. Both are replayed onto one base. Truth is `git merge-tree` of the
+two; `swarm` runs on the same base and commits. See [benchmarking](benchmarking.md#swarm-truth).
