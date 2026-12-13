@@ -1226,6 +1226,56 @@ fn tokens_that_the_parser_reads_as_code_count_toward_the_limit() {
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
+/// The nesting bound ends a run where it takes every construct to have ended, but the parser
+/// went on past these points: it takes a `;`, `,` or `=>` that follows an operator or keyword
+/// into an error node and goes on (`! ; %`, `f(=> =>`, `x = a < b > ; = ...`); it leaves a
+/// match arm's pattern at the first token that is not one (`|| yield`), and reads the rest as
+/// an expression; a `}` in closure parameters or in a `let` pattern does not end them; and the
+/// bars after `for<'a>` or `async move` open closures. These files had a bound of 6 to 15, were
+/// parsed, and overflowed the stack of the parse thread when parsing or freeing (SIGABRT).
+#[test]
+fn runs_end_only_where_the_parser_has_ended_every_construct() {
+    let n = 200_000;
+    let inputs = [
+        (
+            "`;` after `!`",
+            format!("fn f() {{ {}x }}\n", "! ; % ".repeat(1_000_000)),
+        ),
+        (
+            "`=>` in arguments",
+            format!("fn f() {{ f({}x) }}\n", "=> ".repeat(1_000_000)),
+        ),
+        (
+            "`;` after a comparison",
+            format!("fn f() {{ x{} x }}\n", " = a < b > ;".repeat(n)),
+        ),
+        (
+            "`|` after the pattern",
+            format!("fn f() {{ match x {{ {}}} }}\n", "|| yield ".repeat(n)),
+        ),
+        (
+            "`}` in a `let` pattern",
+            format!("fn f() {{ if {}x {{}} }}\n", "let S {} yield if ".repeat(n)),
+        ),
+        (
+            "`}` in closure parameters",
+            format!(
+                "fn f() {{ if S {{}} {}x }}\n",
+                "async move | 'a z S {} ".repeat(n)
+            ),
+        ),
+        (
+            "closure binders",
+            format!("fn f() {{ let _ = {}x; }}\n", "for<'a> |a, b| ".repeat(n)),
+        ),
+    ];
+    let failed: Vec<String> = inputs
+        .iter()
+        .filter_map(|(name, text)| not_refused(name, text))
+        .collect();
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
 /// `ra_ap_syntax` frees each parse tree on a thread of its own, which it starts with the
 /// default stack size, and freeing a tree recurses with its depth. That thread holds the last
 /// reference to a tree when the tree is parsed and used while the thread sleeps between its
