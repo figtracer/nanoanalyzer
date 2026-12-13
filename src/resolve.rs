@@ -2785,8 +2785,17 @@ impl<'w> Resolver<'w> {
         };
         let sub = |x: u32| self.eval_expr(module, within, x, depth + 1);
         match e.kind {
-            ExprKind::SelfValue | ExprKind::SelfType => {
-                self.nominal(self.self_type(Place { module, scope: 0 }, within))
+            ExprKind::SelfType => self.nominal(self.self_type(Place { module, scope: 0 }, within)),
+            // `self` of `&self` is a reference to `Self`, and `Self` of an impl for `&Type` is
+            // a reference too.
+            ExprKind::SelfValue => {
+                let mut t = self.nominal(self.self_type(Place { module, scope: 0 }, within));
+                let of_ref = (facts.owners.get(within as usize))
+                    .is_some_and(|o| o.kind == OwnerKind::Impl && o.by_ref);
+                for _ in 0..e.a + u32::from(of_ref) {
+                    t = t.wrap(Wrap::Ref);
+                }
+                t
             }
             ExprKind::Literal => Type::of(Core::Foreign),
             ExprKind::Typed => {

@@ -23,7 +23,7 @@ use crate::{
 };
 
 const MAGIC: &[u8; 4] = b"NAFX";
-const FORMAT: u8 = 15;
+const FORMAT: u8 = 16;
 
 /// No row: the file's root scope has no parent, a glob has no name, and so on.
 pub const NONE: u32 = u32::MAX;
@@ -323,7 +323,8 @@ pub struct Expr {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ExprKind {
-    /// `self`, where the function does not declare its type.
+    /// `self`, where the function does not declare its type: `a` is 1 if it is `&self` or
+    /// `&mut self`, else 0.
     SelfValue,
     /// `Self { .. }` or `Self(..)`.
     SelfType,
@@ -378,6 +379,8 @@ const EXPR_KINDS: [ExprKind; 15] = [
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Slot {
     Unused,
+    /// 0 or 1.
+    Bit,
     Expr,
     Site,
     Ty,
@@ -388,9 +391,8 @@ enum Slot {
 impl ExprKind {
     fn slots(self) -> (Slot, Slot) {
         match self {
-            ExprKind::SelfValue | ExprKind::SelfType | ExprKind::Literal => {
-                (Slot::Unused, Slot::Unused)
-            }
+            ExprKind::SelfValue => (Slot::Bit, Slot::Unused),
+            ExprKind::SelfType | ExprKind::Literal => (Slot::Unused, Slot::Unused),
             ExprKind::Typed => (Slot::Ty, Slot::Scope),
             ExprKind::Path | ExprKind::Method | ExprKind::Record => (Slot::Site, Slot::Unused),
             ExprKind::Call => (Slot::Site, Slot::Expr),
@@ -1021,6 +1023,7 @@ impl Facts {
             && self.exprs.iter().enumerate().all(|(i, e)| {
                 let fits = |slot: Slot, v: u32| match slot {
                     Slot::Unused => true,
+                    Slot::Bit => v <= 1,
                     Slot::Expr => v == NONE || (v as usize) < i,
                     Slot::Site => v < sites,
                     Slot::Ty => in_or_none(v, types),
@@ -2650,7 +2653,15 @@ impl Extract {
                 };
                 match name.as_deref().map(|n| (n, self.bound_at(n, cx.limit))) {
                     Some((_, Some(i))) => self.binding(i, cx.depth),
-                    Some(("self", None)) => self.expr(ExprKind::SelfValue, NONE, NONE),
+                    Some(("self", None)) => {
+                        // `&self` and `&mut self` are references; closures take the `self` of
+                        // their function.
+                        let by_ref = (p.syntax().ancestors())
+                            .find_map(ast::Fn::cast)
+                            .and_then(|f| f.param_list()?.self_param())
+                            .is_some_and(|s| s.amp_token().is_some());
+                        self.expr(ExprKind::SelfValue, u32::from(by_ref), NONE)
+                    }
                     _ => {
                         let at = self.site_at(path.syntax(), cx);
                         self.expr(ExprKind::Path, at, NONE)
