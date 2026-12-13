@@ -17,17 +17,21 @@ use ra_ap_syntax::{NodeOrToken, SyntaxElement, SyntaxKind, SyntaxNode};
 
 /// A token, or a delimited group of them. `space` says whether whitespace or a comment
 /// follows it in the source, so that an expansion keeps the layout of the code it comes from.
+/// `shown`, if set, is written in place of the token: a doc comment in a call matches as the
+/// tokens of its `#[doc]` attribute (see [`desugar_docs`]), and is written as the comment.
 #[derive(Clone, Debug)]
 enum Tt {
     Leaf {
         text: String,
         kind: SyntaxKind,
         space: bool,
+        shown: Option<Rc<str>>,
     },
     Group {
         open: char,
         inner: Vec<Tt>,
         space: bool,
+        shown: Option<Rc<str>>,
     },
 }
 
@@ -63,6 +67,19 @@ impl Tt {
     }
 
     fn write(&self, out: &mut String) {
+        if let Tt::Leaf {
+            shown: Some(text), ..
+        }
+        | Tt::Group {
+            shown: Some(text), ..
+        } = self
+        {
+            if !text.is_empty() {
+                emit(out, text);
+                out.push(if text.starts_with("//") { '\n' } else { ' ' });
+            }
+            return;
+        }
         match self {
             Tt::Leaf { text, space, .. } => {
                 emit(out, text);
@@ -73,7 +90,9 @@ impl Tt {
                     out.push(' ');
                 }
             }
-            Tt::Group { open, inner, space } => {
+            Tt::Group {
+                open, inner, space, ..
+            } => {
                 out.push(*open);
                 for t in inner {
                     t.write(out);
@@ -158,6 +177,7 @@ fn token_trees(node: &SyntaxNode) -> Vec<Tt> {
                     open,
                     inner: token_trees(n),
                     space: false,
+                    shown: None,
                 });
             }
             NodeOrToken::Node(n) => {
@@ -171,6 +191,7 @@ fn token_trees(node: &SyntaxNode) -> Vec<Tt> {
                         text: t.text().to_string(),
                         kind: t.kind(),
                         space: true,
+                        shown: None,
                     });
                 }
             }
@@ -190,6 +211,7 @@ fn token_trees(node: &SyntaxNode) -> Vec<Tt> {
                     text: t.text().to_string(),
                     kind,
                     space: false,
+                    shown: None,
                 });
             }
         }
@@ -264,6 +286,8 @@ fn parse_matcher(tts: &[Tt]) -> Option<Vec<Pat>> {
                 }
                 _ => return None,
             },
+            // rustc skips a doc comment in a matcher.
+            Tt::Leaf { kind, .. } if doc_comment(*kind) => i += 1,
             Tt::Leaf { text, .. } => {
                 out.push(Pat::Lit(text.clone()));
                 i += 1;
@@ -587,6 +611,78 @@ fn cannot_begin(frag: Frag, t: &Tt) -> bool {
         // A statement starts with anything but the end of its group.
         _ => false,
     }
+}
+
+fn doc_comment(kind: SyntaxKind) -> bool {
+    matches!(
+        kind,
+        SyntaxKind::OUTER_DOC_COMMENT | SyntaxKind::INNER_DOC_COMMENT
+    )
+}
+
+/// The tokens of a call with each doc comment made into the attribute that rustc matches it
+/// as: `/// x` is `#[doc = r" x"]`, two token trees, and `//! x` is `#![doc = r" x"]`, three.
+/// They are written as the comment, so that an item passed through keeps its hashes.
+fn desugar_docs(toks: Vec<Tt>) -> Vec<Tt> {
+    let mut out = Vec::with_capacity(toks.len());
+    for t in toks {
+        match t {
+            Tt::Leaf {
+                text, kind, space, ..
+            } if doc_comment(kind) => {
+                let body = if let Some(line) = text.strip_prefix("//") {
+                    &line[1..]
+                } else {
+                    text.get(3..text.len().saturating_sub(2)).unwrap_or("")
+                };
+                // A raw string, with more `#` than any that follow a `"` in the text.
+                let mut hashes = 0;
+                for (i, _) in body.match_indices('"') {
+                    let run = body[i + 1..].chars().take_while(|&c| c == '#').count();
+                    hashes = hashes.max(run + 1);
+                }
+                let hashes = "#".repeat(hashes);
+                let hidden = || Some(Rc::from(""));
+                let leaf = |text: &str, kind, shown| Tt::Leaf {
+                    text: text.to_string(),
+                    kind,
+                    space: false,
+                    shown,
+                };
+                out.push(leaf("#", SyntaxKind::POUND, Some(Rc::from(text.as_str()))));
+                if kind == SyntaxKind::INNER_DOC_COMMENT {
+                    out.push(leaf("!", SyntaxKind::BANG, hidden()));
+                }
+                out.push(Tt::Group {
+                    open: '[',
+                    inner: vec![
+                        leaf("doc", SyntaxKind::IDENT, None),
+                        leaf("=", SyntaxKind::EQ, None),
+                        leaf(
+                            &format!("r{hashes}\"{body}\"{hashes}"),
+                            SyntaxKind::STRING,
+                            None,
+                        ),
+                    ],
+                    space,
+                    shown: hidden(),
+                });
+            }
+            Tt::Group {
+                open,
+                inner,
+                space,
+                shown,
+            } => out.push(Tt::Group {
+                open,
+                inner: desugar_docs(inner),
+                space,
+                shown,
+            }),
+            leaf => out.push(leaf),
+        }
+    }
+    out
 }
 
 fn has_c_string(toks: &[Tt]) -> bool {
@@ -1425,7 +1521,7 @@ impl MacroRules {
     pub fn expand(&self, args: &SyntaxNode) -> Option<String> {
         // The matcher recurses at each step, so the whole step budget needs a large stack.
         // `outline::parse` runs on a thread whose stack holds it.
-        let toks = token_trees(args);
+        let toks = desugar_docs(token_trees(args));
         let toks = toks.as_slice();
         // Before edition 2021, `c"s"` is the name `c` and a string, and the edition is unknown.
         if has_c_string(toks) {

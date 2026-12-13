@@ -1374,8 +1374,15 @@ fn a_doc_comment_in_a_call_matches_as_the_attribute_rustc_reads() {
         );
         assert_eq!(generated(&src), ["One"], "({rule}) m!({call})");
     }
-    // A doc comment passed on keeps its text.
-    let src = "macro_rules! m { ($($t:tt)*) => { $($t)* }; }\nm!(/// a \"doc\"\npub struct S;);\n";
-    let o = outline::parse(src.as_bytes()).unwrap();
-    assert_eq!(o.generated.len(), 1);
+    // A doc comment passed on keeps its text, so the item keeps the hashes of a written one.
+    let src = "macro_rules! m { ($($t:tt)*) => { $($t)* }; }\n\
+               m!(/// a \"doc\"\n/** b */\npub struct S;);\n";
+    let written = "/// a \"doc\"\n/** b */\npub struct S;\n";
+    let (g, w) = (
+        outline::parse(src.as_bytes()).unwrap(),
+        outline::parse(written.as_bytes()).unwrap(),
+    );
+    assert_eq!(g.generated.len(), 1);
+    assert_eq!(g.generated[0].attr_hash, w.items[0].attr_hash);
+    assert_eq!(g.generated[0].body_hash, w.items[0].body_hash);
 }
