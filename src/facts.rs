@@ -23,7 +23,7 @@ use crate::{
 };
 
 const MAGIC: &[u8; 4] = b"NAFX";
-const FORMAT: u8 = 8;
+const FORMAT: u8 = 9;
 
 /// No row: the file's root scope has no parent, a glob has no name, and so on.
 pub const NONE: u32 = u32::MAX;
@@ -127,8 +127,21 @@ pub const CFG: u8 = 2;
 pub const METHOD: u8 = 4;
 /// An `async fn`: a call gives a future of the return type.
 pub const ASYNC: u8 = 8;
-/// A method that takes `&self`, `&mut self`, or a `self` whose type has a reference.
+/// A method that takes `&self`. With [`MUT_SELF`], a `self` with a type other than `Self`,
+/// `&Self` or `&mut Self`.
 pub const REF_SELF: u8 = 16;
+/// A method that takes `&mut self`. The bit of [`CTOR`], which no function has.
+pub const MUT_SELF: u8 = 1;
+
+/// How a method takes `self`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelfKind {
+    Value,
+    Ref,
+    Mut,
+    /// By another type, as `self: Pin<&mut Self>`, or in an impl for a reference to the type.
+    Other,
+}
 
 /// One leaf of a `use` tree, or an `extern crate`. `uses` is sorted by `(scope, name)`; a glob
 /// has the name [`NONE`], so the globs of a scope come last.
@@ -164,6 +177,8 @@ pub struct Owner {
     pub def: u32,
     /// The self type of an impl, when it is a plain path, references aside.
     pub self_path: PathRef,
+    /// The self type of the impl is a reference, as in `impl Trait for &Type`.
+    pub by_ref: bool,
     /// The trait of a trait impl.
     pub trait_path: PathRef,
     pub has_trait: bool,
@@ -557,6 +572,20 @@ impl Facts {
         &self.uses[lo..hi]
     }
 
+    /// How the method `def` takes `self`.
+    pub fn self_kind(&self, def: &Def) -> SelfKind {
+        let by_ref = self
+            .owners
+            .get(def.owner as usize)
+            .is_some_and(|o| o.by_ref);
+        match (by_ref, def.flags & REF_SELF != 0, def.flags & MUT_SELF != 0) {
+            (false, false, false) => SelfKind::Value,
+            (false, true, false) => SelfKind::Ref,
+            (false, false, true) => SelfKind::Mut,
+            _ => SelfKind::Other,
+        }
+    }
+
     /// The nearest module scope at or above `scope`.
     pub fn module_of(&self, mut scope: u32) -> u32 {
         while !self.scopes[scope as usize].module {
@@ -620,7 +649,8 @@ impl Facts {
         }
         w.varint(self.owners.len() as u64);
         for o in &self.owners {
-            w.u8(o.kind as u8 | u8::from(o.has_trait) << 3 | u8::from(o.trait_args) << 4);
+            let bits = [o.has_trait, o.trait_args, o.by_ref];
+            w.u8(o.kind as u8 | (0..3).map(|i| u8::from(bits[i]) << (i + 3)).sum::<u8>());
             w.varint(o.scope.into());
             opt(&mut w, o.def);
             path(&mut w, o.self_path);
@@ -759,6 +789,7 @@ impl Facts {
                 kind: *pick(&OWNER_KINDS, bits & 7)?,
                 has_trait: bits & 8 != 0,
                 trait_args: bits & 16 != 0,
+                by_ref: bits & 32 != 0,
                 scope: r.u32()?,
                 def: unopt(&mut r)?,
                 self_path: unpath(&mut r)?,
@@ -1782,6 +1813,7 @@ impl Extract {
             scope: self.scope(),
             def,
             self_path: PathRef::default(),
+            by_ref: false,
             trait_path: PathRef::default(),
             has_trait: false,
             trait_args: false,
@@ -1852,11 +1884,7 @@ impl Extract {
                         let receiver = params.as_ref().and_then(|p| p.self_param());
                         let flags = &mut self.out.defs[def as usize].flags;
                         *flags |= if receiver.is_some() { METHOD } else { 0 };
-                        let by_ref = receiver.as_ref().is_some_and(|r| {
-                            r.amp_token().is_some()
-                                || r.ty().is_some_and(|t| t.syntax().text().contains_char('&'))
-                        });
-                        *flags |= if by_ref { REF_SELF } else { 0 };
+                        *flags |= receiver.as_ref().map_or(0, self_bits);
                         *flags |= if f.async_token().is_some() { ASYNC } else { 0 };
                         if let Some(ty) = receiver.and_then(|r| r.ty()) {
                             self.env.push(Binding {
@@ -1959,6 +1987,7 @@ impl Extract {
                 let mut owner = self.owner(OwnerKind::Impl, NONE, node);
                 if let Some(it) = ast::Impl::cast(node.clone()) {
                     owner.has_trait = it.for_token().is_some();
+                    owner.by_ref = matches!(it.self_ty(), Some(ast::Type::RefType(_)));
                     owner.self_path = self.type_path(it.self_ty());
                     owner.trait_path = match it.trait_() {
                         Some(ast::Type::PathType(p)) => {
@@ -2679,6 +2708,20 @@ impl Extract {
         f.mods.sort_by_key(|m| m.def);
         f.uses.sort_by_key(|u| (u.scope, u.name));
         f
+    }
+}
+
+/// The bits of [`REF_SELF`] and [`MUT_SELF`] of a `self` parameter.
+fn self_bits(receiver: &ast::SelfParam) -> u8 {
+    let typed = receiver.ty().map(|t| {
+        let text = t.syntax().text().to_string();
+        text.split_whitespace().collect::<String>()
+    });
+    match (typed.as_deref(), receiver.amp_token(), receiver.mut_token()) {
+        (None, None, _) | (Some("Self"), ..) => 0,
+        (None, Some(_), None) | (Some("&Self"), ..) => REF_SELF,
+        (None, Some(_), Some(_)) | (Some("&mutSelf"), ..) => MUT_SELF,
+        (Some(_), ..) => REF_SELF | MUT_SELF,
     }
 }
 

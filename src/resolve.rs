@@ -21,7 +21,7 @@ use std::cell::Cell;
 use crate::{
     facts::{
         ABSOLUTE, ASYNC, ArgKind, CTOR, Def, Expr, ExprKind, Facts, HEAD_BOUND, METHOD, MacroRule,
-        NONE, OPAQUE, OwnerKind, PathRef, REF_SELF, Recv, Rest, Seg, Site, SiteKind, Template,
+        NONE, OPAQUE, OwnerKind, PathRef, Recv, Rest, Seg, SelfKind, Site, SiteKind, Template,
         TyKind, Use, Vis,
     },
     layout::{self, DepTarget, File, Layout, resolve_path},
@@ -1579,8 +1579,10 @@ impl<'w> Resolver<'w> {
     fn impl_item(&self, ty: DefId, name: &str, ns: Ns, method: Option<bool>) -> Option<Step> {
         let from = self.impls.partition_point(|i| i.ty < ty);
         let rows = self.impls[from..].iter().take_while(|i| i.ty == ty);
-        // The matches in inherent impls, and those in trait impls.
+        // The matches in inherent impls, and those in trait impls; and the ways that the
+        // matches of each take `self`, a bit for each [`SelfKind`].
         let mut found: [(Option<Step>, usize); 2] = [(None, 0), (None, 0)];
+        let mut selves = [0u8; 2];
         for row in rows {
             let facts = self.facts(row.file);
             let Some(sym) = facts.sym(name) else { continue };
@@ -1609,10 +1611,16 @@ impl<'w> Resolver<'w> {
                 };
                 let slot = &mut found[usize::from(row.has_trait)];
                 *slot = (Some(step), slot.1 + 1);
+                selves[usize::from(row.has_trait)] |= 1 << facts.self_kind(d) as u8;
             }
         }
+        // rustc tries the receiver by value, by `&`, then by `&mut`, and at each step the
+        // inherent methods first: the inherent one is taken for certain only if the trait's
+        // takes `self` the same way. A path has no such steps.
+        let same_step = selves[0] == selves[1] && selves[0] != 1 << SelfKind::Other as u8;
         match found {
-            [(Some(step), 1), _] | [(None, _), (Some(step), 1)] => Some(step),
+            [(Some(step), 1), (None, _)] | [(None, _), (Some(step), 1)] => Some(step),
+            [(Some(step), 1), _] if method.is_none() || same_step => Some(step),
             [(None, _), (None, _)] => None,
             _ => Some(Step::Unknown(Reason::Ambiguous)),
         }
@@ -2054,9 +2062,9 @@ impl<'w> Resolver<'w> {
             .owners
             .get(def.owner as usize)
             .is_some_and(|o| o.has_trait);
-        let within = match def.flags & REF_SELF {
-            0 => 0,
-            _ => 1,
+        let within = match facts.self_kind(def) {
+            SelfKind::Ref | SelfKind::Mut => 1,
+            SelfKind::Value | SelfKind::Other => 0,
         };
         of_trait && refs > within
     }
