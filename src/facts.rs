@@ -23,7 +23,7 @@ use crate::{
 };
 
 const MAGIC: &[u8; 4] = b"NAFX";
-const FORMAT: u8 = 2;
+const FORMAT: u8 = 3;
 
 /// No row: the file's root scope has no parent, a glob has no name, and so on.
 pub const NONE: u32 = u32::MAX;
@@ -345,6 +345,9 @@ pub struct Facts {
     pub types: Vec<Ty>,
     pub ty_kids: Vec<u32>,
     pub exprs: Vec<Expr>,
+    /// The names after `fn` in the tokens of macro calls and macro definitions, sorted: the
+    /// functions that a macro may declare.
+    pub macro_fns: Vec<u32>,
 }
 
 impl Facts {
@@ -498,6 +501,10 @@ impl Facts {
                 }
             }
         }
+        w.varint(self.macro_fns.len() as u64);
+        for &n in &self.macro_fns {
+            w.varint(n.into());
+        }
         w.buf
     }
 
@@ -620,6 +627,9 @@ impl Facts {
                 b: read(b)?,
             });
         }
+        for _ in 0..r.count()? {
+            f.macro_fns.push(r.u32()?);
+        }
         r.finish()?;
         f.check()?;
         Ok(f)
@@ -690,7 +700,8 @@ impl Facts {
                 };
                 let (a, b) = e.kind.slots();
                 fits(a, e.a) && fits(b, e.b)
-            });
+            })
+            && self.macro_fns.iter().all(|&n| n < names);
         if ok { Ok(()) } else { Err(bad()) }
     }
 }
@@ -987,13 +998,19 @@ impl Extract {
             .filter(|t| !matches!(t.kind(), K::WHITESPACE | K::COMMENT))
             .collect();
         for (i, t) in tokens.iter().enumerate() {
-            let called = tokens.get(i + 1).is_some_and(|n| n.kind() == K::L_PAREN);
-            if t.kind() != K::IDENT || !called {
+            if t.kind() != K::IDENT {
                 continue;
             }
             let before = i.checked_sub(1).map(|j| tokens[j].kind());
+            if before == Some(K::FN_KW) {
+                let name = self.sym(t.text());
+                self.out.macro_fns.push(name);
+                continue;
+            }
+            if tokens.get(i + 1).is_none_or(|n| n.kind() != K::L_PAREN) {
+                continue;
+            }
             let kind = match before {
-                Some(K::FN_KW) => continue,
                 Some(K::DOT) => SiteKind::Method,
                 _ => SiteKind::Call,
             };
@@ -1545,6 +1562,22 @@ impl Extract {
                 };
                 if let Some(name) = name() {
                     self.def(kind, Some(name), node, false);
+                }
+                // The functions that the macro may declare where it is called.
+                let mut after_fn = false;
+                for t in node
+                    .descendants_with_tokens()
+                    .filter_map(|t| t.into_token())
+                {
+                    match t.kind() {
+                        K::WHITESPACE | K::COMMENT => {}
+                        K::IDENT if after_fn => {
+                            let name = self.sym(t.text());
+                            self.out.macro_fns.push(name);
+                            after_fn = false;
+                        }
+                        kind => after_fn = kind == K::FN_KW,
+                    }
                 }
                 return Descend::No;
             }
@@ -2124,6 +2157,11 @@ impl Extract {
         for m in &mut f.mods {
             m.path = sym(m.path);
         }
+        for n in &mut f.macro_fns {
+            *n = sym(*n);
+        }
+        f.macro_fns.sort_unstable();
+        f.macro_fns.dedup();
         for s in &mut f.sites {
             s.path.start += head;
         }

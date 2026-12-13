@@ -647,7 +647,8 @@ impl Laid {
         impls.sort_unstable_by_key(|i| (i.ty, i.file, i.owner, i.module));
         impls.dedup_by_key(|i| (i.ty, i.file, i.owner));
         // The functions that a type of another crate can have from the repository: those of
-        // a trait of the repository, and those of an impl for a type that is not of it.
+        // a trait of the repository, those of an impl for a type that is not of it, and
+        // those that a macro may declare.
         let mut placed: Vec<(u32, u32)> = impls.iter().map(|i| (i.file, i.owner)).collect();
         placed.sort_unstable();
         let mut open_methods: Vec<String> = Vec::new();
@@ -665,13 +666,9 @@ impl Laid {
                             _ => false,
                         })
             };
-            open_methods.extend(
-                facts
-                    .defs
-                    .iter()
-                    .filter(open)
-                    .map(|d| facts.name(d.name).to_string()),
-            );
+            let declared = facts.defs.iter().filter(open).map(|d| d.name);
+            let names = declared.chain(facts.macro_fns.iter().copied());
+            open_methods.extend(names.map(|n| facts.name(n).to_string()));
         }
         open_methods.sort_unstable();
         open_methods.dedup();

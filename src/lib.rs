@@ -22,4 +22,4 @@ pub mod worker;
 /// Version of the derived data. Bump it when the outline or node encoding, the token hashing
 /// rules, the parser, or the parse edition changes; the store keys include it, so old entries
 /// stop matching.
-pub const INDEX_VERSION: &str = "29-ra_ap_syntax-0.0.370-e2021";
+pub const INDEX_VERSION: &str = "30-ra_ap_syntax-0.0.370-e2021";
