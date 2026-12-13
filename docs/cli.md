@@ -5,7 +5,8 @@ nanoanalyzer [-C <repo>] [--stats] [--format text|json] <command> [args]
 ```
 
 `<rev>` is any git revision of the repository in `-C` (default: the current directory). Each
-command except `item-diff` first derives the symbol tree of its revision. Only trees and blobs
+command except `item-diff` and the [resolved edge commands](#resolved-edges) first derives the
+symbol tree of its revision. Only trees and blobs
 that are not yet in the store are read and parsed. `item-diff` derives no symbol tree: it walks
 the two git trees and parses only the `.rs` files that differ and are not in the store. In a partial clone, the missing `.rs` blobs that a command parses
 are fetched from the promisor remote in one fetch. Revisions resolve through replace objects, as
@@ -18,6 +19,11 @@ in `git log`, but object contents are read without them.
 | `symbols <rev> <query> [--limit N]` | Items whose name matches: exact, prefix, substring, then subsequence. Ignores case. |
 | `defs <rev> <name> [--from <path>]` | Items, named fields and enum variants named `name` (it can be qualified, for example `net::Config`), ranked. Items inside function bodies count, with the function in their container. Within a rank, a field comes after the others when the name is qualified, and an item inside a body comes last. In a trait impl, both the type and the trait qualify, so `Default::default` finds `<Wrap as Default>::default`. `Self::name` finds associated items, first those of types the `--from` file implements. With `--from`, a name that the file imports with `use a::B as name` finds `B` where the import points. A raw identifier matches with or without `r#`. If the `--from` file does not exist at `<rev>`, a warning goes to stderr and the ranking does not use it. Heuristic: see [design](design.md#limits). |
 | `refs <rev> <ident>` | Files whose identifier set contains `ident`, then each line where it is an identifier token. Syntactic candidates, not resolved. A qualified `Type::name` keeps the paths through `Type` (or `Self` inside its items), method calls and field accesses, and the definitions that `defs Type::name` finds, and drops other paths, other definitions and bare uses. Bare uses stay for a field, a variant, an item of a module (a file or an inline `mod`) or an item inside a function body, and every path stays when `Type` is a trait or `crate`, `self` or `super`. |
+| `callers <rev> <item>` | The calls that resolve to each definition that `<item>` names, with the item around each call, then the calls of that name with no exact answer and the reason. See [resolved edges](#resolved-edges). |
+| `callees <rev> <item>` | Each call inside the item: resolved, external, or unknown with the reason. |
+| `refs <rev> <item> --resolved` | As `callers`, for every path that names the item: calls, types, values and `use` leaves. |
+| `defs <rev> <name> --at <path>:<line>[:<col>]` | What the name resolves to at that place. |
+| `edges <rev>` | Every site with its resolution, one tab-separated line each: `path:line:col`, kind, name, outcome, the target's place, the target's path or the reason. For the scorer. |
 | `item-diff <from> <to>` | Items added (`+`), removed (`-`) and changed (`~`), file-level code, and `use` edges, grouped by file. See [item-diff output](#item-diff-output). |
 | `swarm <base> [<ref>...] [--refs <pattern>]` | For each branch, the item-diff from its merge base with `<base>`; the items that two branches change; collisions; a merge order. `--refs` takes a `git for-each-ref` pattern, such as `'refs/heads/agent/*'`, and can repeat. See [swarm output](#swarm-output). |
 
@@ -41,8 +47,8 @@ removed and an added file that it held at once to pair renamed files.
 For the same store contents and arguments, every number is the same on every run, except
 the parse processes: a cold derivation parses in one process per CPU, at most 8.
 
-`--format json` prints one JSON object on one line for `index`, `defs`, `refs`, `item-diff` and
-`swarm`.
+`--format json` prints one JSON object on one line for `index`, `defs`, `refs`, `callers`,
+`callees`, `item-diff` and `swarm`.
 See [JSON output](#json-output). Other commands reject it.
 
 On an error, a command prints one line that starts with `nanoanalyzer: ` to stderr and exits
@@ -79,6 +85,42 @@ src/lib.rs (modified)
   ~ fn a [signature]  `pub fn a(x: u32)` -> `pub fn a(x: u64)`  :1
 # 1 files: 1 added, 0 removed, 1 changed items
 ```
+
+## Resolved edges
+
+`callers`, `callees`, `refs --resolved`, `defs --at` and `edges` resolve paths without a build.
+An answer is exact, or it is `unknown` with a reason; there is no guess. `<item>` is a name or
+the end of a path: `run`, `Type::new`, `krate::module::run`. What resolves and what does not
+is in [design](design.md#resolved-edges).
+
+```text
+$ nanoanalyzer callers HEAD helper
+# exact: calls resolved through mod, use, pub use and declared receiver types
+k::helper  (fn, src/lib.rs:4)
+  src/lib.rs:3:43  k::S::area
+  src/lib.rs:6:5  k::run
+# unknown: 1 calls of that name have no exact answer
+  src/lib.rs:9:13  macro arguments
+
+$ nanoanalyzer callees HEAD run
+# exact: each call is resolved, external, or unknown with the reason
+k::run  (fn, src/lib.rs:5)
+  6:5  helper  -> k::helper  (fn, src/lib.rs:4)
+  7:7  .area  -> k::Shape::area  (fn, src/lib.rs:2)  [dispatch: 1 impls]
+  8:7  .len  unknown: method call
+  9:13  helper  unknown: macro arguments
+```
+
+Lines and columns start at 1; a column counts bytes. A caller line is the call's place and
+the item around it. `[dispatch]` marks a call through a trait object or `impl Trait` that can
+run this impl; `[impl]` marks, under a trait's function, a call of one of its impls. A
+function of a trait impl is shown as `k::S::area (impl Shape)`. A call that names another
+crate's item is not listed; `callers` and `refs --resolved` count those of the same name
+(`external` in JSON).
+
+These commands read the facts record of each `.rs` blob and the `Cargo.toml` files of the
+revision. `--stats` prints `facts: parsed N, reused N`: after an edit to one file, one record
+is parsed and written, and no other record.
 
 ## item-diff output
 
@@ -255,11 +297,31 @@ Each change has `op` (`+`, `-`, `~`, or `>` for a move) and `kind`:
 | `use` | `path`, `alias` (or `null`), `glob`, `container`, `line` |
 | `toplevel` | `label`, `line` (new file, old file for `-`) |
 
+`callers`, `callees`, `refs --resolved` and `defs --at` have `exact` (`true`) and, in place of
+the derivation numbers, `stats` with `facts_parsed` and `facts_reused`. `defs --at` has `at`
+and `hits`; the others have `item` and `targets`, and `callers` and `refs --resolved` also
+`unknown` and `external` (a count).
+
+| Object | Fields |
+| --- | --- |
+| target | `item`, `trait` (the trait, for an item of a trait impl, or `null`), `kind`, `path`, `line`, `col`, and its `callers`, `refs` or `callees` |
+| caller, ref | `path`, `line`, `col`, `from` (the item around it, or `null`), `via`: `call`, `method`, `dispatch`, `impl` or `path` |
+| unknown | `path`, `line`, `col`, `reason` |
+| callee, hit | `path`, `line`, `col`, `text` (callee) or `kind` (hit), and `outcome`: `resolved` or `dispatch` (with `target`, and for `dispatch` the `impls`), `crate` (with `crate`, its name), `external`, or `unknown` (with `reason`) |
+
+```json
+{"version":2,"command":"callers","rev":"HEAD","item":"helper","exact":true,
+ "targets":[{"item":"k::helper","trait":null,"kind":"fn","path":"src/lib.rs","line":4,"col":4,
+             "callers":[{"path":"src/lib.rs","line":6,"col":5,"from":"k::run","via":"call"}]}],
+ "unknown":[{"path":"src/lib.rs","line":9,"col":13,"reason":"macro arguments"}],
+ "external":0,"stats":{"facts_parsed":0,"facts_reused":1}}
+```
+
 ## Store
 
 The store is `$NANOANALYZER_STORE`, else `~/.nanoanalyzer/store`. An empty
 `NANOANALYZER_STORE` or `HOME` counts as unset. Records are files named by
-object id under `v<INDEX_VERSION>/{outline,symtree,names}/`. Each record is written to a temporary
+object id under `v<INDEX_VERSION>/{outline,symtree,names,facts}/`. Each record is written to a temporary
 file and renamed into place, so concurrent writers are safe. Each record ends with the first
 8 bytes of the BLAKE3 hash of its content. A record that fails that check, such as one left
 empty by a crash, is derived again and replaced. `INDEX_VERSION` names the encoding,

@@ -121,6 +121,78 @@ nodes and outlines instead of all of them. To build a directory's filters, deriv
 the exact name sets of its subdirectories, so each node has a name record beside it (sorted
 64-bit name hashes, stored by tree id). Only derivation reads the name records.
 
+## Resolved edges
+
+`callers`, `callees`, `refs --resolved` and `defs --at` resolve paths from syntax and
+manifests alone: no build, no type inference. The rule is that an answer is exact or it is
+`unknown` with a reason. Measured against rust-analyzer, 99.98% or more of the resolved sites
+agree ([results](results.md#resolved-edges)).
+
+Three layers, each a function of the one before:
+
+1. **Facts**, one record per `.rs` blob (`src/facts.rs`, store space `facts`). Flat tables
+   with `u32` indices and interned names: scopes (the file, inline modules, blocks that
+   declare items), `mod` declarations, definitions sorted by `(owner, scope, name)`, `use`
+   leaves sorted by `(scope, name)`, impl and trait headers, and sites. A site is a path or a
+   method call with its line, column, scope and enclosing item. A record depends only on its
+   blob, so a body edit rebuilds one record. Only the edge commands write facts.
+2. **Layout** (`src/layout.rs`), read at query time from the `Cargo.toml` blobs: packages,
+   their targets (library, binaries, tests, examples, benches, build script), editions, and
+   dependencies by path, by `workspace = true`, or through a `[patch]` table of the workspace
+   root whose package version meets the requirement. The reader takes the TOML subset that
+   manifests use, and gives no crate for a manifest that it cannot read.
+3. **Resolver** (`src/resolve.rs`), a chain of states: `Loaded` (files, facts, layout), then
+   `Laid` (the module tree of every crate, from `mod` declarations and `#[path]`), then
+   `World` (the impls of every type, sorted by type and by trait). A path walk is a state
+   machine over `Step`: `Module`, `Def`, `TraitFn`, `External` or `Unknown(reason)`.
+
+What resolves:
+
+- names through the scope chain: block items and imports, the module's items, named imports,
+  then globs (with visibility, so a private item is not imported), then crate names;
+- `self`, `super`, `crate`, `::name`, `extern crate` renames, and paths into other crates of
+  the repository through their manifest dependencies;
+- `pub use` chains, renames and glob re-exports, to the definition. Import cycles end at the
+  least fixpoint;
+- `Type::item` and `Self::item` through inherent impls, enum variants and plain type aliases.
+  An item that only a trait impl has resolves if the trait has no generic arguments, and an
+  associated type resolves to the trait's declaration;
+- `Trait::function(..)` to the trait's function, as a dispatch;
+- method calls where the receiver's type is declared: `self`, `self.field`, a parameter or a
+  `let` with a type. `dyn Trait` and `impl Trait` give a dispatch with the impls in the
+  repository;
+- calls in the arguments of the standard macros that take expressions (`assert_eq!`,
+  `println!`, `vec!` and 17 more), which are parsed as expressions;
+- `mod name;` at the top of the braces of a macro call, as `cfg_unix! { mod sys; }`, if its
+  file is where a declaration at that place puts it.
+
+What is unknown, never guessed, each with its reason in the output:
+
+- method calls on any other receiver (inferred types, fields of other values, call chains,
+  `self: Pin<..>`, deref): the largest group;
+- names in a scope with a macro call in item position, unless an item or named import of the
+  scope binds them (the macro may declare any name), and calls in the arguments of other
+  macros;
+- names behind a glob of an unknown module, or shadowed by a glob of another crate;
+- two definitions of one name (two `#[cfg]`s), generic parameters and locals, `<T as
+  Trait>::` paths, trait and derived items with no written impl, impls of traits with generic
+  arguments, items of another crate's type that a trait impl of the repository may define;
+- files in no crate, crates of edition 2015 (their paths resolve by other rules), unread
+  manifests, and a file that two crates include with different answers.
+
+Limits:
+
+- The answer is for the code as written, under every `cfg` at once. Two `cfg` twins give
+  `unknown`; code that a `cfg` disables resolves like any other.
+- The macro namespace is not modelled: a `use` of a macro resolves to the module or item of
+  that name, if there is one.
+- A user macro named like a standard expression macro is read as the standard one.
+- Module trees that a macro builds elsewhere are not followed (serde's `crate_root!`): their
+  files are in no crate.
+- `callers` lists the calls. A function used as a value (`map(f)`), an operator that calls a
+  trait function, and a call with a turbofish inside another macro are not listed as unknown.
+- Resolution runs over every site of the name at each query: nothing resolved is stored.
+
 ## swarm
 
 `swarm` answers "which of these N branches step on each other, and in what order should they
@@ -390,7 +462,8 @@ macOS does not enforce `ulimit -v`, so that column runs on Linux only.
   records in a local directory.
 - The deterministic simulator check and the cache hit rate target of milestone 1. The tests
   check that two derivations from an empty store give byte-identical records.
-- The semantic layer (milestone 2).
+- The semantic layer (milestone 2). [Resolved edges](#resolved-edges) cover the part that
+  needs no build; inferred receiver types, generic bounds and macro expansion are open.
 
 ## Open questions
 

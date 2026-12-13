@@ -64,6 +64,8 @@ nanoanalyzer outline HEAD src/main.rs        # items of one file, nested, with l
 nanoanalyzer symbols HEAD queue              # items whose name matches
 nanoanalyzer defs HEAD Config --from src/a.rs   # definitions, ranked by use edges
 nanoanalyzer refs HEAD Request               # files and lines that mention an identifier
+nanoanalyzer callers HEAD Config::load       # resolved calls: exact, or unknown with the reason
+nanoanalyzer callees HEAD run                # what an item calls
 nanoanalyzer item-diff main HEAD             # what a branch changed, item by item
 nanoanalyzer swarm main --refs 'refs/heads/agent/*'   # where branches collide, merge order
 ```
@@ -91,6 +93,7 @@ output formats.
 | `swarm`: a branch changes a signature that another branch's new code names | Heuristic: by name |
 | `defs`: which item, field or variant a name refers to | Heuristic: `mod` and `use` edges, no re-exports or macros |
 | `refs`: where an identifier is used | Name matches, not resolved; `Type::name` keeps paths through `Type` |
+| `callers`, `callees`, `refs --resolved`, `defs --at` | Exact through `mod`, `use`, `pub use`, crate dependencies and declared receiver types; every other site is `unknown` with a reason, mostly method calls |
 | Types, trait impls, hover | Not yet: semantic layer |
 | Items inside function bodies | Found by `defs`, not listed by `outline` or `item-diff` |
 | Items made by other macros | No |

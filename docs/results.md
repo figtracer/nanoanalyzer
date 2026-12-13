@@ -87,6 +87,74 @@ are for one function: nanoanalyzer `refs Type::name` matches by name; sem `find 
 gives mostly possible callers by name, field reads included, and misses calls in other
 crates. syn's precision is low for both: most of its methods share a name.
 
+### Resolved edges
+
+Every site (a path or a method call) that nanoanalyzer resolves, against the rust-analyzer
+SCIP occurrence at the same line and column (`bench/compare/edges.py`). Linux run 49114362707
+builds the indexes again; the five held-out repositories pass `--check`, and it adds stateless.
+
+| Repository | Sites scored | Resolved | Disagree | Precision | Recall | Recall, functions | Unknown | Largest unknown reasons |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| tokio | 97109 | 21235 | 5 | 0.9998 | 0.346 | 0.245 | 0.521 | macro in scope 19824, method call 17996, generic parameter or local 4818 |
+| serde | 30036 | 3990 | 0 | 1.0000 | 0.290 | 0.271 | 0.492 | file in no crate 11442, method call 1534, generic parameter or local 1047 |
+| ripgrep | 36891 | 13136 | 0 | 1.0000 | 0.544 | 0.415 | 0.389 | method call 9440, macro arguments 2954, generic parameter or local 1094 |
+| axum | 31850 | 7925 | 0 | 1.0000 | 0.566 | 0.423 | 0.518 | method call 5907, macro in scope 4669, generic parameter or local 3159 |
+| syn | 48760 | 8576 | 2 | 0.9998 | 0.210 | 0.283 | 0.590 | macro in scope 14392, method call 11629, generic parameter or local 2122 |
+| stateless | 7447 | 1929 | 0 | 1.0000 | 0.749 | 0.571 | 0.303 | method call 1509, generic parameter or local 274, macro in scope 115 |
+
+On the five held-out repositories 54855 of 54862 resolved sites agree. In the 7 that disagree the reference is the one that is
+off: 5 are in code that a `cfg` disables, where rust-analyzer falls back, and 2 are a call of
+a local `fn test` that it names as the `#[test]` attribute
+([proof](proofs/na-edges.md#disagreements)). No site that nanoanalyzer answers `external` is
+an item of the repository. Recall is the share of SCIP's references to items of the
+repository that are resolved; the rest are `unknown` with a reason, never a guess. The
+unknown rate is over all scored sites, and it counts sites that name other crates.
+
+`callers` beside `sem find --callers`, on 100 functions per repository drawn with a fixed
+seed (`bench/compare/callers.py`). nano / sem:
+
+| Repository | Functions (answered) | Truth sites | Certain callers that hold a truth site | nano callers refuted | Site recall | Silent misses | Sites listed as undecided |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| tokio | 100 (95) | 742 | 385/422 / 427/532 | 0 | 0.691 / 0.770 | 11 / 1 | 14363 / 29211 |
+| serde | 100 (83) | 462 | 89/89 / 184/184 | 0 | 0.377 / 0.636 | 14 / 0 | 1048 / 2060 |
+| ripgrep | 100 (100) | 1015 | 213/213 / 371/374 | 0 | 0.267 / 0.461 | 6 / 1 | 3851 / 18611 |
+| axum | 100 (97) | 749 | 105/105 / 509/517 | 0 | 0.196 / 0.947 | 19 / 0 | 4366 / 14552 |
+| syn | 100 (100) | 409 | 89/90 / 232/238 | 0 | 0.359 / 0.809 | 21 / 16 | 12186 / 18793 |
+
+sem 0.30.1 finds more: 70% of the truth sites against 37%. Most of the difference is method
+calls, which nanoanalyzer resolves only on a receiver with a declared type. 93.4% of its certain callers hold a truth site (1723 of
+1845); 95.9% of nanoanalyzer's do (881 of 919), and none of the other 38 is refuted: SCIP
+has no occurrence at their calls. The two columns are not the same test. nanoanalyzer gives
+the line and column of each call, and a site counts only on its line. sem gives the caller
+entity, and a site counts anywhere in the entity's lines. A silent miss is a truth site that
+is neither covered nor listed as undecided; the ones of nanoanalyzer that were read (ripgrep)
+are uses that are not calls: `map(f)`, an operator, a `use` leaf on its own line. `sem find <name> --callers` exits 1
+when the name has several definitions; `sem find <name>@<line> --in <file> --callers` picks
+one.
+
+Speed and store, GitHub Actions `ubuntu-latest`, run 49112855594, one run each (wall time is
+supporting data; the counters are exact):
+
+| Repository | `.rs` blobs | Cold `callers` | Warm `callers` | Facts records |
+| --- | --- | --- | --- | --- |
+| tokio | 815 | 0.43 s, 16 MB | 0.04 s | 1.48 MB |
+| serde | 207 | 0.08 s, 8 MB | 0.01 s | 0.37 MB |
+| ripgrep | 105 | 0.09 s, 12 MB | 0.01 s | 0.48 MB |
+| axum | 310 | 0.17 s, 9 MB | 0.02 s | 0.53 MB |
+| syn | 133 | 0.14 s, 12 MB | 0.02 s | 0.72 MB |
+| stateless | 49 | 0.03 s, 5 MB | under 0.01 s | 0.10 MB |
+| reth (bf41f74) | 1437 | 1.46 s, 50 MB | 0.12 s, 49 MB | 7.03 MB |
+
+Cold is from an empty store: every blob parsed, in 4 processes. Warm reads every facts record
+and resolves the sites of the name. On reth, `edges` gives 554316 sites: 153751 resolved,
+168332 external, 14093 crate names, 218140 unknown (125699 of them method calls).
+
+On reth (local, 76bed73), over 30 first-parent steps (121 commits), `callers` at each step writes 11.5 facts
+records and 124 KB on average, about 31 KB per commit; `index` over the same steps writes
+5.9 MB per step. Facts are written only when an edge command runs. After an edit to one
+function body, `callers` parses and writes one facts record and no other record
+(`a_body_edit_rebuilds_exactly_one_facts_record`).
+
 ### Method
 
 - Machine: Apple Silicon, macOS 26.5. Oracles: syn 2 (`bench/compare/oracle/`, no code
@@ -97,6 +165,9 @@ crates. syn's precision is low for both: most of its methods share a name.
 - item-diff: `python3 bench/compare/score.py --repos DIR [--sem BIN] --check`; the truth is
   `truth.json.gz`, rebuilt byte for byte by `oracle.py`.
 - defs and refs: `python3 bench/compare/queries.py --repo DIR --scip FILE [--sem BIN]`.
+- Resolved edges: nanoanalyzer at 495b62a. `python3 bench/compare/edges.py --repo DIR --scip
+  FILE --name NAME --check`, and `python3 bench/compare/callers.py --repo DIR --scip FILE
+  --sem BIN` on a copy of the clone.
 
 ### Speed: GitHub Actions, cold and warm
 

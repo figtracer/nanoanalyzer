@@ -12,6 +12,8 @@ change when the scores move on purpose.
 | `bench/queries/holdout/score.py` | `defs` hit@1 and hit@any on 45 use sites kept apart from the tuning sample | `bench/queries/holdout/<repo>.tsv`, resolved by hand |
 | `bench/compare/score.py` | `item-diff` on 220 commits of 5 held-out repositories, reth and stateless: precision, recall, op, change types, cosmetic edits | `bench/compare/truth.json.gz`, from the syn oracle in `bench/compare/oracle/` (`oracle.py`) |
 | `bench/compare/queries.py` | `defs` recall, precision and hit@1, `refs` of one function, on a held-out repository; no baseline | a rust-analyzer SCIP index built on Actions |
+| `bench/compare/edges.py` | resolved edges on a held-out repository: precision of the resolved sites (at least 99.5%), recall, unknown rate by reason; `--check` against `edges-baseline.json` | a rust-analyzer SCIP index built on Actions |
+| `bench/compare/callers.py` | `callers` beside `sem find --callers` on 100 functions of a repository: caller precision, site recall, silent misses; no baseline | the same SCIP index |
 
 All are Python 3 with the standard library only. They read `--format json` output (see
 [commands](cli.md#json-output)), never the text output.
