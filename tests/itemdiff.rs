@@ -1507,3 +1507,17 @@ fn a_call_uses_the_macro_that_rustc_resolves_by_name() {
                macro_rules! n { () => { pub struct Two; } }\nr#m!();\n";
     assert_eq!(generated(src), ["One"]);
 }
+
+#[test]
+fn a_repetition_operator_is_never_a_separator() {
+    // rustc takes the first `*`, `+` or `?` after `$( .. )` as the operator, so `$($a:ident)+?`
+    // is `$($a:ident)+` and then the token `?`. rustc 1.98 defines `One` for each call below in
+    // editions 2015 to 2024.
+    for (rep, call) in [("+?", "a ?"), ("*+", "a b +"), ("?*", "a *"), ("??", "a ?")] {
+        let src = format!(
+            "macro_rules! m {{\n    ($($a:ident){rep}) => {{ pub struct One; }};\n    \
+             ($($t:tt)*) => {{ pub struct Two; }};\n}}\nm!({call});\n"
+        );
+        assert_eq!(generated(&src), ["One"], "{rep} {call}");
+    }
+}
