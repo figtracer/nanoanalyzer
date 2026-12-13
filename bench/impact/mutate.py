@@ -309,7 +309,8 @@ def main():
     def emit(row):
         out.write(json.dumps(row) + "\n")
         out.flush()
-        print(json.dumps({k: v for k, v in row.items() if k != "missed_tests"}), flush=True)
+        shown = {k: v for k, v in row.items() if k not in ("missed_tests", "failing_tests")}
+        print(json.dumps(shown), flush=True)
         if row.get("missed_tests"):
             print("  MISSED:", row["missed_tests"], flush=True)
 
@@ -344,6 +345,7 @@ def main():
         count({
             "commit": commit, "check": "history", "failing": len(failing),
             "flaky": len(flipped) - len(failing), "missed": len(miss), "missed_tests": miss,
+            "failing_tests": sorted(failing),
             "tests": total, "selected": len(selected) + docs_selected,
             "whole": [w["package"] for w in sel["whole"]], "all": sel["all"],
             "suite_secs": round(after["secs"], 1),
@@ -381,7 +383,8 @@ def main():
             count({
                 "commit": commit, "check": "mutant", "path": path, "fn": name, "line": line,
                 "mutant": what, "failing": len(failing), "flaky": len(broke) - len(failing),
-                "missed": len(miss), "missed_tests": miss, "tests": total,
+                "missed": len(miss), "missed_tests": miss, "failing_tests": sorted(failing),
+                "tests": total,
                 "selected": len(selected), "whole": [w["package"] for w in sel["whole"]],
                 "all": sel["all"],
             }, "mutants")
