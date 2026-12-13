@@ -1,0 +1,9 @@
+# Repositories of the comparison: name, clone URL, revision the queries comparison reads
+# (item-diff reads the commits in commits.tsv).
+tokio	https://github.com/tokio-rs/tokio	33148bdf2273618f39f051b86594318b86b8965d
+serde	https://github.com/serde-rs/serde	0233d417233589e5429d6235cacdb93d738d543a
+ripgrep	https://github.com/BurntSushi/ripgrep	3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f
+axum	https://github.com/tokio-rs/axum	7b4c83c96fd596f61ca787d0b64cc79b542b5b59
+syn	https://github.com/dtolnay/syn	e5a358030b0a125d0e9a60daf305a596ee37eeb5
+reth	https://github.com/paradigmxyz/reth	bf41f744783ef43ff1e1130a10ef4bce63e619f7
+stateless	https://github.com/paradigmxyz/stateless	b7c14668085547113a2715979fc20300d26cdb3f

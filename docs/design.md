@@ -194,8 +194,9 @@ the exact name sets of its subdirectories, so each node has a name record beside
 - `item-diff` matches items by container, kind and name. Names are compared as written; rustc
   compares them in Unicode normal form C, so a name respelled in another form is a rename. Items that share all three, such as
   `#[cfg]` variants of one function, match by attributes and body first, then by order. Items
-  left over then match with generic arguments removed from the key, so `impl Foo` and
-  `impl<T> Foo<T>` are one impl. This can also pair `impl Foo<A>` with `impl Foo<B>` when one
+  left over then match with generic arguments and lifetimes removed from the key, so
+  `impl Foo` and `impl<T> Foo<T>` are one impl, and so are `impl<'a> Tr for &'a A` and
+  `impl Tr for &A`. This can also pair `impl Foo<A>` with `impl Foo<B>` when one
   replaces the other. Containers pair before their items, and an item pairs only with one in
   the same container: in the containers that paired, or in two with the same kind, name,
   signature and attributes, as when an impl is split in two. So a method moved from
@@ -205,7 +206,7 @@ the exact name sets of its subdirectories, so each node has a name record beside
   share of the old file's item names is paired with it, and a file is paired only with an
   added file.
 - An item removed from one file and added to another, with the same kind, container (generic
-  arguments aside), name and body hash, is a move, whatever the files' status. The pair must be
+  arguments and lifetimes aside), name and body hash, is a move, whatever the files' status. The pair must be
   the only removed and the only added item with that key, so moves of several items that look
   the same, such as two empty `fn new() {}` of the same container, stay removals and additions.
   A move with a new body is a removal and an addition. A `mod` is never a move.
