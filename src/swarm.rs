@@ -8,6 +8,7 @@
 use std::io;
 
 use crate::{
+    impact::Side,
     outline::{self, Item, Kind},
     query::{self, Change, FileDiff, FileStatus},
     source::{GitSource, ObjectId, ObjectSource},
@@ -130,7 +131,7 @@ pub enum Class {
     /// other does not touch. One per container and pair of branches.
     SameContainer,
     /// `a` changes or removes the signature of an item, and `b` adds or changes an item that
-    /// names it. By name only: a heuristic.
+    /// names it, where the resolver does not bind that name to another item.
     Semantic,
 }
 
@@ -149,6 +150,8 @@ pub struct Joined {
     pub diffed: Diffed,
     /// Sorted.
     pub collisions: Vec<Collision>,
+    /// The semantic collisions that [`Joined::confirm`] dropped.
+    pub unconfirmed: u64,
 }
 
 /// A branch that has to be rebased onto another after that one lands.
@@ -437,6 +440,35 @@ fn mentions<S: ObjectSource>(
 }
 
 impl Diffed {
+    /// The mentions of other branches that may use the item of `key`, a signature change or
+    /// removal of `branch`, by its name. An associated item also needs its type or trait in
+    /// the user, or the user must sit in an impl of it. The other branch's own change to the
+    /// same item is a same-item collision instead.
+    fn users_by_name(&self, branch: u16, key: u32) -> impl Iterator<Item = &Mention> {
+        let key = &self.keys[key as usize];
+        let h = id_hash(unqualified(&key.name));
+        let own = owners(key);
+        let from = self.mentions.partition_point(|m| m.name < h);
+        self.mentions[from..]
+            .iter()
+            .take_while(move |m| m.name == h)
+            .filter(move |m| {
+                let user = &self.keys[m.key as usize];
+                let owned = |o: &str| {
+                    self.mentions
+                        .binary_search(&Mention {
+                            name: id_hash(o),
+                            ..**m
+                        })
+                        .is_ok()
+                        || owners(user).contains(&Some(o))
+                };
+                m.branch != branch
+                    && user.id != key.id
+                    && (own == [None, None] || own.iter().flatten().any(|o| owned(o)))
+            })
+    }
+
     /// Finds the collisions: a run of rows with one item and two branches is a same-item
     /// collision, a run with one container a same-container one, and a signature change whose
     /// name another branch's mentions hold a semantic one. Each is a scan of sorted rows.
@@ -521,39 +553,17 @@ impl Diffed {
         }
         // Semantic: each signature change or removal, by its name, against the mentions.
         for t in &self.rows {
-            let key = &self.keys[t.key as usize];
-            if !changes_signature(key) {
+            if !changes_signature(&self.keys[t.key as usize]) {
                 continue;
             }
-            let h = id_hash(unqualified(&key.name));
-            let own = owners(key);
-            let from = self.mentions.partition_point(|m| m.name < h);
-            for m in self.mentions[from..].iter().take_while(|m| m.name == h) {
-                let user = &self.keys[m.key as usize];
-                // The other branch's own change to the same item is a same-item collision.
-                // An associated item also needs its type or trait in the item, or must sit in
-                // an impl of it.
-                let owned = |o: &str| {
-                    self.mentions
-                        .binary_search(&Mention {
-                            name: id_hash(o),
-                            ..*m
-                        })
-                        .is_ok()
-                        || owners(user).contains(&Some(o))
-                };
-                if m.branch != t.branch
-                    && user.id != key.id
-                    && (own == [None, None] || own.iter().flatten().any(|o| owned(o)))
-                {
-                    out.push(Collision {
-                        class: Class::Semantic,
-                        a: t.branch,
-                        b: m.branch,
-                        key_a: t.key,
-                        key_b: m.key,
-                    });
-                }
+            for m in self.users_by_name(t.branch, t.key) {
+                out.push(Collision {
+                    class: Class::Semantic,
+                    a: t.branch,
+                    b: m.branch,
+                    key_a: t.key,
+                    key_b: m.key,
+                });
             }
         }
         out.sort_unstable();
@@ -572,11 +582,67 @@ impl Diffed {
         Joined {
             diffed: self,
             collisions: out,
+            unconfirmed: 0,
         }
     }
 }
 
 impl Joined {
+    /// Keeps a semantic collision only if, on the head of its branch `b`, an item that `b`
+    /// added or changed uses the item of `a` in one step of `impact`: a token that resolves
+    /// to it or may name it. What cannot be found on the head is kept. Before the
+    /// collisions are cut to one per item and pair, as [`Diffed::join`] does, every user
+    /// by name is tried.
+    pub fn confirm<S: ObjectSource>(
+        mut self,
+        ix: &mut Index<S>,
+        trees: impl Fn(&str) -> io::Result<ObjectId>,
+    ) -> io::Result<Joined> {
+        let d = &self.diffed;
+        let mut heads: Vec<Option<Side>> = d.branches.iter().map(|_| None).collect();
+        let mut kept = Vec::with_capacity(self.collisions.len());
+        for c in std::mem::take(&mut self.collisions) {
+            if c.class != Class::Semantic {
+                kept.push(c);
+                continue;
+            }
+            let b = usize::from(c.b);
+            if heads[b].is_none() {
+                heads[b] = Some(Side::load(ix, &trees(&d.branches[b].head)?)?);
+            }
+            let head = heads[b].as_ref().expect("loaded");
+            let key = &d.keys[c.key_a as usize];
+            let mut users: Vec<u32> = Vec::new();
+            let targets = head.units_named(&key.path, unqualified(&key.name));
+            for &t in &targets {
+                users.extend(head.users(t));
+            }
+            users.sort_unstable();
+            users.dedup();
+            let mut by_name = d.users_by_name(c.a, c.key_a).filter(|m| m.branch == c.b);
+            let found = by_name.find(|m| {
+                let user = &d.keys[m.key as usize];
+                let mine = head.units_at_line(&user.path, user.line);
+                targets.is_empty()
+                    || mine.is_empty()
+                    || users
+                        .iter()
+                        .any(|&u| mine.iter().any(|&o| head.within(u, o)))
+            });
+            match found {
+                Some(m) => kept.push(Collision { key_b: m.key, ..c }),
+                None => self.unconfirmed += 1,
+            }
+        }
+        kept.sort_unstable();
+        kept.dedup_by(|x, y| {
+            x.class == Class::Semantic
+                && (x.class, x.a, x.b, x.key_a) == (y.class, y.a, y.b, y.key_a)
+        });
+        self.collisions = kept;
+        Ok(self)
+    }
+
     /// Orders the branches for merging and names the rebases. A branch that changes a
     /// signature lands before the branches that collide with it; then branches with
     /// collisions, then disjoint ones, each in the order given. Where the edges form a cycle,
