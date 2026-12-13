@@ -1,0 +1,229 @@
+//! `impact` and `tests`: what a change reaches, and which tests it selects.
+
+use std::{fs, path::Path, process::Command};
+
+use tempfile::TempDir;
+
+const MANIFEST: &str = "[package]\nname = \"k\"\nedition = \"2021\"\n";
+
+struct Repo {
+    dir: TempDir,
+    store: TempDir,
+}
+
+impl Repo {
+    /// A repository with one commit of `files`.
+    fn new(files: &[(&str, &str)]) -> Repo {
+        let repo = Repo {
+            dir: TempDir::new().unwrap(),
+            store: TempDir::new().unwrap(),
+        };
+        repo.git(&["init", "-q", "-b", "main"]);
+        repo.commit(files);
+        repo
+    }
+
+    /// Writes `files` into the working tree.
+    fn write(&self, files: &[(&str, &str)]) {
+        for (path, text) in files {
+            let p = self.dir.path().join(path);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, text).unwrap();
+        }
+    }
+
+    fn commit(&self, files: &[(&str, &str)]) {
+        self.write(files);
+        self.git(&["add", "-A"]);
+        self.git(&["commit", "-q", "--allow-empty", "-m", "c"]);
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(self.dir.path())
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    fn run(&self, args: &[&str]) -> String {
+        run_in(self.dir.path(), self.store.path(), args)
+    }
+}
+
+fn run_in(dir: &Path, store: &Path, args: &[&str]) -> String {
+    let out = Command::new(env!("CARGO_BIN_EXE_nanoanalyzer"))
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("NANOANALYZER_STORE", store)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// The `cargo` commands that `tests` prints for the last commit.
+fn cargo_lines(repo: &Repo) -> Vec<String> {
+    let out = repo.run(&["tests", "HEAD~1..HEAD"]);
+    let run = out.split("\nrun:\n").nth(1).expect("a run section");
+    run.lines()
+        .skip(1)
+        .map(|l| l.trim().to_string())
+        .collect()
+}
+
+/// A crate with two functions and a test of each.
+const LIB: &str = "
+pub fn a() -> u32 { 1 }
+pub fn b() -> u32 { 2 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn uses_a() { assert_eq!(a(), 1); }
+    #[test]
+    fn uses_b() { assert_eq!(b(), 2); }
+}
+";
+
+#[test]
+fn a_body_change_selects_the_tests_that_call_it_and_no_other() {
+    let repo = Repo::new(&[("Cargo.toml", MANIFEST), ("src/lib.rs", LIB)]);
+    repo.commit(&[("src/lib.rs", &LIB.replace("{ 1 }", "{ 1 + 0 }"))]);
+    let out = repo.run(&["tests", "HEAD~1..HEAD"]);
+    assert!(out.contains("certain   tests::uses_a"), "{out}");
+    assert!(!out.contains("uses_b"), "{out}");
+    assert_eq!(cargo_lines(&repo), ["cargo test -p k --lib -- 'tests::uses_a'"]);
+}
+
+#[test]
+fn impact_shows_the_chain_to_the_change() {
+    let lib = "pub fn a() -> u32 { 1 }\npub fn mid() -> u32 { a() }\npub fn top() -> u32 { mid() }\npub fn other() {}\n";
+    let repo = Repo::new(&[("Cargo.toml", MANIFEST), ("src/lib.rs", lib)]);
+    repo.commit(&[("src/lib.rs", &lib.replace("{ 1 }", "{ 2 }"))]);
+    let out = repo.run(&["impact", "HEAD~1..HEAD"]);
+    assert!(out.contains("certain   k::top"), "{out}");
+    assert!(out.contains("-> k::mid"), "{out}");
+    assert!(!out.contains("k::other"), "{out}");
+}
+
+#[test]
+fn a_method_with_an_unknown_receiver_is_a_possible_use() {
+    let lib = "
+pub struct S;
+impl S { pub fn go(&self) -> u32 { 1 } }
+pub fn make() -> S { S }
+#[test]
+fn t() { let s = make(); assert_eq!(s.go(), 1); }
+";
+    let repo = Repo::new(&[("Cargo.toml", MANIFEST), ("src/lib.rs", lib)]);
+    repo.commit(&[("src/lib.rs", &lib.replace("{ 1 }", "{ 2 }"))]);
+    let out = repo.run(&["tests", "HEAD~1..HEAD"]);
+    assert!(out.contains("  t  "), "{out}");
+}
+
+#[test]
+fn an_integration_test_that_calls_the_library_is_selected() {
+    let repo = Repo::new(&[
+        ("Cargo.toml", MANIFEST),
+        ("src/lib.rs", "pub fn a() -> u32 { 1 }\npub fn b() {}\n"),
+        ("tests/it.rs", "#[test]\nfn calls_a() { assert_eq!(k::a(), 1); }\n"),
+        ("tests/other.rs", "#[test]\nfn calls_b() { k::b(); }\n"),
+    ]);
+    repo.commit(&[("src/lib.rs", "pub fn a() -> u32 { 2 }\npub fn b() {}\n")]);
+    assert_eq!(cargo_lines(&repo), ["cargo test -p k --test it -- 'calls_a'"]);
+}
+
+#[test]
+fn a_trait_impl_reaches_the_users_of_its_type() {
+    let lib = "
+pub struct S;
+impl std::fmt::Display for S {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { write!(f, \"s\") }
+}
+#[test]
+fn shows() { assert_eq!(S.to_string(), \"s\"); }
+#[test]
+fn unrelated() {}
+";
+    let repo = Repo::new(&[("Cargo.toml", MANIFEST), ("src/lib.rs", lib)]);
+    repo.commit(&[("src/lib.rs", &lib.replace("\"s\")", "\"t\")"))]);
+    let out = repo.run(&["tests", "HEAD~1..HEAD"]);
+    assert!(out.contains("  shows  "), "{out}");
+    assert!(!out.contains("unrelated"), "{out}");
+}
+
+#[test]
+fn manifests_build_scripts_and_data_files_select_whole_packages() {
+    let two = "[workspace]\nmembers = [\"a\", \"b\", \"c\"]\n";
+    let pkg = |n: &str, dep: &str| {
+        format!("[package]\nname = \"{n}\"\nedition = \"2021\"\n[dependencies]\n{dep}")
+    };
+    let (a, b, c) = (pkg("a", ""), pkg("b", "a = { path = \"../a\" }\n"), pkg("c", ""));
+    let files = [
+        ("Cargo.toml", two),
+        ("a/Cargo.toml", a.as_str()),
+        ("a/src/lib.rs", "pub fn x() -> &'static str { include_str!(\"x.txt\") }\n"),
+        ("a/src/x.txt", "one"),
+        ("a/build.rs", "fn main() {}\n"),
+        ("b/Cargo.toml", b.as_str()),
+        ("b/src/lib.rs", "pub fn y() {}\n"),
+        ("c/Cargo.toml", c.as_str()),
+        ("c/src/lib.rs", "pub fn z() {}\n"),
+    ];
+    for change in [
+        ("a/Cargo.toml", format!("{a}\n[features]\nf = []\n")),
+        ("a/build.rs", "fn main() { println!(\"x\"); }\n".to_string()),
+        ("a/src/x.txt", "two".to_string()),
+    ] {
+        let repo = Repo::new(&files);
+        repo.commit(&[(change.0, &change.1)]);
+        let lines = cargo_lines(&repo);
+        assert_eq!(lines, ["cargo test -p a", "cargo test -p b"], "{}", change.0);
+    }
+    // A workspace manifest or the lockfile selects everything.
+    let repo = Repo::new(&files);
+    repo.commit(&[("Cargo.lock", "# x\n")]);
+    assert_eq!(cargo_lines(&repo), ["cargo test --workspace"]);
+}
+
+#[test]
+fn a_macro_that_declares_tests_is_selected_by_its_module() {
+    let lib = "
+macro_rules! cases { ($($n:ident),*) => { $( #[test] fn $n() { assert!(super::a() > 0); } )* } }
+pub fn a() -> u32 { 1 }
+#[cfg(test)]
+mod tests { cases!(one, two); }
+";
+    let repo = Repo::new(&[("Cargo.toml", MANIFEST), ("src/lib.rs", lib)]);
+    repo.commit(&[("src/lib.rs", &lib.replace("{ 1 }", "{ 2 }"))]);
+    let lines = cargo_lines(&repo);
+    assert!(lines.iter().any(|l| l.contains("'tests::'")), "{lines:?}");
+}
+
+#[test]
+fn the_working_tree_is_compared_without_changing_the_index() {
+    let repo = Repo::new(&[("Cargo.toml", MANIFEST), ("src/lib.rs", LIB)]);
+    repo.write(&[("src/lib.rs", &LIB.replace("{ 2 }", "{ 3 }"))]);
+    let status = repo.git(&["status", "--porcelain"]);
+    let out = repo.run(&["tests", "HEAD"]);
+    assert!(out.contains("tests::uses_b"), "{out}");
+    assert!(!out.contains("uses_a"), "{out}");
+    assert_eq!(repo.git(&["status", "--porcelain"]), status);
+}
+
+#[test]
+fn json_has_the_filters() {
+    let repo = Repo::new(&[("Cargo.toml", MANIFEST), ("src/lib.rs", LIB)]);
+    repo.commit(&[("src/lib.rs", &LIB.replace("{ 1 }", "{ 1 + 0 }"))]);
+    let out = repo.run(&["--format", "json", "tests", "HEAD~1..HEAD"]);
+    assert!(out.contains("\"nextest\":\"(package(=k) & (kind(=lib) | kind(=proc-macro)) & (test(=tests::uses_a) | test(/^tests::uses_a::/)))\""), "{out}");
+}
+
