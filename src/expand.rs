@@ -1427,7 +1427,7 @@ fn word(t: &Tt) -> bool {
 }
 
 /// A name as rustc compares it: `r#x` is the name `x`.
-fn bare(name: &str) -> &str {
+pub(crate) fn bare(name: &str) -> &str {
     name.strip_prefix("r#").unwrap_or(name)
 }
 
