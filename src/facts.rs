@@ -23,7 +23,7 @@ use crate::{
 };
 
 const MAGIC: &[u8; 4] = b"NAFX";
-const FORMAT: u8 = 6;
+const FORMAT: u8 = 7;
 
 /// No row: the file's root scope has no parent, a glob has no name, and so on.
 pub const NONE: u32 = u32::MAX;
@@ -2369,10 +2369,8 @@ impl Extract {
                     None => NONE,
                 }
             }
-            // `list[i]` is an element; `list[a..b]` is not.
-            ast::Expr::IndexExpr(i)
-                if !matches!(i.index(), Some(ast::Expr::RangeExpr(_)) | None) =>
-            {
+            // `list[i]` is an element; `list[a..b]` is not, however the range is written.
+            ast::Expr::IndexExpr(i) if self.is_number(i.index(), cx) => {
                 let a = self.expr_of(i.base(), cx);
                 self.expr(ExprKind::Elem, a, NONE)
             }
@@ -2440,6 +2438,58 @@ impl Extract {
                 self.expr_of(b.tail_expr(), cx)
             }
             _ => NONE,
+        }
+    }
+
+    /// Whether an expression is a number for certain: a literal, a cast, arithmetic, or a
+    /// binding of one, of a `usize`, or of the items of a range. Only a number or a range
+    /// indexes a list.
+    fn is_number(&self, e: Option<ast::Expr>, cx: Cx) -> bool {
+        let Some(e) = e.filter(|_| cx.depth <= MAX_EXPR_DEPTH) else {
+            return false;
+        };
+        let cx = Cx {
+            depth: cx.depth + 1,
+            ..cx
+        };
+        match e {
+            ast::Expr::ParenExpr(p) => self.is_number(p.expr(), cx),
+            ast::Expr::Literal(l) => matches!(l.kind(), ast::LiteralKind::IntNumber(_)),
+            ast::Expr::CastExpr(_) => true,
+            ast::Expr::BinExpr(b) => matches!(b.op_kind(), Some(ast::BinaryOp::ArithOp(_))),
+            ast::Expr::PathExpr(p) => {
+                let bound = lone_name(p.path()).and_then(|n| self.bound_at(&n, cx.limit));
+                let Some(b) = bound.map(|i| &self.env[i]) else {
+                    return false;
+                };
+                let Source::Pat(pat) = &b.source else {
+                    return false;
+                };
+                let at = Cx {
+                    shift: b.shift,
+                    scope: b.scope,
+                    limit: b.limit,
+                    depth: cx.depth,
+                };
+                let usize = |ty: Option<ast::Type>| ty.map(|t| t.syntax().text() == "usize");
+                let parent = pat.syntax().parent();
+                match parent.as_ref().map(|p| p.kind()) {
+                    Some(SyntaxKind::PARAM) => {
+                        let it = parent.and_then(ast::Param::cast);
+                        usize(it.and_then(|p| p.ty())) == Some(true)
+                    }
+                    Some(SyntaxKind::LET_STMT) => {
+                        let it = parent.and_then(ast::LetStmt::cast).expect("kind");
+                        usize(it.ty()).unwrap_or_else(|| self.is_number(it.initializer(), at))
+                    }
+                    Some(SyntaxKind::FOR_EXPR) => {
+                        let it = parent.and_then(ast::ForExpr::cast);
+                        matches!(it.and_then(|f| f.iterable()), Some(ast::Expr::RangeExpr(_)))
+                    }
+                    _ => false,
+                }
+            }
+            _ => false,
         }
     }
 
