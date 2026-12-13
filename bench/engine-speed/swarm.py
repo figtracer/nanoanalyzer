@@ -2,11 +2,11 @@
 """The swarm scenario: N agents on N revisions of one repository, each asking for the item
 diff of its revision against its parent and for the definitions of one name.
 
-  sem          each agent has its own checkout and its own sem caches;
+  engine       each agent has its own checkout and caches;
   nanoanalyzer all agents share one store.
 
 Agents run one after another (sums of wall time and work) and then all at once (wall time of
-the batch). Work is counted, not timed: nanoanalyzer's blobs parsed from its counters, sem's
+the batch). Work is counted, not timed: nanoanalyzer's blobs parsed from its counters, the engine's
 files from its own SEM_TIMINGS counters for diff and, for find, the source files it opened
 (strace, when present). With --save-store DIR the shared store is copied there; with
 --reuse-store DIR the agents run on a copy of a store made on another machine, and the run
@@ -40,14 +40,14 @@ def na_agent(a, store, rev):
 
 
 def sem_agent(a, cache, checkout, rev):
-    env = sem_env(cache)
-    return [([a.sem, "diff", "--from", rev + "^", "--to", rev, "--format", "json",
+    env = engine_env(cache)
+    return [([a.engine, "diff", "--from", rev + "^", "--to", rev, "--format", "json",
               "--file-exts", ".rs"], env, a.repo),
-            ([a.sem, "find", a.ident, "--json"], env, checkout)]
+            ([a.engine, "find", a.ident, "--json"], env, checkout)]
 
 
 def sem_work(err):
-    """sem's own counters from SEM_TIMINGS=json on stderr."""
+    """The engine's own counters from SEM_TIMINGS=json on stderr."""
     out = {}
     for m in re.finditer(r'"name"\s*:\s*"([a-z_]+)"\s*,\s*"value"\s*:\s*(\d+)', err):
         out[m.group(1)] = out.get(m.group(1), 0) + int(m.group(2))
@@ -92,7 +92,7 @@ def batch(jobs):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--na", required=True)
-    ap.add_argument("--sem")
+    ap.add_argument("--engine")
     ap.add_argument("--repo", required=True)
     ap.add_argument("--name", required=True)
     ap.add_argument("--rev", default="HEAD")
@@ -104,8 +104,8 @@ def main():
     ap.add_argument("--reuse-store")
     a = ap.parse_args()
     a.na, a.repo, a.work = map(os.path.abspath, (a.na, a.repo, a.work))
-    if a.sem:
-        a.sem = os.path.abspath(a.sem)
+    if a.engine:
+        a.engine = os.path.abspath(a.engine)
     os.makedirs(a.work, exist_ok=True)
 
     for n in a.agents:
@@ -147,16 +147,16 @@ def main():
             emit({**base, "tool": "nanoanalyzer", "store": "shared", "concurrent_wall_s": wall,
                   "failed": len(failed), **({"error": failed[0]} if failed else {})})
 
-        if not a.sem or a.reuse_store:
+        if not a.engine or a.reuse_store:
             continue
-        # sem, a checkout and caches per agent, made before any timing.
+        # engine, a checkout and caches per agent, made before any timing.
         agents = []
         for i, r in enumerate(revs):
-            checkout = os.path.join(a.work, f"sem-{n}-{i}")
+            checkout = os.path.join(a.work, f"engine-{n}-{i}")
             if os.path.exists(checkout):
                 git(a.repo, "worktree", "remove", "--force", checkout)
             git(a.repo, "worktree", "add", "--detach", checkout, r)
-            agents.append((r, checkout, fresh(os.path.join(a.work, f"sem-cache-{n}-{i}"))))
+            agents.append((r, checkout, fresh(os.path.join(a.work, f"engine-cache-{n}-{i}"))))
         wall, work, failures = 0.0, {}, 0
         for r, checkout, cache in agents:
             for cmd, env, cwd in sem_agent(a, cache, checkout, r):
@@ -170,12 +170,12 @@ def main():
             find = sem_agent(a, fresh(cache), checkout, r)[1]
             got = opened_sources(*find, checkout)
             opened = None if got is None else opened + got
-        emit({**base, "tool": "sem", "store": "per agent", "sequential_wall_s": round(wall, 3),
+        emit({**base, "tool": "engine", "store": "per agent", "sequential_wall_s": round(wall, 3),
               "failed": failures, "sem_counters": work, "find_rs_files_opened": opened})
         for r, checkout, cache in agents:
             fresh(cache)
         wall, failed = batch([sem_agent(a, c, ch, r) for r, ch, c in agents])
-        emit({**base, "tool": "sem", "store": "per agent", "concurrent_wall_s": wall,
+        emit({**base, "tool": "engine", "store": "per agent", "concurrent_wall_s": wall,
               "failed": len(failed), **({"error": failed[0]} if failed else {})})
         for r, checkout, cache in agents:
             git(a.repo, "worktree", "remove", "--force", checkout)

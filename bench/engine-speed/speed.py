@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
-"""Head-to-head speed of nanoanalyzer and sem on one repository: item-diff against sem diff
-on commit pairs, and the queries against sem find, each cold (empty caches) and warm (caches
-left by an earlier run), with medians over --runs runs. Prints one JSON object per line.
+"""Speed of nanoanalyzer against a similar engine (--engine) on one repository: item-diff
+against the engine's diff on commit pairs, and the queries against its find and grep, cold
+(empty caches) and warm, medians over --runs runs. Prints one JSON object per line.
 
-nanoanalyzer reads every revision from git objects. sem diff reads git objects too, but sem
-find answers about a working tree, so it runs in a checkout of the revision, made before the
-timed runs. Both tools get private cache directories under --work."""
+The engine's find reads a working tree, so it runs in a checkout made before the timed runs.
+Both tools get private cache directories under --work."""
 
 import argparse, os, sys
 
@@ -19,8 +18,8 @@ def na_cmd(a, store, *args):
     return [a.na, "-C", a.repo, "--stats", *args], env
 
 
-def sem_env(cache):
-    # sem's SQLite cache and its parse cache, with the disk tier on so that warm runs can use
+def engine_env(cache):
+    # the engine's SQLite cache and its parse cache, with the disk tier on so that warm runs can use
     # it. No telemetry or update checks.
     return dict(os.environ, SEM_CACHE_DIR=os.path.join(cache, "cache"),
                 SEM_PARSE_CACHE_DISK="1", SEM_PARSE_CACHE_DIR=os.path.join(cache, "parse"),
@@ -53,7 +52,7 @@ def measure(a, label, make):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--na", required=True)
-    ap.add_argument("--sem", required=True)
+    ap.add_argument("--engine", required=True)
     ap.add_argument("--repo", required=True)
     ap.add_argument("--name", required=True)
     ap.add_argument("--diff", action="append", default=[], help="FROM..TO")
@@ -62,7 +61,7 @@ def main():
     ap.add_argument("--runs", type=int, default=5)
     ap.add_argument("--work", required=True)
     a = ap.parse_args()
-    a.na, a.sem, a.repo, a.work = map(os.path.abspath, (a.na, a.sem, a.repo, a.work))
+    a.na, a.engine, a.repo, a.work = map(os.path.abspath, (a.na, a.engine, a.repo, a.work))
     os.makedirs(a.work, exist_ok=True)
 
     for rng in a.diff:
@@ -73,9 +72,9 @@ def main():
               "rs_files_changed": len(files)})
         measure(a, f"nanoanalyzer item-diff {rng}", lambda c: (
             *na_cmd(a, c, "item-diff", "--format", "json", frm_id, to_id), None))
-        measure(a, f"sem diff {rng}", lambda c: (
-            [a.sem, "diff", "--from", frm_id, "--to", to_id, "--format", "json",
-             "--file-exts", ".rs"], sem_env(c), a.repo))
+        measure(a, f"engine diff {rng}", lambda c: (
+            [a.engine, "diff", "--from", frm_id, "--to", to_id, "--format", "json",
+             "--file-exts", ".rs"], engine_env(c), a.repo))
 
     rev = git(a.repo, "rev-parse", a.rev)
     checkout = os.path.join(a.work, "checkout")
@@ -88,11 +87,10 @@ def main():
         for cmd in ("defs", "refs", "symbols"):
             measure(a, f"nanoanalyzer {cmd} {ident}", lambda c: (
                 *na_cmd(a, c, cmd, rev, ident), None))
-        for extra in ([], ["--callers"]):
-            measure(a, f"sem find {ident} {' '.join(extra)}".strip(), lambda c: (
-                [a.sem, "find", ident, "--json", *extra], sem_env(c), checkout))
-        measure(a, f"sem grep {ident}", lambda c: (
-            [a.sem, "grep", ident, "--json"], sem_env(c), checkout))
+        measure(a, f"engine find {ident}", lambda c: (
+            [a.engine, "find", ident, "--json"], engine_env(c), checkout))
+        measure(a, f"engine grep {ident}", lambda c: (
+            [a.engine, "grep", ident, "--json"], engine_env(c), checkout))
     git(a.repo, "worktree", "remove", "--force", checkout)
 
 
