@@ -80,6 +80,9 @@ pub struct Package {
     pub dir: String,
     /// The library is a procedural macro.
     pub proc_macro: bool,
+    /// A member of the workspace at the root of the tree, which `cargo test` there runs:
+    /// its nearest workspace is the root's, or there is none and it is the root package.
+    pub member: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -520,6 +523,7 @@ fn lay_out(manifests: &[(String, Manifest)], files: &[File]) -> Layout {
             name: package.clone(),
             dir: dir.clone(),
             proc_macro: m.proc_macro,
+            member: workspace(dir).map_or(dir.is_empty(), |(d, _)| d.is_empty()),
         });
         packages.push((i, first..layout.crates.len(), has_lib));
     }
