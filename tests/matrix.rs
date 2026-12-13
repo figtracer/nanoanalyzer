@@ -146,10 +146,11 @@ fn deep_inputs() -> Vec<Input> {
     out
 }
 
-/// More shapes of nesting, at 1k and 1M levels: chains that no bracket delimits, and a
-/// `match` whose scrutinee hides an `or` chain from a naive reading of the arms.
+/// More shapes of nesting, at 1k and 1M levels: chains that no bracket delimits, a `match`
+/// whose scrutinee hides an `or` chain from a naive reading of the arms, code that the parser
+/// reads after an error, and many `<` groups open at once.
 fn other_deep_inputs() -> Vec<Input> {
-    let shapes: [Shape; 7] = [
+    let shapes: [Shape; 12] = [
         ("prefix `!`", |n| {
             format!("pub fn f() {{ {}x; }}\n", "!".repeat(n))
         }),
@@ -177,13 +178,31 @@ fn other_deep_inputs() -> Vec<Input> {
                 " | a".repeat(n)
             )
         }),
+        ("token tree after a field", |n| {
+            format!("pub fn f() {{ x.y !({}x) }}\n", "!".repeat(n))
+        }),
+        ("`#!`", |n| {
+            format!("pub fn f() {{ if {}x {{}} }}\n", "#! ".repeat(n))
+        }),
+        ("`;` after `!`", |n| {
+            format!("pub fn f() {{ {}x }}\n", "! ; % ".repeat(n))
+        }),
+        ("closure binders", |n| {
+            format!(
+                "pub fn f() {{ let _ = {}x; }}\n",
+                "for<'a> |a, b| ".repeat(n)
+            )
+        }),
+        ("open `<` groups", |n| {
+            format!("pub type T = {}{};\n", "a<".repeat(n), "(b)".repeat(n))
+        }),
     ];
     let mut out = Vec::new();
     for (name, make) in shapes {
         for n in [1_000, 1_000_000] {
             // A closure with two parameters is five tokens a level, so 1000 of them nest over
             // the limit.
-            let want = if n <= 1_000 && name != "closures" {
+            let want = if n <= 1_000 && !name.starts_with("closure") {
                 Want::Ok
             } else {
                 Want::Err
