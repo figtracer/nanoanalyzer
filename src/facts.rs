@@ -2232,7 +2232,7 @@ impl Extract {
                     if let Some(name) = name {
                         let call = BlockCall {
                             scope: self.scope(),
-                            name: self.sym(unraw(&name.text())),
+                            name: self.sym(unraw(name.text())),
                         };
                         self.out.block_calls.push(call);
                     }
@@ -3291,13 +3291,12 @@ fn block_items(list: &SyntaxNode) -> (bool, bool, bool) {
             | K::MODULE
             | K::EXTERN_CRATE => items = true,
             K::MACRO_CALL | K::EXPR_STMT | K::MACRO_EXPR => {
-                let call = match child.kind() {
-                    K::MACRO_CALL => Some(child),
-                    _ => child
-                        .descendants()
-                        .take(3)
-                        .find(|n| n.kind() == K::MACRO_CALL),
-                };
+                // The call under the statement, past its attributes.
+                let call = std::iter::successors(Some(child), |n| {
+                    n.children().find(|c| c.kind() != K::ATTR)
+                })
+                .take(3)
+                .find(|n| n.kind() == K::MACRO_CALL);
                 macros |= call.as_ref().is_some_and(declares_items);
                 calls |= call.is_some_and(|c| statement(&c));
             }
