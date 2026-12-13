@@ -119,6 +119,8 @@ pub fn occurrences(
                         emit(OccKind::Use, t);
                         emit(OccKind::UseValue, v);
                     }
+                    // Two types of that name, under two `cfg`s: the value is of one of them.
+                    (true, t @ Outcome::Unknown(Reason::Ambiguous), _) => emit(OccKind::Use, t),
                     (true, t, v) if !resolved(&t) && resolved(&v) => emit(OccKind::Use, v),
                     (true, Outcome::Unknown(Reason::NotFound), v) => emit(OccKind::Use, v),
                     (_, t, _) => emit(OccKind::Use, t),
