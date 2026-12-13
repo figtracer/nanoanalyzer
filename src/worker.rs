@@ -74,6 +74,18 @@ impl Worker {
         }
     }
 
+    /// Starts the child process now if it is not running. Children started from several
+    /// threads at once can inherit each other's pipes, on systems that mark a new pipe
+    /// close-on-exec in a second step, and then never see their input close; start them from
+    /// one thread.
+    pub fn start(&mut self) -> io::Result<()> {
+        if self.running.is_none() {
+            self.started += 1;
+            self.running = Some(Running::start()?);
+        }
+        Ok(())
+    }
+
     /// The child processes started so far: one for the first file, one more after each death.
     pub fn processes_started(&self) -> u64 {
         self.started

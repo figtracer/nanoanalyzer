@@ -319,11 +319,12 @@ impl<S: ObjectSource> Index<S> {
     }
 
     /// Parses `blobs` in several child processes at once and keeps their outlines in
-    /// [`Index::ahead`], where the derivation that follows takes them. Only when files are parsed in a
-    /// child process. The blobs are split up front into one contiguous slice per process, by
-    /// size, and each process parses its slice on a thread of its own; nothing is shared
-    /// until the threads are joined. A file that fails is left out: the derivation parses it
-    /// again and reports it with its path.
+    /// [`Index::ahead`], where the derivation that follows takes them. Only when files are
+    /// parsed in a child process. Each batch is split up front into one contiguous slice per
+    /// process, by size, and each process parses its slice on a thread of its own; nothing is
+    /// shared until the threads are joined. Before each batch, files whose outlines another
+    /// command stored meanwhile are dropped, so that commands that share a store share work.
+    /// A file that fails is left out: the derivation parses it again and reports it.
     fn parse_ahead(&mut self, blobs: &[ObjectId]) -> io::Result<()> {
         let processes = std::thread::available_parallelism()
             .map_or(1, |n| n.get())
@@ -331,36 +332,46 @@ impl<S: ObjectSource> Index<S> {
         if self.worker.is_none() || processes < 2 || blobs.len() < 2 {
             return Ok(());
         }
-        for batch in blobs.chunks(PARSE_AHEAD_BATCH) {
+        // Started here, one after another: see `Worker::start`.
+        let mut workers: Vec<Worker> = (0..processes).map(|_| Worker::new()).collect();
+        for w in &mut workers {
+            if w.start().is_err() {
+                return Ok(());
+            }
+        }
+        for chunk in blobs.chunks(PARSE_AHEAD_BATCH) {
+            let batch: Vec<&ObjectId> = chunk
+                .iter()
+                .filter(|b| !self.stored(Space::Outline, b))
+                .collect();
             let mut sources = Vec::with_capacity(batch.len());
-            for id in batch {
+            for id in &batch {
                 sources.push(self.source.blob(id)?);
             }
-            let total: usize = sources.iter().map(Vec::len).sum();
-            let share = total.div_ceil(processes).max(1);
-            // Contiguous slices of about `share` bytes each.
+            let share = sources
+                .iter()
+                .map(Vec::len)
+                .sum::<usize>()
+                .div_ceil(processes);
+            // Contiguous slices of about `share` bytes each, at most one per process.
             let mut slices = Vec::new();
             let (mut start, mut size) = (0, 0);
             for (i, src) in sources.iter().enumerate() {
                 size += src.len();
-                if size >= share || i + 1 == sources.len() {
+                if size >= share.max(1) || i + 1 == sources.len() {
                     slices.push(&sources[start..=i]);
                     (start, size) = (i + 1, 0);
                 }
             }
             // A slice whose thread cannot start, as under an address-space limit, is not
             // parsed ahead: the walk parses its files.
-            let parsed: Vec<(Vec<io::Result<Vec<u8>>>, u64)> = std::thread::scope(|s| {
+            let parsed: Vec<Vec<io::Result<Vec<u8>>>> = std::thread::scope(|s| {
                 let threads: Vec<_> = slices
                     .iter()
-                    .map(|slice| {
-                        std::thread::Builder::new()
-                            .stack_size(AHEAD_STACK)
-                            .spawn_scoped(s, move || {
-                                let mut w = Worker::new();
-                                let out = slice.iter().map(|src| w.outline(src)).collect();
-                                (out, w.processes_started())
-                            })
+                    .zip(workers.iter_mut())
+                    .map(|(slice, w)| {
+                        let t = std::thread::Builder::new().stack_size(AHEAD_STACK);
+                        t.spawn_scoped(s, move || slice.iter().map(|src| w.outline(src)).collect())
                             .ok()
                     })
                     .collect();
@@ -369,23 +380,20 @@ impl<S: ObjectSource> Index<S> {
                     .zip(&slices)
                     .map(|(t, slice)| match t {
                         Some(t) => t.join().unwrap_or_else(|p| std::panic::resume_unwind(p)),
-                        None => (
-                            slice
-                                .iter()
-                                .map(|_| Err(io::ErrorKind::Other.into()))
-                                .collect(),
-                            0,
-                        ),
+                        None => slice
+                            .iter()
+                            .map(|_| Err(io::ErrorKind::Other.into()))
+                            .collect(),
                     })
                     .collect()
             });
-            for (id, outline) in batch.iter().zip(parsed.iter().flat_map(|(o, _)| o)) {
+            for (id, outline) in batch.into_iter().zip(parsed.into_iter().flatten()) {
                 if let Ok(bytes) = outline {
-                    self.ahead.insert(id.clone(), bytes.clone());
+                    self.ahead.insert(id.clone(), bytes);
                 }
             }
-            self.ahead_processes += parsed.iter().map(|(_, n)| n).sum::<u64>();
         }
+        self.ahead_processes += workers.iter().map(Worker::processes_started).sum::<u64>();
         Ok(())
     }
 
@@ -705,7 +713,7 @@ const MAX_PARSE_PROCESSES: usize = 8;
 const AHEAD_STACK: usize = 1 << 20;
 
 /// The most blobs that [`Index::parse_ahead`] holds in memory at once.
-const PARSE_AHEAD_BATCH: usize = 4096;
+const PARSE_AHEAD_BATCH: usize = 256;
 
 /// Whether a tree entry is indexed: a subdirectory or a `.rs` file.
 pub fn indexed(e: &TreeEntry) -> bool {
