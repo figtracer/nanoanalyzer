@@ -279,14 +279,14 @@ impl<S: ObjectSource> Index<S> {
             self.roots.push(tree.to_string());
         }
         self.prefetch_tree(tree)?;
-        Ok(self.derive_tree(tree, false)?.0)
+        Ok(self.derive_tree(tree, false, 0)?.0)
     }
 
     /// In a partial clone, fetches in one round trip the blobs that deriving `tree` will parse.
     fn prefetch_tree(&mut self, tree: &str) -> io::Result<()> {
         if self.source.partial() {
             let mut blobs = Vec::new();
-            self.needed_blobs(tree, false, &mut blobs)?;
+            self.needed_blobs(tree, false, &mut blobs, 0)?;
             blobs.sort_unstable();
             blobs.dedup();
             self.source.prefetch(&[tree.to_string()], &blobs)?;
@@ -327,6 +327,7 @@ impl<S: ObjectSource> Index<S> {
         tree: &str,
         want_names: bool,
         out: &mut Vec<ObjectId>,
+        depth: usize,
     ) -> io::Result<()> {
         if self.store.contains(Space::Symtree, tree)
             && (!want_names || self.store.contains(Space::Names, tree))
@@ -335,7 +336,7 @@ impl<S: ObjectSource> Index<S> {
         }
         for e in self.source.tree(tree)? {
             match e.kind {
-                EntryKind::Tree => self.needed_blobs(&e.id, true, out)?,
+                EntryKind::Tree => self.needed_blobs(&e.id, true, out, deeper(depth)?)?,
                 EntryKind::Blob
                     if e.name.ends_with(".rs") && !self.store.contains(Space::Outline, &e.id) =>
                 {
@@ -353,12 +354,13 @@ impl<S: ObjectSource> Index<S> {
         &mut self,
         tree: &str,
         want_names: bool,
+        depth: usize,
     ) -> io::Result<(Digest, bool, Option<Names>)> {
         if let Some(bytes) = self.store.get(Space::Symtree, tree)? {
             self.stats.nodes_reused += 1;
             let node = Node::decode(&bytes)?;
             let names = if want_names {
-                Some(self.tree_names(tree, &node)?)
+                Some(self.tree_names(tree, &node, depth)?)
             } else {
                 None
             };
@@ -369,7 +371,11 @@ impl<S: ObjectSource> Index<S> {
         for e in self.source.tree(tree)? {
             let (digest, names) = match e.kind {
                 EntryKind::Tree => {
-                    match self.derive_tree(&e.id, true).map_err(|r| at(r, &e.name))? {
+                    let below = deeper(depth)?;
+                    match self
+                        .derive_tree(&e.id, true, below)
+                        .map_err(|r| at(r, &e.name))?
+                    {
                         (d, true, Some(names)) => (d, names),
                         _ => continue,
                     }
@@ -400,14 +406,17 @@ impl<S: ObjectSource> Index<S> {
 
     /// The names under a stored node: its names record, or if that is missing, the union of
     /// its entries' names.
-    fn tree_names(&mut self, tree: &str, node: &Node) -> io::Result<Names> {
+    fn tree_names(&mut self, tree: &str, node: &Node, depth: usize) -> io::Result<Names> {
         if let Some(bytes) = self.store.get(Space::Names, tree)? {
             return Names::decode(&bytes);
         }
         let mut all = Names::default();
         for e in &node.entries {
             all.extend(match e.kind {
-                EntryKind::Tree => self.derive_tree(&e.id, true)?.2.unwrap_or_default(),
+                EntryKind::Tree => self
+                    .derive_tree(&e.id, true, deeper(depth)?)?
+                    .2
+                    .unwrap_or_default(),
                 EntryKind::Blob => self.derive_blob(&e.id)?.1,
             });
         }
@@ -446,7 +455,7 @@ impl<S: ObjectSource> Index<S> {
         }
         // A damaged node under a derived root: derive it again, with its prefetch.
         self.prefetch_tree(tree)?;
-        self.derive_tree(tree, false)?;
+        self.derive_tree(tree, false, 0)?;
         let bytes = self
             .store
             .get(Space::Symtree, tree)?
@@ -481,7 +490,7 @@ impl<S: ObjectSource> Index<S> {
         keep: impl Fn(&Entry) -> bool,
     ) -> io::Result<Vec<(String, ObjectId)>> {
         let mut out = Vec::new();
-        self.collect_files(tree, "", &keep, &mut out)?;
+        self.collect_files(tree, "", &keep, &mut out, 0)?;
         Ok(out)
     }
 
@@ -491,6 +500,7 @@ impl<S: ObjectSource> Index<S> {
         prefix: &str,
         keep: &impl Fn(&Entry) -> bool,
         out: &mut Vec<(String, ObjectId)>,
+        depth: usize,
     ) -> io::Result<()> {
         for e in self.node(tree)?.entries {
             if !keep(&e) {
@@ -498,7 +508,7 @@ impl<S: ObjectSource> Index<S> {
             }
             let path = join(prefix, &e.name);
             match e.kind {
-                EntryKind::Tree => self.collect_files(&e.id, &path, keep, out)?,
+                EntryKind::Tree => self.collect_files(&e.id, &path, keep, out, deeper(depth)?)?,
                 EntryKind::Blob => out.push((path, e.id)),
             }
         }
@@ -532,6 +542,22 @@ impl<S: ObjectSource> Index<S> {
         }
         Ok(None)
     }
+}
+
+/// The most directories that may nest in a tree, as git's `core.maxTreeDepth`. Deriving and
+/// querying recurse once per level, on the command thread, whose stack holds this many levels
+/// twice over: a query may derive a damaged node again, from the depth where it reads it.
+pub const MAX_TREE_DEPTH: usize = 2048;
+
+/// The depth of a subdirectory of a directory at `depth`, or an error over [`MAX_TREE_DEPTH`].
+pub fn deeper(depth: usize) -> io::Result<usize> {
+    if depth >= MAX_TREE_DEPTH {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("directories nest deeper than {MAX_TREE_DEPTH} levels"),
+        ));
+    }
+    Ok(depth + 1)
 }
 
 pub fn join(prefix: &str, name: &str) -> String {

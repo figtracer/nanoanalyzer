@@ -129,7 +129,15 @@ fn main() -> ExitCode {
             }
         };
     }
-    match run(args) {
+    // The command runs on a thread with a stack of a fixed size: deriving and querying recurse
+    // once per directory level (see `symtree::MAX_TREE_DEPTH`), and the main thread's stack is
+    // whatever `ulimit -s` gives.
+    let command = std::thread::Builder::new()
+        .stack_size(COMMAND_STACK)
+        .spawn(move || run(args))
+        .map_err(|e| io::Error::new(e.kind(), format!("cannot start the command thread: {e}")));
+    let result = command.and_then(|t| t.join().unwrap_or_else(|p| std::panic::resume_unwind(p)));
+    match result {
         Ok(code) => code,
         Err(e) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
         Err(e) => {
@@ -138,6 +146,13 @@ fn main() -> ExitCode {
         }
     }
 }
+
+/// Stack of the thread that runs a command. Deriving and querying recurse once per directory
+/// level, up to `symtree::MAX_TREE_DEPTH` (2048) levels, and a query that derives a damaged
+/// node again, from a store that an older build wrote without the limit, can stack two such
+/// walks. 2048 levels fit in a 2 MB stack in a release build and in 8 MB in a test build, so
+/// this holds the two walks 8 and 2 times over.
+const COMMAND_STACK: usize = 32 << 20;
 
 /// An argument as text. Bytes that are not UTF-8 become `\xNN`, as in tree entry names.
 fn text(arg: OsString) -> String {

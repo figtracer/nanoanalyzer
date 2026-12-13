@@ -9,7 +9,7 @@ use std::{
 use crate::{
     outline::{self, IdentUse, Item, Kind, Outline, TopLevel, UseEdge},
     source::{EntryKind, ObjectId, ObjectSource},
-    symtree::{Entry, Index, join, name_hash},
+    symtree::{Entry, Index, deeper, join, name_hash},
 };
 
 #[derive(Clone, Debug)]
@@ -605,7 +605,7 @@ const RENAME_MIN_KEPT: usize = 50;
 pub fn item_diff<S: ObjectSource>(ix: &mut Index<S>, from: &str, to: &str) -> io::Result<ItemDiff> {
     let mut d = ItemDiff::default();
     let mut w = Walk::default();
-    diff_trees(ix, from, to, "", &mut d, &mut w)?;
+    diff_trees(ix, from, to, "", &mut d, &mut w, 0)?;
     // In a partial clone, the outlines read below can need their blobs: fetch them at once.
     let blobs: Vec<ObjectId> = w
         .modified
@@ -855,6 +855,7 @@ fn diff_trees<S: ObjectSource>(
     prefix: &str,
     d: &mut ItemDiff,
     w: &mut Walk,
+    depth: usize,
 ) -> io::Result<()> {
     let mut entries: BTreeMap<String, (Option<Entry>, Option<Entry>)> = BTreeMap::new();
     d.nodes_read += 2;
@@ -871,7 +872,7 @@ fn diff_trees<S: ObjectSource>(
         match pair {
             (Some(x), Some(y)) if x.digest == y.digest => {}
             (Some(x), Some(y)) if x.kind == EntryKind::Tree && y.kind == EntryKind::Tree => {
-                diff_trees(ix, &x.id, &y.id, &path, d, w)?;
+                diff_trees(ix, &x.id, &y.id, &path, d, w, deeper(depth)?)?;
             }
             (Some(x), Some(y)) if x.kind == EntryKind::Blob && y.kind == EntryKind::Blob => {
                 w.modified.push((path, x.id, y.id));
