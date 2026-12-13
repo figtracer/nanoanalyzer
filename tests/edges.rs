@@ -654,6 +654,19 @@ fn a_module_and_its_function_of_the_same_name_in_the_braces_of_a_macro_call() {
 }
 
 #[test]
+fn a_use_leaf_of_a_name_with_two_types_is_unknown() {
+    // tokio's `IoStack`: an enum under one `cfg`, a tuple struct under the other. The leaf
+    // names the struct only under that one.
+    let w = Repo::krate(&[(
+        "lib.rs",
+        "mod d {\n  #[cfg(a)] pub enum T { A }\n  #[cfg(not(a))] pub struct T(pub u8);\n}\n\
+         use d::T;\n",
+    )])
+    .world();
+    assert_eq!(one(&w, "src/lib.rs", "T"), "unknown: several definitions");
+}
+
+#[test]
 fn callers_lists_a_function_that_is_named_as_a_value() {
     let w = Repo::krate(&[(
         "lib.rs",
