@@ -291,3 +291,57 @@ No other tool we know of compares N branches against one base.
 Method: the PR that landed first is taken at its head, the other at its last commit before it
 merged main past the first. Both are replayed onto one base. Truth is `git merge-tree` of the
 two; `swarm` runs on the same base and commits. See [benchmarking](benchmarking.md#swarm-truth).
+
+## impact and tests
+
+`tests` against real test results (`bench/impact/mutate.py`, Linux runner, run 49143555925 at
+e687e81). For each commit: the parent's and the commit's full suite (`cargo nextest run
+--workspace` and the doc tests), and two mutants of functions the commit changed (a
+`panic!` at the start of the body, or a number literal plus one). A failing test counts when
+it fails twice on one side and passes twice on the other; tests that flip otherwise are
+flaky and left out.
+
+| Repository | Commits | Mutants | Failing tests | Missed | Flaky, left out |
+| --- | --- | --- | --- | --- | --- |
+| ripgrep 3e85c6c, 20 commits | 20 | 24 | 1192 | 0 | 147 |
+| axum 7b4c83c, commits 9 to 16 back | 8 | 15 | 32 | 0 | 0 |
+| stateless b7c1466, 8 commits | 8 | 13 | 41 | 0 | 4 |
+
+Selection and time over the commits (history checks):
+
+| Repository | Tests selected | Suite time | Selected time | `tests` time | Commits: every package / whole packages / by name |
+| --- | --- | --- | --- | --- | --- |
+| ripgrep | 24831 of 26124 (95%) | 187.0 s | 166.3 s (11% less) | 0.39 s per commit | 0 / 6 / 14 |
+| axum | 3718 of 3718 (100%) | 155.2 s | 162.7 s | 0.24 s per commit | 2 / 6 / 0 |
+| stateless | 213 of 309 (69%) | 1646 s | 1727 s | 0.06 s per commit | 2 / 6 / 0 |
+
+On mutants, which change one function, the selection is smaller: 70% of ripgrep's tests,
+48% of axum's and 33% of stateless's. Times are single runs on a shared runner; a selection
+of whole packages runs no faster. Precision is low: a name with no exact answer (`new`,
+`from`, a method on an unknown receiver) is a possible use of every unit of that name in a
+crate that can see it, and a `Cargo.lock` change selects every package. Of stateless's last
+30 commits (`bench/impact/score.py`), 12 select every package, 7 whole packages, 10 tests by
+name and 1 nothing. axum's newest 8 commits (the `mutate (axum, 0)` job) are not in the
+tables: a `panic!` in `handle_connection` makes the server tests wait, and nextest has no
+timeout in the harness, so the job runs for hours.
+
+sem 0.30.1, `sem impact --diff <range> --tests`, replayed on the same checks
+(`bench/impact/sem.py`, local; a failing test counts as listed when sem lists a test of its
+name or it is the mutated function):
+
+| Repository | Failing tests | Listed by `tests` | Listed by sem |
+| --- | --- | --- | --- |
+| ripgrep | 1192 | 1192 | 6 |
+| axum | 32 | 32 | 5 |
+| stateless | 41 | 41 | 9 |
+
+Speed on reth: `tests <merge base>..<head>` for 10 PR heads (`bench/impact/speed.py`, Linux
+runner, run 49143555925): median 6.45 s with an empty store, 4.78 s warm (0 records
+parsed; 2436 to 2452 facts and marks records reused). Most of the warm time is building the
+resolver's world on both revisions; the walk reads about 400 thousand edges.
+
+swarm: the 62% false alarms are the textual flag (two edits of one item, container or `use`
+group that git merges). `impact` does not change which pairs git merges, so the flag stays
+at 465 of 755 clean pairs and 172 of 173 conflicts (run 49143555925). Confirming the
+heuristic signature-use class by one step of `impact` cut it from 254 to 244 pairs and made
+swarm 15 times slower; it was reverted ([proofs](proofs/na-impact.md#rejected)).
