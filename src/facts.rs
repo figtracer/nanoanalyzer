@@ -23,7 +23,7 @@ use crate::{
 };
 
 const MAGIC: &[u8; 4] = b"NAFX";
-const FORMAT: u8 = 9;
+const FORMAT: u8 = 10;
 
 /// No row: the file's root scope has no parent, a glob has no name, and so on.
 pub const NONE: u32 = u32::MAX;
@@ -179,6 +179,9 @@ pub struct Owner {
     pub self_path: PathRef,
     /// The self type of the impl is a reference, as in `impl Trait for &Type`.
     pub by_ref: bool,
+    /// The impl is for some arguments of the type only, as `impl Type<u8>`: an argument of
+    /// the self type is not a generic parameter of the impl, or one is there twice.
+    pub narrow: bool,
     /// The trait of a trait impl.
     pub trait_path: PathRef,
     pub has_trait: bool,
@@ -649,8 +652,8 @@ impl Facts {
         }
         w.varint(self.owners.len() as u64);
         for o in &self.owners {
-            let bits = [o.has_trait, o.trait_args, o.by_ref];
-            w.u8(o.kind as u8 | (0..3).map(|i| u8::from(bits[i]) << (i + 3)).sum::<u8>());
+            let bits = [o.has_trait, o.trait_args, o.by_ref, o.narrow];
+            w.u8(o.kind as u8 | (0..4).map(|i| u8::from(bits[i]) << (i + 3)).sum::<u8>());
             w.varint(o.scope.into());
             opt(&mut w, o.def);
             path(&mut w, o.self_path);
@@ -790,6 +793,7 @@ impl Facts {
                 has_trait: bits & 8 != 0,
                 trait_args: bits & 16 != 0,
                 by_ref: bits & 32 != 0,
+                narrow: bits & 64 != 0,
                 scope: r.u32()?,
                 def: unopt(&mut r)?,
                 self_path: unpath(&mut r)?,
@@ -1814,6 +1818,7 @@ impl Extract {
             def,
             self_path: PathRef::default(),
             by_ref: false,
+            narrow: false,
             trait_path: PathRef::default(),
             has_trait: false,
             trait_args: false,
@@ -1988,6 +1993,7 @@ impl Extract {
                 if let Some(it) = ast::Impl::cast(node.clone()) {
                     owner.has_trait = it.for_token().is_some();
                     owner.by_ref = matches!(it.self_ty(), Some(ast::Type::RefType(_)));
+                    owner.narrow = self.narrow(it.self_ty());
                     owner.self_path = self.type_path(it.self_ty());
                     owner.trait_path = match it.trait_() {
                         Some(ast::Type::PathType(p)) => {
@@ -2261,6 +2267,46 @@ impl Extract {
             }
             _ => PathRef::default(),
         }
+    }
+
+    /// Whether the self type of an impl has an argument that is not a generic parameter of
+    /// its own: the impl is for some arguments of the type only.
+    fn narrow(&self, ty: Option<ast::Type>) -> bool {
+        let mut ty = ty;
+        loop {
+            ty = match ty {
+                Some(ast::Type::RefType(r)) => r.ty(),
+                Some(ast::Type::ParenType(p)) => p.ty(),
+                other => break ty = other,
+            };
+        }
+        let Some(ast::Type::PathType(p)) = ty else {
+            return false;
+        };
+        let args = p
+            .path()
+            .and_then(|p| p.segment())
+            .and_then(|s| s.generic_arg_list());
+        let mut seen = Vec::new();
+        for arg in args.into_iter().flat_map(|l| l.generic_args()) {
+            let name = match arg {
+                ast::GenericArg::LifetimeArg(_) => continue,
+                ast::GenericArg::TypeArg(t) => match t.ty() {
+                    Some(ast::Type::PathType(p)) => lone_name(p.path()),
+                    _ => None,
+                },
+                ast::GenericArg::ConstArg(c) => Some(c.syntax().text().to_string()),
+                _ => None,
+            };
+            let own = name
+                .as_ref()
+                .is_some_and(|n| self.bound.iter().any(|b| b.name == *n) && !seen.contains(n));
+            if !own {
+                return true;
+            }
+            seen.extend(name);
+        }
+        false
     }
 
     fn site(&mut self, kind: SiteKind, path: PathRef, recv: Recv) {

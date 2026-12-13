@@ -1577,13 +1577,13 @@ impl<'w> Resolver<'w> {
     /// impl of that trait for the type. An associated type of a trait impl is named by the
     /// trait's declaration of it. `None` if no impl has the item.
     fn impl_item(&self, ty: DefId, name: &str, ns: Ns, method: Option<bool>) -> Option<Step> {
-        let from = self.impls.partition_point(|i| i.ty < ty);
-        let rows = self.impls[from..].iter().take_while(|i| i.ty == ty);
+        // Whether a match is in an impl for some arguments of the type only.
+        let mut narrow = false;
         // The matches in inherent impls, and those in trait impls; and the ways that the
         // matches of each take `self`, a bit for each [`SelfKind`].
         let mut found: [(Option<Step>, usize); 2] = [(None, 0), (None, 0)];
         let mut selves = [0u8; 2];
-        for row in rows {
+        for row in self.impls_of(ty) {
             let facts = self.facts(row.file);
             let Some(sym) = facts.sym(name) else { continue };
             let scope = facts.owners[row.owner as usize].scope;
@@ -1612,7 +1612,13 @@ impl<'w> Resolver<'w> {
                 let slot = &mut found[usize::from(row.has_trait)];
                 *slot = (Some(step), slot.1 + 1);
                 selves[usize::from(row.has_trait)] |= 1 << facts.self_kind(d) as u8;
+                narrow |= owner.narrow;
             }
+        }
+        // The type at the use may have other arguments: then it has the item of another
+        // impl, or of what it dereferences to.
+        if narrow && (found[0].1 + found[1].1 > 1 || self.deref_impls(ty).next().is_some()) {
+            return Some(Step::Unknown(Reason::Ambiguous));
         }
         // rustc tries the receiver by value, by `&`, then by `&mut`, and at each step the
         // inherent methods first: the inherent one is taken for certain only if the trait's
@@ -2078,32 +2084,43 @@ impl<'w> Resolver<'w> {
             || self.twins.binary_search(&(f.file, name)).is_ok()
     }
 
+    /// The impls whose self type is the definition `ty`.
+    fn impls_of(&self, ty: DefId) -> impl Iterator<Item = &'w ImplRow> {
+        let from = self.impls.partition_point(|i| i.ty < ty);
+        self.impls[from..].iter().take_while(move |i| i.ty == ty)
+    }
+
+    /// The name of the trait of an impl of a trait of another crate.
+    fn outer_trait(&self, row: &ImplRow) -> Option<&'w str> {
+        let facts = self.facts(row.file);
+        let path = facts.owners[row.owner as usize].trait_path;
+        let last = facts.segs(path).last()?;
+        (row.has_trait && row.trait_ == NO_DEF).then(|| facts.name(last.name))
+    }
+
+    /// The impls of `Deref` for a type.
+    fn deref_impls(&self, ty: DefId) -> impl Iterator<Item = &'w ImplRow> {
+        self.impls_of(ty)
+            .filter(|row| self.outer_trait(row) == Some("Deref"))
+    }
+
     /// The type that `Deref` gives a struct, enum or union, if it has one impl of it.
     fn deref_target(&self, ty: DefId, depth: u32) -> Option<Type> {
-        let from = self.impls.partition_point(|i| i.ty < ty);
-        let mut targets = self.impls[from..]
-            .iter()
-            .take_while(|i| i.ty == ty)
-            .filter(|i| i.has_trait && i.trait_ == NO_DEF)
-            .filter_map(|row| {
-                let facts = self.facts(row.file);
-                let owner = &facts.owners[row.owner as usize];
-                let last = facts.segs(owner.trait_path).last()?;
-                let target = match facts.name(last.name) {
-                    "Deref" => facts.defs_named(row.owner, owner.scope, facts.sym("Target")?),
-                    _ => &[],
-                };
-                let at = Place {
-                    module: row.module,
-                    scope: owner.scope,
-                };
-                match target {
-                    [d] if d.kind == Kind::Type => {
-                        Some(self.eval_ty(at, row.owner, d.ty, &[], false, depth + 1))
-                    }
-                    _ => None,
+        let mut targets = self.deref_impls(ty).filter_map(|row| {
+            let facts = self.facts(row.file);
+            let owner = &facts.owners[row.owner as usize];
+            let target = facts.defs_named(row.owner, owner.scope, facts.sym("Target")?);
+            let at = Place {
+                module: row.module,
+                scope: owner.scope,
+            };
+            match target {
+                [d] if d.kind == Kind::Type => {
+                    Some(self.eval_ty(at, row.owner, d.ty, &[], false, depth + 1))
                 }
-            });
+                _ => None,
+            }
+        });
         match (targets.next(), targets.next()) {
             (Some(t), None) => Some(t),
             _ => None,
