@@ -2110,7 +2110,11 @@ impl<'w> Resolver<'w> {
                     continue;
                 }
                 (Some((Wrap::Box | Wrap::Rc | Wrap::Arc | Wrap::Pin, inner)), _) => {
-                    if POINTER_METHODS.contains(&name) || open(self.loose_methods) {
+                    // The pointer has the traits of the standard library that the type has,
+                    // as `Iterator` for `Box<I>`: found before the type's own methods.
+                    let given =
+                        matches!(t.core, Core::Def(id, _) if self.given_selves(id, name) != 0);
+                    if POINTER_METHODS.contains(&name) || given || open(self.loose_methods) {
                         let same = if name == "clone" { t } else { Type::UNKNOWN };
                         return (Outcome::Unknown(Reason::Method), same);
                     }

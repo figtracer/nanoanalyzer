@@ -169,7 +169,9 @@ What resolves:
   included). It goes through `&`, `*`, `?`, `.await`, a field, `Box`/`Rc`/`Arc`/`Pin`, a
   `Deref` impl of the repository, an element (`for x in list`, `list[i]`) of a `Vec`, slice
   or array, the payload of `Some`/`Ok`, and the one field of a variant or tuple struct of the
-  repository in a pattern. A binding is the one in scope at the call. The method is the
+  repository in a pattern. A binding is the one in scope at the call. A method of a trait of the
+  standard library that the type has (`next` of `Iterator`) is unknown on a `Box`, `Rc`,
+  `Arc` or `Pin` of it: the pointer has the trait too. The method is the
   inherent one, then the one of a trait impl of the type, then the one of the `Deref`
   target, as rustc looks;
 - a receiver with bounds (`T: Trait`, a `where` clause, `impl Trait`, `dyn Trait`): a
