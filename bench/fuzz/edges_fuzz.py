@@ -114,7 +114,8 @@ def generate(seed):
             for name, (line, slf) in fns.items():
                 if rng.random() < 0.5:
                     where = " where Self: Sized" if slf == "self" else ""
-                    c.impl_of[c.emit(f"    fn {name}({slf}) -> u8{where} {{ 1 }}")] = line
+                    body = f"self.{rng.choice(METHODS)}(); 1" if rng.random() < 0.3 else "1"
+                    c.impl_of[c.emit(f"    fn {name}({slf}) -> u8{where} {{ {body} }}")] = line
             c.emit("}")
     # Deref of a tuple struct to what it holds, and an iterator.
     for s, inner in structs.items():
@@ -137,6 +138,10 @@ def generate(seed):
     for f in rng.sample(FREE, rng.randint(0, 2)):
         r = rng.choice(names)
         c.dep(f"pub fn {f}() -> {r} {{ {ctor(r, structs)} }}")
+    c.emit("macro_rules! same { ($e:expr) => { $e }; }")
+    r = rng.choice(names)
+    c.emit(f"macro_rules! beside {{ ($e:expr) => {{ fn {rng.choice(FREE)}() -> {r} {{ {ctor(r, structs)} }} "
+           "let _ = $e; }; }")
     for k in range(rng.randint(2, 4)):
         callers(c, k, names, traits, structs, mods)
     return c
@@ -166,6 +171,20 @@ def callers(c, k, names, traits, structs, mods):
         if rng.random() < 0.3:
             call += f".{rng.choice(METHODS)}()"
         stmt = f"{call};"
+        roll = rng.random()
+        m2 = rng.choice(METHODS)
+        if roll < 0.08:
+            stmt = f"match o {{ Some(z) => {{ z.{m2}(); }} None => {{}} }}"
+        elif roll < 0.14:
+            stmt = f"if let Some(z) = &o {{ z.{m2}(); }}"
+        elif roll < 0.2:
+            stmt = f"for z in {rng.choice(['&v', 'v.iter()', 'v.iter_mut()', 'v.clone()'])} {{ z.{m2}(); }}"
+        elif roll < 0.25:
+            stmt = f"let k = |z: {rng.choice(names)}| z.{m2}(); "
+        elif roll < 0.32:
+            stmt = f"same!({call});"
+        elif roll < 0.36:
+            stmt = f"beside!({rng.choice(FREE)}().{m2}());"
         if rng.random() < 0.15:
             f = rng.choice(FREE)
             stmt = f"let {f} = || {ctor(rng.choice(names), structs)}; {f}().{rng.choice(METHODS)}();"

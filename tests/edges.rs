@@ -1585,3 +1585,23 @@ fn an_impl_for_a_reference_is_not_one_for_the_type() {
     assert_eq!(calls(&w, "get"), ["unknown: several definitions"]);
     assert_eq!(calls(&w, "put"), ["k::Tr::put"]);
 }
+
+#[test]
+fn an_item_of_a_macro_statement_is_in_the_whole_block() {
+    // rustc: `mk!();` declares `fn lone` in the block of `f`, so the call before it, and
+    // the one after it, call that function, not the imported one. `g` has no such call.
+    let w = typed(
+        "macro_rules! mk { () => { fn lone() {} }; }\n\
+         mod m { pub fn lone() {} }\nuse m::lone;\n\
+         fn f() { lone(); mk!(); lone(); }\nfn g() { lone(); }\n",
+    );
+    assert_eq!(
+        calls(&w, "lone"),
+        [
+            "k::m::lone",
+            "unknown: macro in scope",
+            "unknown: macro in scope",
+            "k::m::lone"
+        ]
+    );
+}
