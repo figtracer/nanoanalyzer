@@ -1276,6 +1276,48 @@ fn runs_end_only_where_the_parser_has_ended_every_construct() {
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
+/// At each closing bracket, the nesting scan looked down its stack of groups for a bracket, past
+/// every `<` group still open. With many `<` open outside any bracket, that took time quadratic
+/// in them before the file was refused: this 1.5 MB file took 34 s in a release build.
+#[test]
+fn the_nesting_scan_takes_linear_time() {
+    let n = 300_000;
+    let text = format!("type T = {}{};\n", "a<".repeat(n), "(b)".repeat(n));
+    let repo = Repo::new();
+    repo.write("src/x.rs", &text);
+    repo.commit();
+    let store = TempDir::new().unwrap();
+    let start = std::time::Instant::now();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_nanoanalyzer"))
+        .arg("-C")
+        .arg(repo.path())
+        .args(["index", "HEAD"])
+        .env("NANOANALYZER_STORE", store.path())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Duration::from_secs(30);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if start.elapsed() > deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("no exit within {deadline:?}");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    let mut stderr = String::new();
+    std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut stderr).unwrap();
+    assert_eq!(status.code(), Some(1), "{stderr}");
+    assert_eq!(
+        stderr,
+        "nanoanalyzer: src/x.rs:1: code nests too deeply to parse (nesting 1200004, limit 4096)\n"
+    );
+}
+
 /// `ra_ap_syntax` frees each parse tree on a thread of its own, which it starts with the
 /// default stack size, and freeing a tree recurses with its depth. That thread holds the last
 /// reference to a tree when the tree is parsed and used while the thread sleeps between its
