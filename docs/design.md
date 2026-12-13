@@ -268,9 +268,22 @@ the exact name sets of its subdirectories, so each node has a name record beside
   A call names its macro as rustc reads names: `r#m` is `m`. Where the
   name of a definition differs from the call's and either one is not ASCII, the call is not
   expanded, since the names may be the same in normal form C. Calls inside an expansion (also
-  of a macro that the expansion defines) or a function body are not expanded, and a
+  of a macro that the expansion defines), a function body or an extern block are not expanded, and a
   `macro_rules!` defined in a function body is not used outside it. A `#[cfg]` on a `macro_rules!` is not evaluated: a call uses the last definition
-  in scope before it, as for any other item whose `cfg` is not evaluated.
+  in scope before it, as for any other item whose `cfg` is not evaluated. A `#[cfg]` on a call
+  is not evaluated either, and the attributes of a call are not part of its items: a change
+  of them shows as a change of the call (`toplevel`) or of the body of the item that holds
+  the call.
+  The expansion is written as text and parsed again. Two tokens that come from different
+  places (a binding, a token of the transcriber, a separator, two iterations) stay two
+  tokens, as in rustc: where one text would lex in another way, a space goes between them
+  (two words, a word and a quote or a `#`, `/` before `/` or `*`, a number and a `.`, which
+  would be one name, a raw string, a comment or another number). Operators are not kept apart, since the parser gets them one
+  character at a time, and code that compiles has the same items either way. The space after
+  the last token of a binding in the call is written only before another binding, as between
+  the tokens of `$($t)*`. So the layout of a call around its fragments is not part of the
+  names and signatures of its items (`m!(a => 1)` and `m!(a=>1)` give the same ones); the
+  layout inside a fragment is, as for written code.
 - Other items made by macros are not listed. Items inside function bodies and other
   expressions, named fields and enum variants are recorded for `defs` only: `outline` and `item-diff` do not list
   them, because the enclosing item's hashes cover them. A macro call inside a
