@@ -44,6 +44,8 @@ pub enum Reason {
     Ambiguous,
     /// A macro call in scope may declare the name.
     Macro,
+    /// The call is in the arguments of a macro that may use them in any way.
+    MacroArgs,
     /// A glob import whose module is unknown may bind the name.
     Glob,
     /// A glob import of an external crate may shadow the name.
@@ -83,6 +85,7 @@ impl Reason {
             Reason::Bound => "generic parameter or local",
             Reason::Ambiguous => "several definitions",
             Reason::Macro => "macro in scope",
+            Reason::MacroArgs => "macro arguments",
             Reason::Glob => "unknown glob import",
             Reason::ExternalGlob => "external glob import",
             Reason::NotFound => "name not found",
@@ -493,6 +496,7 @@ impl World {
             },
             path: u.path,
             import: true,
+            tokens: false,
             method: None,
         };
         self.outcomes(file, &at, out)
@@ -506,6 +510,7 @@ impl World {
             kind: site.kind,
             path: site.path,
             import: false,
+            tokens: site.recv == Recv::Tokens,
             method: (site.kind == SiteKind::Method).then_some(site),
         };
         self.outcomes(file, &at, out)
@@ -591,6 +596,17 @@ impl World {
         out
     }
 
+    /// Whether a definition is a function that a trait declares.
+    pub fn is_trait_fn(&self, id: DefId) -> bool {
+        let facts = self.facts(id.file);
+        let def = &facts.defs[id.def as usize];
+        def.kind == Kind::Fn
+            && facts
+                .owners
+                .get(def.owner as usize)
+                .is_some_and(|o| o.kind == OwnerKind::Trait)
+    }
+
     /// The name of the trait, for an item of a trait impl.
     pub fn impl_trait(&self, id: DefId) -> Option<&str> {
         let facts = self.facts(id.file);
@@ -649,6 +665,8 @@ struct At<'a> {
     kind: SiteKind,
     path: PathRef,
     import: bool,
+    /// The site is a call read from the tokens of a macro's arguments.
+    tokens: bool,
     method: Option<&'a Site>,
 }
 
@@ -691,6 +709,9 @@ impl<'w> Resolver<'w> {
     /// The outcomes of a site's segments at one place.
     fn site(&self, file: u32, place: Place, site: &At, out: &mut Vec<Outcome>) {
         let facts = self.facts(file);
+        if site.tokens {
+            return out.push(Outcome::Unknown(Reason::MacroArgs));
+        }
         if let Some(call) = site.method {
             return out.push(self.method(place, call));
         }
@@ -1315,7 +1336,7 @@ impl<'w> Resolver<'w> {
         let unknown = Outcome::Unknown(Reason::Method);
         // The receiver's type, and whether it is a trait object.
         let (ty, dynamic) = match site.recv {
-            Recv::Other => return unknown,
+            Recv::Other | Recv::Tokens => return unknown,
             Recv::SelfValue => (self.self_type(place, site.within), false),
             Recv::Typed => (self.type_of(place, site.within, site.recv_path), false),
             Recv::TypedDyn => (self.type_of(place, site.within, site.recv_path), true),

@@ -449,6 +449,71 @@ fn unknown_is_never_a_guess() {
 }
 
 #[test]
+fn calls_in_macro_arguments() {
+    let w = Repo::krate(&[(
+        "lib.rs",
+        "pub struct S;\nimpl S { pub fn step(&self) -> u8 { 1 } }\n\
+         fn helper(x: u8) -> u8 { x }\nfn name() -> u8 { 1 }\n\
+         fn std_macros(s: &S) {\n\
+           assert_eq!(helper(1), 1, \"{}\", helper(2));\n\
+           println!(\"{name}\", name = helper(3));\n\
+           let v = vec![helper(4), s.step()];\n\
+           assert!(v.iter().all(|helper| helper(5) == 1));\n\
+           let w = vec![helper(6); 2];\n\
+           debug_assert!(format!(\"{}\", helper(7)).is_empty());\n\
+         }\n\
+         fn other_macros() { custom!(helper(8), x.step()); matches!(1, helper(9)); }\n\
+         custom! { fn made() { helper(10) } }\n",
+    )])
+    .world();
+    let at = |name| named(&w, "src/lib.rs", name);
+    assert_eq!(
+        at("helper"),
+        [
+            "k::helper",                           // assert_eq!(helper(1), ..)
+            "k::helper",                           // .., helper(2))
+            "k::helper",                           // name = helper(3)
+            "k::helper",                           // vec![helper(4), ..]
+            "unknown: generic parameter or local", // |helper| helper(5)
+            "unknown: macro arguments",            // vec![helper(6); 2] is not a list
+            "k::helper",                           // format!(.., helper(7)) in debug_assert!
+            "unknown: macro arguments",            // custom!(helper(8), ..)
+            "unknown: macro arguments",            // matches!(1, helper(9))
+            "unknown: macro arguments",            // custom! { .. helper(10) .. }
+        ]
+    );
+    // `name =` names a format argument, not the function.
+    assert!(!w.facts(0).sites.iter().any(|s| {
+        let segs = w.facts(0).segs(s.path);
+        w.facts(0).name(segs[0].name) == "name"
+    }));
+    // A receiver with a declared type, inside `vec!`; a method call in another macro.
+    assert_eq!(at("step"), ["k::S::step", "unknown: macro arguments"]);
+    // Lines, and columns from 0, are those of the file.
+    let callers = &edges::refs(&w, "helper", true).targets[0].1;
+    let places: Vec<(u32, u32)> = callers.iter().map(|(at, _)| (at.line, at.col)).collect();
+    assert_eq!(places, [(6, 11), (6, 31), (7, 26), (8, 13), (11, 28)]);
+}
+
+#[test]
+fn a_trait_function_is_called_through_its_impls() {
+    let w = Repo::krate(&[(
+        "lib.rs",
+        "pub struct S;\npub trait Shape { fn area(&self) -> u8; }\n\
+         impl Shape for S { fn area(&self) -> u8 { 1 } }\n\
+         fn f(s: &S, d: &dyn Shape) { s.area(); d.area(); S::area(s); }\n",
+    )])
+    .world();
+    let via = |spec| -> Vec<&str> {
+        let refs = edges::refs(&w, spec, true);
+        assert_eq!(refs.targets.len(), 1);
+        refs.targets[0].1.iter().map(|(_, v)| v.as_str()).collect()
+    };
+    assert_eq!(via("Shape::area"), ["impl", "method", "impl"]);
+    assert_eq!(via("S::area"), ["method", "dispatch", "call"]);
+}
+
+#[test]
 fn a_glob_of_another_crate_may_shadow_a_crate_name() {
     let mut files = WORKSPACE.to_vec();
     files.push((

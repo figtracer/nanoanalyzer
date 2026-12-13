@@ -175,6 +175,9 @@ const SITE_KINDS: [SiteKind; 4] = [
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Recv {
     Other,
+    /// Not a receiver: the site is a call read from the tokens of a macro's arguments, which
+    /// the macro may use in any way.
+    Tokens,
     /// `self`.
     SelfValue,
     /// `self.field`: [`Site::recv_path`] is the field's name.
@@ -185,8 +188,16 @@ pub enum Recv {
     TypedDyn,
 }
 
-const RECVS: [Recv; 5] = [
+impl Recv {
+    /// Whether [`Site::recv_path`] is stored.
+    fn has_path(self) -> bool {
+        matches!(self, Recv::SelfField | Recv::Typed | Recv::TypedDyn)
+    }
+}
+
+const RECVS: [Recv; 6] = [
     Recv::Other,
+    Recv::Tokens,
     Recv::SelfValue,
     Recv::SelfField,
     Recv::Typed,
@@ -339,7 +350,7 @@ impl Facts {
             opt(&mut w, s.within);
             w.u8(s.kind as u8 | (s.recv as u8) << 2 | s.path.flags << 5);
             w.varint(s.path.len.into());
-            if s.recv as u8 >= Recv::SelfField as u8 {
+            if s.recv.has_path() {
                 w.varint(s.recv_path.len.into());
                 w.u8(s.recv_path.flags);
             }
@@ -431,7 +442,7 @@ impl Facts {
             };
             let recv = *pick(&RECVS, (bits >> 2) & 7)?;
             let path = run(r.u32()?, bits >> 5);
-            let recv_path = match recv as u8 >= Recv::SelfField as u8 {
+            let recv_path = match recv.has_path() {
                 true => run(r.u32()?, r.u8()?),
                 false => PathRef::default(),
             };
@@ -543,6 +554,7 @@ fn build(text: &str) -> Facts {
     let file = SourceFile::parse(text, EDITION).tree();
     let mut x = Extract {
         line_starts: line_starts(text),
+        shift: 0,
         names: BTreeMap::new(),
         out: Facts::default(),
         site_segs: Vec::new(),
@@ -559,19 +571,37 @@ fn build(text: &str) -> Facts {
         macros: false,
         path_attr: false,
     });
-    let mut walk = file.syntax().preorder();
-    while let Some(event) = walk.next() {
-        match event {
-            WalkEvent::Enter(node) => {
-                if x.enter(&node) == Descend::No {
-                    walk.skip_subtree();
-                }
-            }
-            WalkEvent::Leave(node) => x.leave(&node),
-        }
-    }
+    x.walk(file.syntax());
     x.finish()
 }
+
+/// The standard macros whose arguments are expressions. `matches!` is not one: its second
+/// argument is a pattern, where a name can be a binding.
+const EXPR_MACROS: [&str; 20] = [
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "dbg",
+    "debug_assert",
+    "debug_assert_eq",
+    "debug_assert_ne",
+    "eprint",
+    "eprintln",
+    "format",
+    "format_args",
+    "panic",
+    "print",
+    "println",
+    "todo",
+    "unimplemented",
+    "unreachable",
+    "vec",
+    "write",
+    "writeln",
+];
+
+/// The text before the arguments of a macro, when they are parsed as a call's.
+const ARGS_PREFIX: &str = "fn f(){f(";
 
 #[derive(PartialEq)]
 enum Descend {
@@ -599,6 +629,9 @@ struct Local {
 
 struct Extract {
     line_starts: Vec<u32>,
+    /// What to add to an offset of the tree in hand to get the file's: not zero inside the
+    /// arguments of a macro call, which are parsed apart.
+    shift: i64,
     /// Name to provisional id, in order of first use. [`Extract::finish`] ranks them.
     names: BTreeMap<String, u32>,
     out: Facts,
@@ -626,6 +659,7 @@ impl Extract {
     }
 
     fn pos(&self, offset: u32) -> (u32, u32) {
+        let offset = (i64::from(offset) + self.shift) as u32;
         let line = self.line_starts.partition_point(|&s| s <= offset);
         (line as u32, offset - self.line_starts[line - 1])
     }
@@ -636,6 +670,113 @@ impl Extract {
             name: self.sym(name),
             line,
             col,
+        }
+    }
+
+    /// Walks a tree, in preorder. In the arguments of a macro, `name = value` names a format
+    /// argument: the name is no path.
+    fn walk(&mut self, root: &SyntaxNode) {
+        use SyntaxKind as K;
+        let named_arg = |node: &SyntaxNode| {
+            node.kind() == K::PATH_EXPR
+                && node.parent().is_some_and(|p| {
+                    p.kind() == K::BIN_EXPR
+                        && p.parent().as_ref() == Some(root)
+                        && p.first_child().as_ref() == Some(node)
+                        && p.children_with_tokens().any(|t| t.kind() == K::EQ)
+                })
+        };
+        let mut walk = root.preorder();
+        while let Some(event) = walk.next() {
+            match event {
+                WalkEvent::Enter(node) => {
+                    if (self.shift != 0 && named_arg(&node)) || self.enter(&node) == Descend::No {
+                        walk.skip_subtree();
+                    }
+                }
+                WalkEvent::Leave(node) => self.leave(&node),
+            }
+        }
+    }
+
+    /// The calls in the arguments of a macro call. The arguments of a standard macro that
+    /// takes expressions are parsed as expressions, and read as code. Of any other macro,
+    /// each `name(` and `.name(` is a site that only says that it is there
+    /// ([`Recv::Tokens`]): the macro may use the tokens in any way.
+    fn macro_args(&mut self, call: &SyntaxNode, in_items: bool) {
+        use SyntaxKind as K;
+        let Some(tree) = call.children().find(|n| n.kind() == K::TOKEN_TREE) else {
+            return;
+        };
+        let name = ast::MacroCall::cast(call.clone())
+            .and_then(|c| c.path()?.segment()?.name_ref())
+            .map(|n| n.text().to_string());
+        let text = tree.text().to_string();
+        let exprs = !in_items && name.is_some_and(|n| EXPR_MACROS.contains(&n.as_str()));
+        if exprs
+            && text.len() >= 2
+            && text.is_char_boundary(1)
+            && text.is_char_boundary(text.len() - 1)
+        {
+            let source = format!("{ARGS_PREFIX}{});}}", &text[1..text.len() - 1]);
+            let parse = SourceFile::parse(&source, EDITION);
+            let args = parse
+                .tree()
+                .syntax()
+                .descendants()
+                .find(|n| n.kind() == K::ARG_LIST);
+            if let (true, Some(args)) = (parse.errors().is_empty(), args) {
+                let start: u32 = tree.text_range().start().into();
+                let shift = self.shift;
+                self.shift += i64::from(start) + 1 - ARGS_PREFIX.len() as i64;
+                // The bindings of the arguments, as of a closure in them, with those around.
+                let mut bindings = locals(&args);
+                if let Some(outer) = self.locals.last() {
+                    bindings.extend(outer.iter().map(|l| Local {
+                        name: l.name.clone(),
+                        count: l.count,
+                        ty: l.ty.clone(),
+                    }));
+                    bindings.sort_by(|a, b| a.name.cmp(&b.name));
+                    bindings.dedup_by(|b, a| {
+                        let same = a.name == b.name;
+                        if same {
+                            a.count += b.count;
+                        }
+                        same
+                    });
+                }
+                self.locals.push(bindings);
+                self.walk(&args);
+                self.locals.pop();
+                self.shift = shift;
+                return;
+            }
+        }
+        let tokens: Vec<_> = tree
+            .descendants_with_tokens()
+            .filter_map(|t| t.into_token())
+            .filter(|t| !matches!(t.kind(), K::WHITESPACE | K::COMMENT))
+            .collect();
+        for (i, t) in tokens.iter().enumerate() {
+            let called = tokens.get(i + 1).is_some_and(|n| n.kind() == K::L_PAREN);
+            if t.kind() != K::IDENT || !called {
+                continue;
+            }
+            let before = i.checked_sub(1).map(|j| tokens[j].kind());
+            let kind = match before {
+                Some(K::FN_KW) => continue,
+                Some(K::DOT) => SiteKind::Method,
+                _ => SiteKind::Call,
+            };
+            let (line, col) = self.pos(t.text_range().start().into());
+            let seg = Seg {
+                name: self.sym(t.text()),
+                line,
+                col,
+            };
+            let path = self.store(vec![seg], 0, true);
+            self.site(kind, path, Recv::Tokens, PathRef::default());
         }
     }
 
@@ -978,6 +1119,7 @@ impl Extract {
                     self.out.scopes[scope].macros = true;
                     self.macro_mods(node);
                 }
+                self.macro_args(node, in_items);
                 return Descend::No;
             }
             K::USE => {

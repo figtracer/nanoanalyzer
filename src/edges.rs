@@ -228,6 +228,8 @@ impl At {
 pub enum Via {
     Call,
     Method,
+    /// A call of an impl's function, for the trait's function that it implements.
+    Impl,
     /// A method call on a trait object, whose trait this impl implements.
     Dispatch,
 }
@@ -237,6 +239,7 @@ impl Via {
         match self {
             Via::Call => "call",
             Via::Method => "method",
+            Via::Impl => "impl",
             Via::Dispatch => "dispatch",
         }
     }
@@ -264,6 +267,13 @@ pub fn refs(world: &World, spec: &str, calls: bool) -> Refs {
         unknown: Vec::new(),
         external: 0,
     };
+    // The functions of impls that implement a target, with that target, sorted.
+    let mut implements: Vec<(DefId, DefId)> = defs
+        .iter()
+        .filter(|&&d| world.is_trait_fn(d))
+        .flat_map(|&d| world.dispatch(d).into_iter().map(move |i| (i, d)))
+        .collect();
+    implements.sort_unstable();
     // The trait methods whose calls through a trait object can run a target.
     let mut dispatch: Vec<(DefId, Vec<DefId>)> = Vec::new();
     occurrences(world, all_files(world), Some(&names), |o| {
@@ -281,7 +291,13 @@ pub fn refs(world: &World, spec: &str, calls: bool) -> Refs {
         };
         let written = world.facts(o.file).name(o.seg.name) == name;
         match o.outcome {
-            Outcome::Resolved(id) => add(id, via),
+            Outcome::Resolved(id) => {
+                add(id, via);
+                let from = implements.partition_point(|&(i, _)| i < id);
+                for &(_, target) in implements[from..].iter().take_while(|&&(i, _)| i == id) {
+                    add(target, Via::Impl);
+                }
+            }
             Outcome::Dispatch(method) => {
                 add(method, via);
                 let impls = match dispatch.iter().position(|d| d.0 == method) {
