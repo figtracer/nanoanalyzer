@@ -263,7 +263,7 @@ def rates(c):
     r = lambda a, b: round(benchlib.ratio(a, b), 4)  # noqa: E731
     return dict(truth=c["truth"], got=c["got"], precision=r(c["matched"], c["got"]),
                 recall=r(c["matched"], c["truth"]), op=r(c["op_ok"], c["matched"]),
-                chg=r(c["chg_ok"], c["chg_n"]), cosmetic=c["cosmetic"],
+                chg=r(c["chg_ok"], c["chg_n"]) if c["chg_n"] else None, cosmetic=c["cosmetic"],
                 cosmetic_reported=c["cosmetic_reported"], cosmetic_flagged=c["cosmetic_flagged"])
 
 
@@ -293,7 +293,7 @@ def main():
             if repo != "total":
                 results[f"{tool}/{repo}"] = x
             print(f"{tool:12} {repo:10} {x['truth']:6} {x['got']:6} {x['precision']:7.4f} "
-                  f"{x['recall']:7.4f} {x['op']:7.4f} {x['chg']:7.4f} {x['cosmetic']:5} "
+                  f"{x['recall']:7.4f} {x['op']:7.4f} {'-' if x['chg'] is None else format(x['chg'], '.4f'):>7} {x['cosmetic']:5} "
                   f"{x['cosmetic_reported']:5} {x['cosmetic_flagged']:5}")
     classes = defaultdict(Counter)
     examples = defaultdict(list)

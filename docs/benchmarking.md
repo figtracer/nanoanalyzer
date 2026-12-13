@@ -1,6 +1,6 @@
 # Benchmarking
 
-Two scorers measure correctness and cost against frozen answers. Run them before and after a
+The scorers measure correctness and cost against frozen answers. Run them before and after a
 change that can affect `item-diff`, `defs` or `refs`, and commit the new baseline with the
 change when the scores move on purpose.
 
@@ -9,8 +9,10 @@ change when the scores move on purpose.
 | `bench/itemdiff/score.py` | `item-diff` on 35 commits of reth and stateless: precision, recall, op and change-type accuracy, diff cost | `bench/itemdiff/truth/<repo>-<sha>.tsv`, reviewed by hand |
 | `bench/queries/score.py` | `defs` hit@1 and hit@any, `refs` precision and recall, on 80 identifiers | `bench/queries/truth/<repo>.json`, frozen rust-analyzer answers |
 | `bench/queries/holdout/score.py` | `defs` hit@1 and hit@any on 45 use sites kept apart from the tuning sample | `bench/queries/holdout/<repo>.tsv`, resolved by hand |
+| `bench/compare/score.py` | `item-diff` on 220 commits of 5 held-out repositories, reth and stateless: precision, recall, op, change types, cosmetic edits | `bench/compare/truth.json.gz`, from the syn oracle in `bench/compare/oracle/` (`oracle.py`) |
+| `bench/compare/queries.py` | `defs` recall, precision and hit@1, `refs` of one function, on a held-out repository; no baseline | a rust-analyzer SCIP index built on Actions |
 
-Both are Python 3 with the standard library only. They read `--format json` output (see
+All are Python 3 with the standard library only. They read `--format json` output (see
 [commands](cli.md#json-output)), never the text output.
 
 ## Running
