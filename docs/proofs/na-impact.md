@@ -89,9 +89,9 @@ thread 'a_test_attribute_macro_may_add_tests_to_its_module' panicked at tests/im
 - Precision. Common names make most units possible; `Cargo.lock` selects every package. A
   `Cargo.lock` diff mapped to the packages whose dependencies changed, and resolving more
   method calls, would cut both.
-- Earlier runs, before na-impact-7, missed `ignore::walk::tests::same_file_system` and
-  `broken_symlink_follow_links_error` in ripgrep on commits that do not touch `ignore`'s
-  walk; both flip without a change and are counted as flaky when they repeat.
+- Run 49141186001 counted `ignore::walk::tests::same_file_system` as missed on ripgrep
+  f6e7623, which changes only a `gitignore` test. The test depends on the runner's mounts
+  and flipped twice in that run; it passed in run 49143555925.
 
 ## Reproduction
 
