@@ -15,6 +15,7 @@ use crate::{
     outline::{self, Kind, Outline},
     source::{EntryKind, ObjectId, ObjectSource},
     store::{Space, Store},
+    worker::Worker,
 };
 
 const MAGIC: &[u8; 4] = b"NAST";
@@ -248,6 +249,8 @@ pub struct Index<S> {
     /// Blobs that a prefetch of outlines has made local. Reading their outlines needs no
     /// second walk of the trees.
     prefetched: BTreeSet<ObjectId>,
+    /// Where files are parsed: in a child process if set, else in this process.
+    worker: Option<Worker>,
 }
 
 impl<S: ObjectSource> Index<S> {
@@ -259,7 +262,14 @@ impl<S: ObjectSource> Index<S> {
             reads: Reads::default(),
             roots: Vec::new(),
             prefetched: BTreeSet::new(),
+            worker: None,
         }
+    }
+
+    /// Parses files in a child process from now on, so that a parser that crashes fails the
+    /// file instead of aborting this process. See [`Worker`].
+    pub fn parse_in_child(&mut self, worker: Worker) {
+        self.worker = Some(worker);
     }
 
     /// Derives the symbol tree for `tree` and returns its root digest. Only trees and blobs
@@ -412,8 +422,18 @@ impl<S: ObjectSource> Index<S> {
             let names = Names::of_outline(&Outline::decode(&bytes)?);
             return Ok((digest(&bytes), names));
         }
-        let outline = outline::parse(&self.source.blob(blob)?)?;
-        let bytes = outline.encode();
+        let source = self.source.blob(blob)?;
+        let (bytes, outline) = match &mut self.worker {
+            Some(w) => {
+                let bytes = w.outline(&source)?;
+                let outline = Outline::decode(&bytes)?;
+                (bytes, outline)
+            }
+            None => {
+                let outline = outline::parse(&source)?;
+                (outline.encode(), outline)
+            }
+        };
         self.store.put(Space::Outline, blob, &bytes)?;
         self.stats.blobs_parsed += 1;
         Ok((digest(&bytes), Names::of_outline(&outline)))

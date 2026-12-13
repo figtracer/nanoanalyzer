@@ -398,7 +398,15 @@ impl std::error::Error for Refused {}
 /// recovers from syntax errors. It fails, before parsing, for code whose
 /// [nesting bound](crate::nesting) is over [`MAX_NESTING`] and for text over 4 GiB, and when the
 /// thread that parses cannot start.
+///
+/// It parses in the calling process, so a stack overflow that the nesting bound did not foresee
+/// aborts it. The CLI parses through [`worker::Worker`](crate::worker::Worker) instead.
 pub fn parse(bytes: &[u8]) -> io::Result<Outline> {
+    parse_text(&checked_text(bytes)?)
+}
+
+/// The text of a file that [`parse`] accepts: the checks that [`parse`] makes before parsing.
+pub fn checked_text(bytes: &[u8]) -> io::Result<std::borrow::Cow<'_, str>> {
     let text = String::from_utf8_lossy(bytes);
     let refused = |line, reason| {
         let path = String::new();
@@ -414,11 +422,17 @@ pub fn parse(bytes: &[u8]) -> io::Result<Outline> {
             format!("code nests too deeply to parse (nesting {depth}, limit {MAX_NESTING})");
         return Err(refused(Some(line), reason));
     }
+    Ok(text)
+}
+
+/// Parses text that [`checked_text`] gave and builds its outline, on a thread with a
+/// [`PARSE_STACK`] stack.
+pub fn parse_text(text: &str) -> io::Result<Outline> {
     // A stack of its own, so that parsing needs nothing of the caller's thread.
     std::thread::scope(|s| {
         let t = std::thread::Builder::new()
             .stack_size(PARSE_STACK)
-            .spawn_scoped(s, || build(&text))
+            .spawn_scoped(s, || build(text))
             .map_err(|e| {
                 io::Error::new(e.kind(), format!("cannot start a thread to parse: {e}"))
             })?;

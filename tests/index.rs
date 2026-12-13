@@ -1510,6 +1510,81 @@ fn a_macro_expansion_that_the_nesting_bound_misses_fails_with_one_line() {
     assert!(failed.is_none(), "{failed:#?}");
 }
 
+/// The CLI parses in a child process (`src/worker.rs`), the library in its own process. Both
+/// must write byte-identical records, also for macro expansions, deep code and invalid UTF-8.
+#[test]
+fn the_parse_process_writes_the_records_of_parsing_in_process() {
+    let repo = Repo::new();
+    deep_repo(&repo);
+    repo.write("src/lib.rs", SAMPLE);
+    repo.write(
+        "src/m.rs",
+        "macro_rules! m { ($n:ident) => { pub fn $n() {} }; }\nm!(g);\n",
+    );
+    repo.write(
+        "src/deep.rs",
+        &format!(
+            "pub fn f() {{ {}{} }}\n",
+            "{ ".repeat(4_000),
+            "} ".repeat(4_000)
+        ),
+    );
+    fs::write(repo.path().join("src/bad.rs"), b"pub fn \xff() {}\n").unwrap();
+    let tree = repo.commit();
+    let (cli, lib) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let out = Command::new(env!("CARGO_BIN_EXE_nanoanalyzer"))
+        .arg("-C")
+        .arg(repo.path())
+        .args(["index", "HEAD"])
+        .env("NANOANALYZER_STORE", cli.path())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    repo.index(lib.path()).derive(&tree).unwrap();
+    assert_eq!(store_files(cli.path()), store_files(lib.path()));
+}
+
+/// `ra_ap_syntax` frees trees on a thread of its own, a while after they were parsed, so a
+/// parse process can die after it sent an outline, while it parses the next file. That file
+/// must not fail for it: it is parsed again in a fresh process. The hook
+/// `NANOANALYZER_TEST_ABORT_AFTER_ANSWER` of test builds makes the process abort after each
+/// outline that it sends, so every file but the first meets a dead process.
+#[test]
+fn a_parse_process_that_dies_after_an_outline_does_not_fail_the_next_file() {
+    let repo = Repo::new();
+    repo.write("src/lib.rs", SAMPLE);
+    for i in 0..5 {
+        repo.write(&format!("src/f{i}.rs"), &format!("pub fn f{i}() {{}}\n"));
+    }
+    repo.commit();
+    let index = |abort: bool| {
+        let store = TempDir::new().unwrap();
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_nanoanalyzer"));
+        cmd.arg("-C")
+            .arg(repo.path())
+            .args(["--stats", "index", "HEAD"])
+            .env("NANOANALYZER_STORE", store.path());
+        if abort {
+            cmd.env("NANOANALYZER_TEST_ABORT_AFTER_ANSWER", "1");
+        }
+        cmd.output().unwrap()
+    };
+    let (want, got) = (index(false), index(true));
+    assert!(want.status.success());
+    assert!(
+        got.status.success(),
+        "{:?}: {}",
+        got.status,
+        String::from_utf8_lossy(&got.stderr)
+    );
+    assert_eq!(got.stdout, want.stdout);
+    assert_eq!(got.stderr, want.stderr);
+}
+
 /// Under an address-space limit (`ulimit -v`), a thread with a 1 GB stack may not start. Each
 /// command ran on such a thread, and the thread on which `ra_ap_syntax` frees trees took
 /// another 1 GB first, so every command failed below about 2.1 GB. The deep macro expansion is

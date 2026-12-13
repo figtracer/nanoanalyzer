@@ -13,6 +13,7 @@ use nanoanalyzer::{
     source::{GitSource, name_text},
     store::Store,
     symtree::{Index, Reads, Stats, hex},
+    worker::{self, Worker},
 };
 
 const USAGE: &str =
@@ -110,14 +111,25 @@ fn main() -> ExitCode {
         // SAFETY: `mallopt` only sets a malloc parameter; no other thread runs yet.
         unsafe { mallopt(M_ARENA_MAX, 1) };
     }
-    // `ra_ap_syntax` frees parse trees on a thread of its own, which it starts when it frees
-    // the first one, and it panics if the thread cannot start. Start it now, while the address
-    // space is still free, rather than after a large file has taken it.
-    drop(ra_ap_syntax::SourceFile::parse(
-        "",
-        ra_ap_syntax::Edition::Edition2024,
-    ));
-    match run(std::env::args_os().skip(1).collect()) {
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if args.len() == 1 && args[0] == worker::WORKER_ARG {
+        // The parse process (see `worker`). `ra_ap_syntax` frees parse trees on a thread of its
+        // own, which it starts when it frees the first one, and it panics if the thread cannot
+        // start. Start it now, while the address space is still free, rather than after a large
+        // file has taken it.
+        drop(ra_ap_syntax::SourceFile::parse(
+            "",
+            ra_ap_syntax::Edition::Edition2024,
+        ));
+        return match worker::serve() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("nanoanalyzer: parse process: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    match run(args) {
         Ok(code) => code,
         Err(e) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
         Err(e) => {
@@ -202,6 +214,7 @@ fn run(mut args: Vec<OsString>) -> io::Result<ExitCode> {
     let source = GitSource::open(&repo)?;
     let tree = source.resolve_tree(&raw[1])?;
     let mut ix = Index::new(source, Store::open(&Store::default_root()?));
+    ix.parse_in_child(Worker::new());
     let root = ix.derive(&tree)?;
     let mut out = io::stdout().lock();
 

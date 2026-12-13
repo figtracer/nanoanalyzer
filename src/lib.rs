@@ -12,6 +12,7 @@ pub mod query;
 pub mod source;
 pub mod store;
 pub mod symtree;
+pub mod worker;
 
 /// Version of the derived data. Bump it when the outline or node encoding, the token hashing
 /// rules, the parser, or the parse edition changes; the store keys include it, so old entries

@@ -1,0 +1,267 @@
+//! Parsing in a child process, so that a stack overflow in the parser cannot abort a command.
+//!
+//! The parser recurses with the nesting of the code. [`outline::checked_text`] refuses code
+//! whose [nesting bound](crate::nesting) is over the limit, but that bound is read from tokens
+//! and follows the parser's recursion only as far as it was checked: a shape that it misses
+//! can still overflow the parse thread's stack. Rust then aborts the whole process. So the CLI
+//! parses in a child process, the same binary run with [`WORKER_ARG`], which it starts at the
+//! first file it parses and keeps for the rest of the command. If the child dies, the file
+//! that it was parsing goes to a fresh child, since `ra_ap_syntax` frees trees on a thread of
+//! its own a while after they were parsed, and a child may die freeing the tree of a file
+//! whose outline it has already sent. If a fresh child dies too, the file fails with one
+//! line, for example `src/x.rs: the parser overflowed its stack`, and the command stops as for
+//! a refused file. There is no deadline: a slow parse is slow in either process, and a deadline
+//! would make the result depend on the load of the machine.
+//!
+//! The child runs [`outline::parse_text`] and returns [`Outline::encode`] of its result, so its
+//! records are byte-identical to those of [`outline::parse`].
+//!
+//! Protocol: the parent writes the text of each file as an 8-byte little-endian length and the
+//! bytes. The child answers with one status byte (0: an encoded outline, 1: an error message),
+//! an 8-byte length and the bytes. The child exits when its input ends.
+
+use std::{
+    io::{self, BufReader, BufWriter, Read, Write},
+    path::PathBuf,
+    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    thread::JoinHandle,
+};
+
+use crate::outline::{self, Outline, Refused};
+
+/// The hidden argument that makes the binary a parse process, which [`serve`] runs.
+pub const WORKER_ARG: &str = "__parse-worker";
+
+/// The most bytes of the child's stderr kept to explain its death.
+const STDERR_KEPT: usize = 64 << 10;
+
+/// Parses files in a child process; see the [module docs](self).
+pub struct Worker {
+    running: Option<Running>,
+}
+
+struct Running {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    stdout: Option<BufReader<ChildStdout>>,
+    stderr: Option<JoinHandle<Vec<u8>>>,
+    /// Files that this child has parsed.
+    files: u64,
+}
+
+impl Default for Worker {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Worker {
+    /// A worker that starts its child process when it first parses.
+    pub fn new() -> Worker {
+        Worker { running: None }
+    }
+
+    /// The encoded outline of a file: [`outline::parse`] and [`Outline::encode`], with the
+    /// same records and errors, except that a parser that dies fails with one line.
+    pub fn outline(&mut self, bytes: &[u8]) -> io::Result<Vec<u8>> {
+        let text = outline::checked_text(bytes)?;
+        loop {
+            let running = match &mut self.running {
+                Some(r) => r,
+                None => self.running.insert(Running::start()?),
+            };
+            let fresh = running.files == 0;
+            match running.round_trip(text.as_bytes()) {
+                Ok(Ok(outline)) => {
+                    running.files += 1;
+                    return Ok(outline);
+                }
+                Ok(Err(message)) => return Err(io::Error::other(message)),
+                Err(_) => {
+                    let error = self.running.take().map(Running::died);
+                    // `ra_ap_syntax` frees trees on a thread of its own, a while after they
+                    // were parsed, so a child that had parsed other files may have died
+                    // freeing one of theirs. Their outlines were complete. Only a fresh child
+                    // that dies on this file blames it.
+                    if fresh {
+                        return Err(error.unwrap_or_else(|| io::Error::other("no parse process")));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The program to run as the child: this binary. On Linux, `/proc/self/exe` names the file
+/// that this process runs, even after it was replaced or deleted.
+fn program() -> io::Result<PathBuf> {
+    let proc = PathBuf::from("/proc/self/exe");
+    if cfg!(target_os = "linux") && proc.exists() {
+        return Ok(proc);
+    }
+    std::env::current_exe()
+}
+
+impl Running {
+    fn start() -> io::Result<Running> {
+        let fail =
+            |e: io::Error| io::Error::new(e.kind(), format!("cannot start the parse process: {e}"));
+        let mut child = Command::new(program().map_err(fail)?)
+            .arg(WORKER_ARG)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(fail)?;
+        let stdin = child.stdin.take();
+        let stdout = child.stdout.take().map(BufReader::new);
+        let mut err = child.stderr.take().expect("piped");
+        // The child writes to stderr only when it dies, but a reader keeps it from blocking on a
+        // full pipe, whatever it writes.
+        let stderr = std::thread::Builder::new()
+            .stack_size(256 << 10)
+            .spawn(move || {
+                let mut kept = Vec::new();
+                let mut buf = [0u8; 4096];
+                while let Ok(n @ 1..) = err.read(&mut buf) {
+                    let room = STDERR_KEPT.saturating_sub(kept.len());
+                    kept.extend_from_slice(&buf[..n.min(room)]);
+                }
+                kept
+            });
+        let mut running = Running {
+            child,
+            stdin,
+            stdout,
+            stderr: None,
+            files: 0,
+        };
+        // On failure, dropping `running` closes the child's input and waits for it.
+        running.stderr = Some(stderr.map_err(fail)?);
+        Ok(running)
+    }
+
+    /// Sends one file and reads the answer. An error means that the child is gone or broke the
+    /// protocol.
+    fn round_trip(&mut self, text: &[u8]) -> io::Result<Result<Vec<u8>, String>> {
+        let stdin = self.stdin.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
+        stdin.write_all(&(text.len() as u64).to_le_bytes())?;
+        stdin.write_all(text)?;
+        stdin.flush()?;
+        let stdout = self.stdout.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
+        let mut status = [0u8];
+        stdout.read_exact(&mut status)?;
+        let body = read_frame(stdout)?;
+        match status[0] {
+            0 => Ok(Ok(body)),
+            1 => Ok(Err(String::from_utf8_lossy(&body).into_owned())),
+            _ => Err(io::ErrorKind::InvalidData.into()),
+        }
+    }
+
+    /// The error for the file that the child was parsing when it died or broke the protocol.
+    fn died(mut self) -> io::Error {
+        // Closing both pipes ends a child that is still running: it reads the end of its input,
+        // or fails to write.
+        self.stdin = None;
+        self.stdout = None;
+        let status = self.child.wait();
+        let stderr = self
+            .stderr
+            .take()
+            .and_then(|t| t.join().ok())
+            .unwrap_or_default();
+        let stderr = String::from_utf8_lossy(&stderr);
+        let reason = match status {
+            _ if stderr.contains("has overflowed its stack") => {
+                "the parser overflowed its stack".to_string()
+            }
+            // The child's own one-line errors, such as `out of memory (allocating N bytes)`.
+            _ if let Some(line) = stderr
+                .lines()
+                .rev()
+                .find_map(|l| l.strip_prefix("nanoanalyzer: ")) =>
+            {
+                line.to_string()
+            }
+            Ok(status) => match signal(&status) {
+                Some(sig) => format!("the parse process was killed by signal {sig}"),
+                None => format!("the parse process failed ({status})"),
+            },
+            Err(e) => format!("the parse process failed ({e})"),
+        };
+        let path = String::new();
+        io::Error::other(Refused {
+            path,
+            line: None,
+            reason,
+        })
+    }
+}
+
+impl Drop for Running {
+    /// Ends the child: it exits when its input ends.
+    fn drop(&mut self) {
+        self.stdin = None;
+        let _ = self.child.wait();
+    }
+}
+
+#[cfg(unix)]
+fn signal(status: &std::process::ExitStatus) -> Option<i32> {
+    use std::os::unix::process::ExitStatusExt;
+    status.signal()
+}
+
+#[cfg(not(unix))]
+fn signal(_: &std::process::ExitStatus) -> Option<i32> {
+    None
+}
+
+fn read_frame(r: &mut impl Read) -> io::Result<Vec<u8>> {
+    let mut len = [0u8; 8];
+    r.read_exact(&mut len)?;
+    read_body(r, len)
+}
+
+fn read_body(r: &mut impl Read, len: [u8; 8]) -> io::Result<Vec<u8>> {
+    let len = usize::try_from(u64::from_le_bytes(len))
+        .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+    let mut body = Vec::new();
+    r.take(len as u64).read_to_end(&mut body)?;
+    if body.len() != len {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok(body)
+}
+
+/// The parse process: reads files from stdin and writes their outlines to stdout, until stdin
+/// ends. See the [module docs](self).
+pub fn serve() -> io::Result<()> {
+    let mut input = io::stdin().lock();
+    let mut out = BufWriter::new(io::stdout().lock());
+    loop {
+        let mut len = [0u8; 8];
+        match input.read_exact(&mut len) {
+            // The end of the input ends the process.
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
+            r => r?,
+        }
+        let text = read_body(&mut input, len)?;
+        let text = String::from_utf8(text).map_err(|_| io::ErrorKind::InvalidData)?;
+        let (status, body) = match outline::parse_text(&text) {
+            Ok(outline) => (0u8, Outline::encode(&outline)),
+            Err(e) => (1u8, e.to_string().into_bytes()),
+        };
+        out.write_all(&[status])?;
+        out.write_all(&(body.len() as u64).to_le_bytes())?;
+        out.write_all(&body)?;
+        out.flush()?;
+        // Test hook, in test builds only: die after each answer, as when the thread of
+        // `ra_ap_syntax` that frees trees overflows its stack after the outline was sent.
+        #[cfg(debug_assertions)]
+        if std::env::var_os("NANOANALYZER_TEST_ABORT_AFTER_ANSWER").is_some() {
+            std::process::abort();
+        }
+    }
+}
