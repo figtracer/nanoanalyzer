@@ -1735,7 +1735,13 @@ impl<'w> Resolver<'w> {
                 }
             }
             // An item hides no import of the braces of another call: the two are `cfg` twins.
-            let imports = bound.is_none() || !hosted.is_empty();
+            // A module does: `mod name; pub use name::name;` imports a function, and to ask
+            // what that import names as a type would ask for the module again.
+            let imports = match bound {
+                None => true,
+                Some(Step::Module(_)) => false,
+                Some(_) => !hosted.is_empty(),
+            };
             for scope in members() {
                 if imports {
                     let uses = facts.uses_named(scope, sym);
