@@ -583,13 +583,50 @@ pub fn ident_uses(bytes: &[u8], ident: &str) -> Vec<(u32, u32, IdentUse)> {
     out
 }
 
+/// Whether a module's macros stay in scope after it: with `#[macro_use]` they do, and with an
+/// attribute that names `macro_use` under a condition, such as `#[cfg_attr(x, macro_use)]`,
+/// they may.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MacroUse {
+    No,
+    Yes,
+    Maybe,
+}
+
+fn macro_use(module: &SyntaxNode) -> MacroUse {
+    let inner = module
+        .children()
+        .filter(|n| n.kind() == SyntaxKind::ITEM_LIST)
+        .flat_map(|l| l.children());
+    let mut out = MacroUse::No;
+    for attr in module
+        .children()
+        .chain(inner)
+        .filter(|n| n.kind() == SyntaxKind::ATTR)
+    {
+        let text: String = attr
+            .text()
+            .to_string()
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        if text == "#[macro_use]" || text == "#![macro_use]" {
+            return MacroUse::Yes;
+        }
+        if text.contains("macro_use") {
+            out = MacroUse::Maybe;
+        }
+    }
+    out
+}
+
 struct Builder {
     line_starts: Vec<u32>,
     out: Outline,
     /// Inside a body: items go to [`Outline::defs`], and `mod` and `use` are not recorded.
     local: bool,
-    /// The `macro_rules!` seen so far: name, the module scopes it was defined in, and rules if
-    /// they parse.
+    /// The `macro_rules!` seen so far: name, the module scopes it is in scope in, and rules if
+    /// they parse. An empty name stands for macros of any name that this file does not show.
     macros: Vec<(String, Vec<u32>, Option<MacroRules>)>,
     /// The inline modules being walked, each with an id of its own. A container path does not
     /// tell a module from an impl or a trait of the same name, or two `#[cfg]` modules apart.
@@ -632,13 +669,37 @@ impl Builder {
                             line,
                         });
                     }
+                    let macro_use = if self.local {
+                        MacroUse::No
+                    } else {
+                        macro_use(it.syntax())
+                    };
                     if let Some(list) = it.item_list() {
                         container.push(name);
-                        self.scopes.push(self.next_scope);
+                        let scope = self.next_scope;
+                        self.scopes.push(scope);
                         self.next_scope += 1;
+                        let first = self.macros.len();
                         self.items(list.items(), container);
                         self.scopes.pop();
                         container.pop();
+                        if macro_use == MacroUse::Yes {
+                            // The macros defined in the module itself stay in scope after it.
+                            for (_, scopes, _) in &mut self.macros[first..] {
+                                if scopes.len() == self.scopes.len() + 1
+                                    && scopes.starts_with(&self.scopes)
+                                    && scopes.last() == Some(&scope)
+                                {
+                                    scopes.pop();
+                                }
+                            }
+                        }
+                    }
+                    if macro_use == MacroUse::Maybe
+                        || (macro_use == MacroUse::Yes && it.item_list().is_none())
+                    {
+                        // Macros this file cannot see may be in scope from here: any name.
+                        self.macros.push((String::new(), self.scopes.clone(), None));
                     }
                 }
                 ast::Item::Impl(it) => {
@@ -774,7 +835,7 @@ impl Builder {
             .macros
             .iter()
             .rev()
-            .find(|(n, scopes, _)| *n == name && self.scopes.starts_with(scopes))
+            .find(|(n, scopes, _)| (n.is_empty() || *n == name) && self.scopes.starts_with(scopes))
             .and_then(|(_, _, rules)| rules.as_ref())
             .zip(call.token_tree())
             .and_then(|(rules, args)| rules.expand(args.syntax()))
