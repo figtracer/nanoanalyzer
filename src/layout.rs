@@ -133,6 +133,11 @@ struct DepEntry {
 }
 
 /// A target with an explicit `path`, or the `[lib]` table.
+/// The directories whose files cargo takes as targets, and the manifest key that turns each
+/// off.
+const AUTO_DIRS: [&str; 4] = ["src/bin", "tests", "examples", "benches"];
+const AUTO_KEYS: [&str; 4] = ["autobins", "autotests", "autoexamples", "autobenches"];
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Target {
     name: Option<String>,
@@ -161,6 +166,8 @@ struct Manifest {
     is_workspace: bool,
     lib: Target,
     targets: Vec<Target>,
+    /// Whether cargo finds targets by itself in each of [`AUTO_DIRS`]: `autobins` and so on.
+    auto: [bool; 4],
     deps: Vec<DepEntry>,
     workspace_deps: Vec<DepEntry>,
     opaque: bool,
@@ -178,6 +185,7 @@ impl Manifest {
             is_workspace: false,
             lib: Target::default(),
             targets: Vec::new(),
+            auto: [true; 4],
             deps: Vec::new(),
             workspace_deps: Vec::new(),
             opaque: false,
@@ -204,6 +212,10 @@ impl Manifest {
                 // `package.workspace` points at another workspace root.
                 (["package"], ["workspace"]) => m.opaque = true,
                 (["workspace", "package"], ["edition"]) => m.workspace_edition = edition(value),
+                (["package"], [key]) if AUTO_KEYS.contains(key) => {
+                    let at = AUTO_KEYS.iter().position(|k| k == key).expect("contained");
+                    m.auto[at] = !matches!(value, toml::Value::Bool(false));
+                }
                 (["lib"], ["name"]) => m.lib.name = value.str(),
                 (["lib"], ["path"]) => m.lib.path = value.str(),
                 _ => m.absorb(&table, &key, value),
@@ -386,7 +398,8 @@ fn lay_out(manifests: &[(String, Manifest)], files: &[File]) -> Layout {
         for fixed in ["src/main.rs", "build.rs"] {
             add(package, join(dir, fixed), false);
         }
-        for auto in ["src/bin", "tests", "examples", "benches"] {
+        let found = AUTO_DIRS.iter().zip(m.auto).filter(|(_, on)| *on);
+        for (auto, _) in found {
             let auto = join(dir, auto);
             let from = files.partition_point(|f| f.path.as_str() < auto.as_str());
             for f in files[from..]
