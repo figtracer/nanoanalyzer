@@ -2,7 +2,7 @@
 
 Scale and speed section. It looks for work that grows faster than the input, repeated work,
 unbounded memory and store growth, and measures nanoanalyzer against sem. Branch
-`swarm/na-scale`, rebased on `origin/main` 3ee87f0 (round 15).
+`swarm/na-scale`, rebased on `origin/main` 40dd7b9.
 
 Work is measured with counters, which do not depend on the machine: the `--stats` lines and
 the I/O counters that `NANOANALYZER_COUNTERS=1` prints (store reads, misses and writes with
@@ -10,7 +10,7 @@ their bytes, git objects read, parse processes; see [commands](../cli.md)). Wall
 RSS come only from GitHub Actions runs and are supporting data.
 
 Local runs: macOS 26.5 (arm64). Linux runs: GitHub Actions `ubuntu-latest` (Ubuntu 26.04,
-4 vCPU AMD EPYC 9V74, 16 GB), workflows on the `proof/na-scale-*` branches.
+4 vCPUs, 16 GB), workflows on the `proof/na-scale-*` branches.
 
 ## Findings
 
@@ -20,7 +20,7 @@ Local runs: macOS 26.5 (arm64). Linux runs: GitHub Actions `ubuntu-latest` (Ubun
 | na-scale-2 | `item-diff` derived the full symbol trees of both revisions, so from an empty store a one-file diff parsed every file of the repository (201 blobs for a 200-file repo; 1963 for reth `HEAD~100..HEAD`) | `cold_item_diff_parses_only_the_changed_files` (index) | 76036d8 | 331e3a6 |
 | na-scale-3 | a file parsed for a query was looked up in the store twice and its record read back right after it was written: per parsed file 2 misses, 1 write and 1 read, where 1 miss and 1 write do | `a_parsed_outline_is_not_read_back_from_the_store` (index) | 770105c | 1ed4328 |
 
-No stored record changed, so `INDEX_VERSION` stays 26.
+No stored record changed, so `INDEX_VERSION` stays 27.
 
 ## na-scale-1: quadratic rename candidates
 
@@ -97,17 +97,41 @@ back. Now one function parses, stores and returns the record and its outline.
 
 ## Parsing in several processes
 
-Not a defect: a cold derivation parsed one file at a time in one parse process, so a cold
-`index` used one CPU. 26d6dfb lists the blobs the walk will parse, splits them up front into
-one contiguous slice per CPU (at most 8), and parses each slice in its own parse process on
-its own thread; the threads share nothing and are joined before anything is stored. The
-outlines wait in memory until the walk stores them, so the records and the `derive` counters
-equal those of a serial parse. `parsing_in_several_processes_gives_the_records_of_a_serial_parse`
-(index) checks the store byte for byte against an in-process serial derivation, and the
-counters. The walk also reuses the git trees that listing the blobs read, so each tree is read
-once.
+Not a defect: a cold derivation parsed one file at a time, so cold commands used one CPU, and
+`item-diff` over long ranges was slower than sem (bevy `v0.14.0..v0.15.0` cold 2.72 s against
+1.74 s, run 49093697393). 26d6dfb and b54d564 parse the files of a derivation, and the files
+that differ for `item-diff`, in one process per CPU (at most 8), over slices split up front and
+joined before use. reth `v1.0.0..HEAD` cold went from 3.57 s to 1.79 s; every cold row in
+`docs/results.md` is now faster than sem. Tests:
+
+- `parsing_in_several_processes_gives_the_records_of_a_serial_parse` (index): the store is byte
+  for byte that of a serial derivation, with the same counters.
+- `checking_for_a_record_does_not_read_it` (index): indexing a commit after its parent reads
+  37 records (9 nodes, 9 name records, 19 outlines). The first version listed the files to
+  parse by reading every stored outline: 74 reads, 45146 bytes. Fixed in d7e0cdb before it
+  reached main.
+
+Two more faults of the first version, fixed in the same series: a thread that cannot start
+under an address-space limit panicked (9c51a3c, caught by
+`commands_on_the_main_thread_fail_cleanly_under_an_address_space_limit` on Linux), and parse
+processes started from several threads at once could hang a command on macOS (00775dd starts
+them from one thread). 00775dd also re-checks the store before each batch of 256 files, so that
+commands started together share parsing. They still repeat some: 32 agents at once on an
+empty store took 27.2 s, against 20.4 s before parsing in several processes and 4.3 s one after
+another (runs 49092691874 and 49103965448).
+
+## Linux proof
+
+Run 49103540172 (branch `proof/na-scale-repro`): fmt, clippy and `cargo test --locked` pass;
+each test-only commit fails its test (output above, the same on Linux) and the tip passes all
+of them. Speed and agent runs: 49091024967 (scale), 49092691874 (before), 49103965448 (tip).
 
 ## Rejected
+
+- A stored `diff/<from tree>/<to tree>` record, asked for by na-swarm. A warm `item-diff` takes
+  0.014 to 0.36 s on reth and polkadot-sdk, and most of it is process start and reading two
+  outlines per changed file; a record would save at most that, cost one more record format
+  (an `INDEX_VERSION` bump), and grow the store per pair of revisions. Left out.
 
 - Store growth per commit. Indexing 2000 first-parent commits of reth one after another
   writes 2.47 GB: outlines 163 MB (8260 records), symbol tree nodes 462 MB (18537) and name

@@ -98,6 +98,77 @@ crates. syn's precision is low for both: most of its methods share a name.
   `truth.json.gz`, rebuilt byte for byte by `oracle.py`.
 - defs and refs: `python3 bench/compare/queries.py --repo DIR --scip FILE [--sem BIN]`.
 
+### Speed: GitHub Actions, cold and warm
+
+Median of 5 runs, seconds, peak RSS in MB. Cold: empty caches. Warm: caches left by one run.
+nanoanalyzer at c531f69, sem 0.30.1 (pinned commit, built on the runner).
+
+| Repository, command | nano cold | sem cold | nano warm | sem warm | nano RSS | sem RSS |
+| --- | --- | --- | --- | --- | --- | --- |
+| reth, diff `HEAD~1..HEAD` (1 file) | 0.022 | 0.044 | 0.014 | 0.019 | 8 | 48 |
+| reth, diff `HEAD~10..HEAD` (24) | 0.092 | 0.156 | 0.021 | 0.035 | 15 | 111 |
+| reth, diff `HEAD~50..HEAD` (194) | 0.60 | 0.93 | 0.064 | 0.115 | 33 | 237 |
+| reth, diff `v1.0.0..HEAD` (1785) | 1.79 | 5.82 | 0.36 | 3.98 | 101 | 568 |
+| bevy, diff `HEAD~1..HEAD` (10) | 0.060 | 0.107 | 0.016 | 0.030 | 10 | 90 |
+| bevy, diff `HEAD~10..HEAD` (61) | 0.19 | 0.29 | 0.028 | 0.053 | 13 | 114 |
+| bevy, diff `HEAD~50..HEAD` (244) | 0.73 | 1.06 | 0.073 | 0.183 | 25 | 185 |
+| bevy, diff `v0.14.0..v0.15.0` (1140) | 1.57 | 2.14 | 0.20 | 0.50 | 45 | 327 |
+| polkadot-sdk, diff `HEAD~1..HEAD` (69) | 0.088 | 0.130 | 0.028 | 0.064 | 70 | 252 |
+| polkadot-sdk, diff `HEAD~10..HEAD` (188) | 0.37 | 0.57 | 0.062 | 0.116 | 127 | 328 |
+| polkadot-sdk, diff `HEAD~50..HEAD` (514) | 1.14 | 1.95 | 0.138 | 0.399 | 164 | 466 |
+| polkadot-sdk, diff `HEAD~500..HEAD` (1691) | 3.15 | 6.52 | 0.35 | 2.45 | 238 | 722 |
+| reth, `defs BlockNumber` / `find` | 1.14 | 4.49 | 0.011 | 0.016 | 46 | 647 |
+| reth, `defs new` / `find` | 1.15 | 4.58 | 0.041 | 0.016 | 46 | 630 |
+| bevy, `defs World` / `find` | 1.78 | 5.00 | 0.011 | 0.016 | 42 | 686 |
+| bevy, `defs new` / `find` | 1.82 | 5.01 | 0.043 | 0.017 | 42 | 681 |
+| polkadot-sdk, `defs Runtime` / `find` | 3.53 | 18.31 | 0.016 | 0.024 | 211 | 3460 |
+| polkadot-sdk, `defs new` / `find` | 3.55 | 18.39 | 0.052 | 0.025 | 211 | 3405 |
+
+The number after a range is the `.rs` files that differ. nanoanalyzer is slower in one place:
+warm `defs new`, which prints 831 to 1108 definitions read from as many outlines, against
+one cached answer. sem's `find --callers` exited with status 1 on every repository, so `refs`
+has no sem column; nanoanalyzer `refs BlockNumber` took 1.22 s cold and 0.079 s warm on reth.
+
+Agents on reth, each running item-diff of its commit against its parent and `defs` of one name,
+on commits 5 apart: one store shared by all for nanoanalyzer, a checkout and caches per agent
+for sem. Files parsed: nanoanalyzer's `blobs parsed`, sem's files opened by `find` (strace).
+
+| Agents | Distinct `.rs` blobs | Files over all agents | nano parsed | sem opened | nano s, in turn | sem s, in turn | nano s, at once | sem s, at once |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | 1438 | 1437 | 1438 | 1440 | 1.18 | 5.06 | 1.16 | 4.97 |
+| 8 | 1611 | 11435 | 1611 | 11454 | 1.80 | 39.9 | 6.94 | 31.9 |
+| 32 | 2377 | 45368 | 2377 | 45435 | 4.33 | 157.6 | 27.2 | 133.0 |
+
+nanoanalyzer's parsing follows the distinct blobs; sem's follows agents times files. Agents
+started at once on an empty store parse the same files before any is stored: 32 at once take
+27.2 s against 4.3 s in turn. Before parsing in several processes they took 20.4 s at once
+(run 49092691874). A store copied from another runner was used by 32 agents with 0 blobs parsed and the same outputs, and
+a store built on the second runner was byte-identical to it (`diff -r`).
+
+Method: GitHub Actions `ubuntu-latest`, 4 vCPUs, 16 GB, git 2.56.1, run 49103965448. Both
+tools ran on the same runner in each job; CPUs were AMD EPYC 9V45 (reth), 9V74 (bevy,
+polkadot-sdk) and Intel Xeon 8573C (agents). Commands: `python3 bench/engine-speed/speed.py --na BIN --engine BIN --repo DIR
+--runs 5 --diff A..B --ident NAME` and `python3 bench/engine-speed/swarm.py --agents 1
+--agents 8 --agents 32 [--save-store DIR | --reuse-store DIR]`. Wall time includes process
+start. Before na-scale-2 (`docs/proofs/na-scale.md`), a cold one-file diff of reth parsed
+1438 files and took 2.53 s.
+
+### Scale: one store over a history
+
+Run 49091024967, before the fixes in `docs/proofs/na-scale.md` (they change no stored record).
+`python3 bench/scale/scale.py --history N`: index N first-parent commits in order into one
+store. The first three columns count the commits after the first; the last three are the
+final store.
+
+| Repository | Commits | Blobs parsed | Store written | Outlines | Nodes | Name records |
+| --- | --- | --- | --- | --- | --- | --- |
+| reth | 1999 | 7036 | 2.45 GB | 163 MB | 462 MB | 1.84 GB |
+| bevy | 499 | 1593 | 740 MB | 41 MB | 150 MB | 568 MB |
+
+Parsing follows the distinct blobs. Nodes and name records grow about 1.2 MB a reth commit
+while outlines grow 80 KB: each changed directory stores summaries of its whole subtree. A
+cold reth index wrote 19.6 MB and peaked at 46 MB RSS.
+
 ## swarm
 
 `swarm` against `git merge-tree` on 928 pairs of reth PRs that were open at the same time

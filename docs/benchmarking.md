@@ -212,3 +212,20 @@ python3 bench/swarm/speed.py --reth reth.git
 `score.py --check` compares the counts and the classes flagged for each pair with
 `baseline.json`. The run takes about 4 minutes of CPU. `speed.py` times 40 branches against
 one main commit, cold and then warm.
+
+## Scale and speed runs
+
+These run on GitHub Actions, not on a laptop: they clone large repositories. Each command runs
+under `timeout -s KILL`. Results are in [results](results.md).
+
+```sh
+python3 bench/scale/scale.py --bin BIN --repo DIR --name reth --history 2000 --diff v1.0.0..HEAD
+python3 bench/engine-speed/speed.py --na BIN --engine BIN --repo DIR --name reth --work DIR \
+    --runs 5 --diff HEAD~1..HEAD --ident BlockNumber
+python3 bench/engine-speed/swarm.py --na BIN --engine BIN --repo DIR --name reth --rev REV \
+    --agents 1 --agents 8 --agents 32 --ident BlockNumber --work DIR --save-store DIR
+```
+
+`scale.py` prints counters per step and the store size by record kind. `speed.py` compares
+cold and warm medians with a similar engine. `swarm.py` runs N agents on N commits; with
+`--reuse-store` it checks that a copied store parses nothing and gives the same output.
