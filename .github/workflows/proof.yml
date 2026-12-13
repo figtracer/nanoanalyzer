@@ -1,0 +1,37 @@
+name: proof
+on:
+  push:
+    branches: ['proof/**']
+permissions:
+  contents: read
+jobs:
+  scip:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: tokio, url: 'https://github.com/tokio-rs/tokio', sha: 33148bdf2273618f39f051b86594318b86b8965d}
+          - {name: serde, url: 'https://github.com/serde-rs/serde', sha: 0233d417233589e5429d6235cacdb93d738d543a}
+          - {name: ripgrep, url: 'https://github.com/BurntSushi/ripgrep', sha: 3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f}
+          - {name: axum, url: 'https://github.com/tokio-rs/axum', sha: 7b4c83c96fd596f61ca787d0b64cc79b542b5b59}
+          - {name: syn, url: 'https://github.com/dtolnay/syn', sha: e5a358030b0a125d0e9a60daf305a596ee37eeb5}
+    steps:
+      - run: rustup toolchain install stable --profile minimal -c rust-analyzer,rust-src && rustup default stable && rustc -vV && rust-analyzer --version && uname -a && nproc && free -g
+      - name: checkout ${{ matrix.name }}
+        run: |
+          git init -q "$RUNNER_TEMP/r" && cd "$RUNNER_TEMP/r"
+          git fetch -q --depth 1 "${{ matrix.url }}" "${{ matrix.sha }}" && git checkout -q FETCH_HEAD
+          git log -1 --format='%H %s'
+      - name: scip (all features)
+        run: |
+          cd "$RUNNER_TEMP/r"
+          echo '{"cargo": {"features": "all"}, "procMacro": {"enable": true}, "cargo": {"features": "all", "buildScripts": {"enable": true}}}' > "$RUNNER_TEMP/ra.json"
+          /usr/bin/time -v timeout 3000 rust-analyzer scip . --output "$RUNNER_TEMP/${{ matrix.name }}.scip" --config-path "$RUNNER_TEMP/ra.json" 2>&1 | tail -40
+          ls -l "$RUNNER_TEMP/${{ matrix.name }}.scip"
+          sha256sum "$RUNNER_TEMP/${{ matrix.name }}.scip"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: scip-${{ matrix.name }}
+          path: ${{ runner.temp }}/${{ matrix.name }}.scip
