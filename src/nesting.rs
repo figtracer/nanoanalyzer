@@ -11,8 +11,8 @@
 //! arguments. So the scan keeps a stack of groups, and in each group counts the tokens of
 //! the current *run*: the tokens since the last point where every construct that started in
 //! the group has ended. Those points are a `;`, a `,` (except between the bars of closure
-//! parameters), a `=>`, a `#` that starts an attribute, and a `}` that ends a statement or
-//! item, which is a `}` followed by a token that cannot continue an expression. The bound of
+//! parameters), a `=>`, and a `}` that ends a statement or item, which is a `}` followed by a
+//! `#` or a token that cannot continue an expression. The bound of
 //! a group is the largest, over its runs, of the run's length plus the largest bound of a
 //! group inside it. A group's tokens are not counted in the run of the group around it, but
 //! the group counts as one token there, so `a[0][0]` grows as `a.b.c` does.
@@ -27,8 +27,11 @@
 //!   or-pattern is flat. This holds only in the braces that follow `match <expr>`, before the
 //!   arm's `if` or `=>`.
 //!
-//! Inside the token tree of a macro call, only groups nest, one level each: the parser does
-//! not look at the tokens, so a long call adds nothing. Comments and doc comments add nothing.
+//! The tokens of a macro call's token tree count as any others: where the parser takes no
+//! macro call, such as after a field name (`x.y!(..)`) or in a field list, it reads them as
+//! code. `#` and `!` count too, also when they start an attribute. A name, literal or lifetime
+//! right after another one is not counted: two of them in a row never nest, so a macro call of
+//! many plain tokens adds nothing. Comments and doc comments add nothing.
 
 use ra_ap_parser::{Edition, LexedStr, SyntaxKind, SyntaxKind::*};
 
@@ -42,12 +45,11 @@ pub fn nesting(text: &str) -> (u32, usize) {
     let lexed = LexedStr::new(Edition::Edition2024, text);
     let mut s = Scan {
         stack: vec![Group::new(Kind::Root, 0)],
-        prev: [EOF; 3],
-        prev_ident: [false; 3],
+        prev: EOF,
         prev_ends_expr: false,
+        prev_atom: false,
         prev_binary_pipe: false,
         after_brace: false,
-        attr: false,
     };
     let mut joint = false;
     for i in 0..lexed.len() {
@@ -63,7 +65,7 @@ pub fn nesting(text: &str) -> (u32, usize) {
             k => k,
         };
         let next = (i + 1 < lexed.len()).then(|| lexed.kind(i + 1));
-        s.token(kind, raw == IDENT, lexed.text_start(i), joint, next);
+        s.token(kind, lexed.text_start(i), joint, next);
         joint = true;
     }
     while s.stack.len() > 1 {
@@ -78,11 +80,6 @@ enum Kind {
     Root,
     /// `(`, `[` or `{`.
     Bracket,
-    /// The brackets of an attribute: their tokens nest, but the attribute is not part of a
-    /// run.
-    Attr,
-    /// A macro call's token tree: only groups nest.
-    Tokens,
     /// `<`, which may open generic arguments.
     Angle,
     /// The braces after `match <expr>`.
@@ -147,26 +144,22 @@ impl Group {
     }
 
     fn count(&mut self, at: usize) {
-        if self.kind != Kind::Tokens {
-            self.run += 1;
-            self.run_at = at;
-        }
+        self.run += 1;
+        self.run_at = at;
     }
 }
 
 struct Scan {
     stack: Vec<Group>,
-    /// The last three tokens, last first, and whether each was an identifier before contextual
-    /// keywords were told apart.
-    prev: [SyntaxKind; 3],
-    prev_ident: [bool; 3],
+    /// The last token.
+    prev: SyntaxKind,
     /// The last token can end an expression, so a `|` after it is binary.
     prev_ends_expr: bool,
     prev_binary_pipe: bool,
+    /// The last token was a name, a literal or a lifetime.
+    prev_atom: bool,
     /// The last token was a `}`.
     after_brace: bool,
-    /// The last token was the `#` or `#!` of an attribute.
-    attr: bool,
 }
 
 impl Scan {
@@ -180,19 +173,13 @@ impl Scan {
 
     fn close(&mut self) {
         let g = self.stack.pop().expect("not the root");
-        let (mut v, at) = g.value();
+        let (v, at) = g.value();
         let p = self.top();
-        // In a token tree, a group is not a token of a run, but it still nests.
-        if p.kind == Kind::Tokens {
-            v += 1;
-        }
         if v > p.inner {
             p.inner = v;
             p.inner_at = at;
         }
-        if g.kind != Kind::Attr {
-            p.count(at);
-        }
+        p.count(at);
         // The arms have ended the `match`: braces after them are not arms.
         if g.kind == Kind::Arms {
             p.keyword = EOF;
@@ -212,38 +199,20 @@ impl Scan {
         self.top().reset();
     }
 
-    fn token(
-        &mut self,
-        kind: SyntaxKind,
-        ident: bool,
-        at: usize,
-        joint: bool,
-        next: Option<SyntaxKind>,
-    ) {
-        let in_tokens = self.top().kind == Kind::Tokens;
+    fn token(&mut self, kind: SyntaxKind, at: usize, joint: bool, next: Option<SyntaxKind>) {
         if std::mem::take(&mut self.after_brace)
-            && !in_tokens
             && (kind == POUND || !(kind.is_punct() || kind == AS_KW || kind == ELSE_KW))
         {
             self.end_statement();
         }
-        let attr = std::mem::take(&mut self.attr);
+        let atom = matches!(kind, IDENT | LIFETIME_IDENT) || kind.is_literal();
         let mut ends_expr = false;
         let mut binary_pipe = false;
         match kind {
             L_PAREN | L_BRACK | L_CURLY => {
-                let (p, pi) = (self.prev, self.prev_ident);
-                // `name!(...)`, or `macro_rules! name {...}`.
-                let g = if in_tokens
-                    || (p[0] == BANG && pi[1])
-                    || (pi[0] && p[1] == BANG && p[2] == MACRO_RULES_KW)
-                {
-                    Kind::Tokens
-                } else if attr && kind == L_BRACK {
-                    Kind::Attr
-                } else if kind == L_CURLY
+                let g = if kind == L_CURLY
                     && self.top().keyword == MATCH_KW
-                    && (self.prev_ends_expr || p[0] == R_CURLY)
+                    && (self.prev_ends_expr || self.prev == R_CURLY)
                 {
                     Kind::Arms
                 } else {
@@ -261,9 +230,6 @@ impl Scan {
                 ends_expr = kind != R_CURLY;
                 self.after_brace = kind == R_CURLY;
             }
-            _ if in_tokens => {}
-            POUND => self.attr = true,
-            BANG if attr => self.attr = true,
             SEMICOLON => self.end_statement(),
             COMMA => {
                 let g = self.top();
@@ -274,12 +240,12 @@ impl Scan {
                 }
             }
             // `=>`: the arm's pattern has ended.
-            R_ANGLE if joint && self.prev[0] == EQ => {
+            R_ANGLE if joint && self.prev == EQ => {
                 self.end_statement();
                 self.top().pattern = false;
             }
             // `->`
-            R_ANGLE if joint && self.prev[0] == MINUS => self.top().count(at),
+            R_ANGLE if joint && self.prev == MINUS => self.top().count(at),
             R_ANGLE => {
                 if self.top().kind == Kind::Angle && next != Some(EQ) {
                     self.close();
@@ -290,8 +256,8 @@ impl Scan {
             }
             L_ANGLE => {
                 self.top().count(at);
-                let compares = self.prev[0].is_literal()
-                    || matches!(self.prev[0], R_PAREN | R_BRACK | QUESTION)
+                let compares = self.prev.is_literal()
+                    || matches!(self.prev, R_PAREN | R_BRACK | QUESTION)
                     || next == Some(EQ);
                 if !compares {
                     self.open(Kind::Angle, at);
@@ -299,7 +265,7 @@ impl Scan {
             }
             PIPE if self.top().pattern => self.top().reset(),
             PIPE => {
-                let after_binary = joint && self.prev[0] == PIPE && self.prev_binary_pipe;
+                let after_binary = joint && self.prev == PIPE && self.prev_binary_pipe;
                 let ends = self.prev_ends_expr;
                 let g = self.top();
                 g.count(at);
@@ -312,8 +278,11 @@ impl Scan {
                 }
             }
             _ => {
+                let repeat = atom && self.prev_atom;
                 let g = self.top();
-                g.count(at);
+                if !repeat {
+                    g.count(at);
+                }
                 // Keywords that cannot start a block-like expression do not hide a `match`.
                 if kind.is_keyword(Edition::Edition2024)
                     && !matches!(
@@ -353,9 +322,9 @@ impl Scan {
                     );
             }
         }
-        self.prev = [kind, self.prev[0], self.prev[1]];
-        self.prev_ident = [ident, self.prev_ident[0], self.prev_ident[1]];
+        self.prev = kind;
         self.prev_ends_expr = ends_expr;
+        self.prev_atom = atom;
         self.prev_binary_pipe = binary_pipe;
     }
 }
