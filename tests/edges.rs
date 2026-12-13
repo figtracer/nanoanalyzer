@@ -1605,3 +1605,16 @@ fn an_item_of_a_macro_statement_is_in_the_whole_block() {
         ]
     );
 }
+
+#[test]
+fn a_standard_method_by_value_comes_before_one_of_an_impl_for_a_reference() {
+    // rustc: `j.count()` on `J` is `Iterator::count(self)`, found by value before
+    // `Tr::count(self)` of the impl for `&J`, which takes `&J`.
+    let w = typed(
+        "pub struct J;\npub trait Tr { fn count(self) -> usize where Self: Sized { 0 } }\n\
+         impl Tr for &J {}\n\
+         impl Iterator for J { type Item = u8; fn next(&mut self) -> Option<u8> { None } }\n\
+         fn f(j: J) { j.count(); }\n",
+    );
+    assert_eq!(calls(&w, "count"), ["unknown: method call"]);
+}
