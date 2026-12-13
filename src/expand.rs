@@ -106,10 +106,19 @@ impl Tt {
     }
 }
 
-/// Appends a token, with a space if it would otherwise join the previous one into one word.
+/// Appends a token, with a space if the lexer would otherwise read it and the text before it
+/// in another way. In an expansion, two tokens from different places can touch (a binding, a
+/// token of the transcriber, a separator, two iterations), and rustc never joins them. Two
+/// words would be one name or one literal with a prefix or a suffix (`r` and a string are a
+/// raw string, which ends at another quote), and `/` before `/` or `*` would start a comment.
+/// Operators need no space: the parser gets them one character at a time.
 fn emit(out: &mut String, text: &str) {
-    let word = |c: char| c.is_alphanumeric() || c == '_' || c == '\'';
-    if out.ends_with(word) && text.starts_with(word) {
+    // A name can hold characters that are not alphanumeric, such as `℘`; all of them are
+    // outside ASCII. A quote starts or ends a literal or a lifetime, and `#` a raw one.
+    let word = |c: char| c.is_alphanumeric() || !c.is_ascii() || "_'\"#".contains(c);
+    if out.ends_with(word) && text.starts_with(word)
+        || out.ends_with('/') && text.starts_with(['/', '*'])
+    {
         out.push(' ');
     }
     out.push_str(text);
