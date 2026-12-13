@@ -32,4 +32,4 @@ for b in "$base" "$bin"; do
   echo "$(label $b) SIG$sig: child ${c:-none} ran $(python3 -c "print(round($(date +%s.%N)-$t0,2))") s after the parent died"
  done
 done
-rm -rf $w
+sudo rm -rf $w
