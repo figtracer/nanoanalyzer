@@ -1998,3 +1998,37 @@ fn rename_pairing_holds_candidates_linear_in_the_files() {
         diff.rename_candidates
     );
 }
+
+/// From an empty store, `item-diff` of a one-file edit parses the two versions of that file,
+/// not every file of both revisions: the cost follows the change, as `sem diff`'s does.
+#[test]
+fn cold_item_diff_parses_only_the_changed_files() {
+    const FILES: usize = 200;
+    let repo = Repo::new();
+    let store = TempDir::new().unwrap();
+    for i in 0..FILES {
+        repo.write(&format!("src/m{}/f{i}.rs", i % 10), &format!("pub fn f{i}() {{}}\n"));
+    }
+    repo.commit();
+    repo.write("src/m7/f7.rs", "pub fn f7() { g(); }\n");
+    repo.commit();
+    let out = Command::new(env!("CARGO_BIN_EXE_nanoanalyzer"))
+        .arg("-C")
+        .arg(repo.path())
+        .args(["--stats", "item-diff", "HEAD~1", "HEAD"])
+        .env("NANOANALYZER_STORE", store.path())
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "src/m7/f7.rs (modified)\n  ~ fn f7 [body]  :1\n# 1 files: 0 added, 0 removed, 1 changed items\n"
+    );
+    let stats = String::from_utf8_lossy(&out.stderr);
+    let parsed = stats
+        .lines()
+        .find_map(|l| l.strip_prefix("derive: blobs parsed "))
+        .and_then(|l| l.split(',').next())
+        .unwrap_or_else(|| panic!("no derive line in {stats}"));
+    assert_eq!(parsed, "2", "{stats}");
+}
