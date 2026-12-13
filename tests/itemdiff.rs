@@ -650,6 +650,27 @@ fn the_return_type_of_a_closure_does_not_end_an_expr() {
 }
 
 #[test]
+fn a_qualified_path_after_a_mut_borrow_a_raw_borrow_or_a_label_does_not_end_an_expr() {
+    // An operand still starts after `&mut`, `&raw const`, `&raw mut` and `break 'a`, so a `<`
+    // there opens a qualified path. Each rule below is the one rustc 1.98 takes.
+    let rules = "macro_rules! m {\n    ($e:expr) => { pub struct One; };\n    \
+                 ($a:expr, $b:expr) => { pub struct Two; };\n}\n";
+    let one = [
+        "&mut <HashMap<K, V>>::new()",
+        "&mut <T as Tr<A, B>>::C",
+        "&&mut <T as Tr<A, B>>::C",
+        "& mut <T as Tr<A, B>>::C",
+        "&raw const <T as Tr<A, B>>::C",
+        "&raw mut <T as Tr<A, B>>::C",
+        "break 'a <T as Tr<A, B>>::C",
+        "a = &mut <V<A, B>>::f()",
+        "x as u8 == &mut <T as Tr<A, B>>::C",
+    ];
+    let two = ["&raw < y, z", "&raw, z", "&mut raw < y, z", "&mut x < y, z"];
+    check_rules(rules, &one, &two);
+}
+
+#[test]
 fn a_macro_is_expanded_only_in_its_textual_scope() {
     // `m` is defined in `mod Foo` and is not visible in `impl Foo`, which only shares the name.
     let src = "mod Foo {\n    macro_rules! m { () => { fn invented() {} }; }\n}\n\
