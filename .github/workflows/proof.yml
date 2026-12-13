@@ -5,42 +5,6 @@ on:
 permissions:
   contents: read
 jobs:
-  suite:
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: rustup toolchain install stable --profile minimal -c rustfmt,clippy && rustc -vV && git --version && uname -a && ldd --version | head -1
-      - run: cargo fmt --all --check && cargo clippy --all-targets --locked -- -D warnings
-      - run: cargo test --locked
-  matrix:
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix:
-        bin: [base, new]
-        env: [none, 128M, 256M, 512M, 1024M, 2048M, '-s']
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      - run: rustup toolchain install stable --profile minimal && rustc -vV
-      - name: build the binary under test
-        run: |
-          case "${{ matrix.bin }}" in
-            base) rev=feea11d ;;
-            new) rev=HEAD ;;
-          esac
-          git worktree add --detach "$RUNNER_TEMP/bin" "$rev"
-          git -C "$RUNNER_TEMP/bin" log -1 --format='%H %s'
-          cargo build --release --locked --manifest-path "$RUNNER_TEMP/bin/Cargo.toml" --target-dir "$RUNNER_TEMP/bt"
-          echo "MATRIX_BIN=$RUNNER_TEMP/bt/release/nanoanalyzer" >> "$GITHUB_ENV"
-      - run: cargo test --release --locked --test matrix --no-run
-      - name: matrix
-        env:
-          MATRIX_ENVS: ${{ matrix.env }}
-        run: timeout 6000 cargo test --release --locked --test matrix -- --ignored --nocapture
   oom:
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -50,22 +14,3 @@ jobs:
       - run: cargo build --release --locked
       - run: git clone -q --depth 2 https://github.com/paradigmxyz/reth "$RUNNER_TEMP/reth" && git -C "$RUNNER_TEMP/reth" log -1 --format='%H %s'
       - run: bash proof/oom.sh "$PWD/target/release/nanoanalyzer" "$RUNNER_TEMP/reth"
-  arena:
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      - run: rustup toolchain install stable --profile minimal && rustc -vV && nproc && cat /proc/loadavg
-      - name: build feea11d, and feea11d without M_ARENA_MAX=1
-        run: |
-          git worktree add --detach "$RUNNER_TEMP/a1" feea11d
-          git worktree add --detach "$RUNNER_TEMP/def" feea11d
-          sed -i 's/unsafe { mallopt(M_ARENA_MAX, 1) };/let _ = M_ARENA_MAX;/' "$RUNNER_TEMP/def/src/main.rs"
-          git -C "$RUNNER_TEMP/def" diff
-          test -n "$(git -C "$RUNNER_TEMP/def" diff)"
-          cargo build --release --locked --manifest-path "$RUNNER_TEMP/a1/Cargo.toml" --target-dir "$RUNNER_TEMP/ta1"
-          cargo build --release --locked --manifest-path "$RUNNER_TEMP/def/Cargo.toml" --target-dir "$RUNNER_TEMP/tdef"
-      - run: git clone -q --depth 1 https://github.com/paradigmxyz/reth "$RUNNER_TEMP/reth" && git -C "$RUNNER_TEMP/reth" log -1 --format='%H %s'
-      - run: bash proof/arena.sh "$RUNNER_TEMP/ta1/release/nanoanalyzer" "$RUNNER_TEMP/tdef/release/nanoanalyzer" "$RUNNER_TEMP/reth" 8

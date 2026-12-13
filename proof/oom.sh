@@ -1,7 +1,7 @@
 #!/bin/bash
 # usage: oom.sh <bin> <repo>
 # Runs `index HEAD` and `item-diff --format json HEAD~1 HEAD` under address-space limits from
-# 64 MB to 1 GB. Each run must either succeed with a complete JSON object, or exit 1 with empty
+# 8 MB to 68 MB, by 2 MB. Each run must either succeed with a complete JSON object, or exit 1 with empty
 # stdout and one line on stderr. Then each store left by a run under a limit is used without a
 # limit: `index` must print the digest of a clean run, and item-diff the same JSON.
 set -u
@@ -10,7 +10,7 @@ NANOANALYZER_STORE=$w/clean "$bin" -C "$repo" index HEAD > $w/clean.index
 NANOANALYZER_STORE=$w/clean "$bin" -C "$repo" --format json item-diff HEAD~1 HEAD > $w/clean.diff
 echo "clean index $(cat $w/clean.index); clean item-diff $(wc -c < $w/clean.diff) bytes"
 bad=0; n=0
-for kb in 65536 81920 98304 114688 131072 163840 196608 229376 262144 327680 393216 524288 655360 786432 1048576; do
+for kb in $(seq 8192 2048 69632); do
   for cmd in index diff; do
     n=$((n+1)); s=$w/s-$kb-$cmd
     if [ $cmd = index ]; then args=(index HEAD); else args=(--format json item-diff HEAD~1 HEAD); fi
