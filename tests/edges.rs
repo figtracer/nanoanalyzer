@@ -1598,9 +1598,9 @@ fn an_item_of_a_macro_statement_is_in_the_whole_block() {
     assert_eq!(
         calls(&w, "lone"),
         [
+            "unknown: macro in scope",
+            "unknown: macro in scope",
             "k::m::lone",
-            "unknown: macro in scope",
-            "unknown: macro in scope",
             "k::m::lone"
         ]
     );

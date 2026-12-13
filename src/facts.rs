@@ -23,7 +23,7 @@ use crate::{
 };
 
 const MAGIC: &[u8; 4] = b"NAFX";
-const FORMAT: u8 = 13;
+const FORMAT: u8 = 14;
 
 /// No row: the file's root scope has no parent, a glob has no name, and so on.
 pub const NONE: u32 = u32::MAX;
@@ -479,6 +479,18 @@ pub struct MacroRule {
     pub def: u32,
     pub args: Run,
     pub rest: Rest,
+    /// The names of the items at the top of the transcriber, a run of `rule_names`: a call
+    /// in a body declares them in the block of the call. [`NONE`] is a name that the call
+    /// gives, or an import.
+    pub names: Run,
+}
+
+/// A macro call that is a statement of a block, by the last name of its path. An item that
+/// the macro declares is in scope in the whole block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct BlockCall {
+    pub scope: u32,
+    pub name: u32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -503,8 +515,11 @@ pub struct Facts {
     /// The rules of each `macro_rules!`, in the order of `defs`.
     pub macro_rules: Vec<MacroRule>,
     pub rule_args: Vec<ArgKind>,
+    pub rule_names: Vec<u32>,
     /// Sorted by `(host, scope)`.
     pub templates: Vec<Template>,
+    /// Sorted, without duplicates.
+    pub block_calls: Vec<BlockCall>,
 }
 
 impl Facts {
@@ -553,6 +568,13 @@ impl Facts {
         &self.templates[lo..hi]
     }
 
+    /// The macro calls that are statements of the block scope `scope`.
+    pub fn block_calls_of(&self, scope: u32) -> &[BlockCall] {
+        let lo = self.block_calls.partition_point(|c| c.scope < scope);
+        let hi = self.block_calls.partition_point(|c| c.scope <= scope);
+        &self.block_calls[lo..hi]
+    }
+
     /// The rules of the macro that the row `def` defines.
     pub fn rules_of(&self, def: u32) -> &[MacroRule] {
         let lo = self.macro_rules.partition_point(|r| r.def < def);
@@ -562,6 +584,10 @@ impl Facts {
 
     pub fn rule_args(&self, rule: &MacroRule) -> &[ArgKind] {
         &self.rule_args[rule.args.start as usize..(rule.args.start + rule.args.len) as usize]
+    }
+
+    pub fn rule_names(&self, rule: &MacroRule) -> &[u32] {
+        &self.rule_names[rule.names.start as usize..(rule.names.start + rule.names.len) as usize]
     }
 
     /// The definitions of `name` that `owner` holds, or with [`NONE`], that `scope` declares.
@@ -734,12 +760,21 @@ impl Facts {
             for k in self.rule_args(r) {
                 w.u8(ARG_KINDS.iter().position(|x| x == k).expect("listed") as u8);
             }
+            w.varint(r.names.len.into());
+            for &n in self.rule_names(r) {
+                opt(&mut w, n);
+            }
         }
         w.varint(self.templates.len() as u64);
         for t in &self.templates {
             w.varint(t.host.into());
             w.varint(t.scope.into());
             w.varint(t.name.into());
+        }
+        w.varint(self.block_calls.len() as u64);
+        for c in &self.block_calls {
+            w.varint(c.scope.into());
+            w.varint(c.name.into());
         }
         w.buf
     }
@@ -893,11 +928,29 @@ impl Facts {
             for _ in 0..args.len {
                 f.rule_args.push(*pick(&ARG_KINDS, r.u8()?)?);
             }
-            f.macro_rules.push(MacroRule { def, args, rest });
+            let names = Run {
+                start: f.rule_names.len() as u32,
+                len: r.count()? as u32,
+            };
+            for _ in 0..names.len {
+                f.rule_names.push(unopt(&mut r)?);
+            }
+            f.macro_rules.push(MacroRule {
+                def,
+                args,
+                rest,
+                names,
+            });
         }
         for _ in 0..r.count()? {
             f.templates.push(Template {
                 host: r.u32()?,
+                scope: r.u32()?,
+                name: r.u32()?,
+            });
+        }
+        for _ in 0..r.count()? {
+            f.block_calls.push(BlockCall {
                 scope: r.u32()?,
                 name: r.u32()?,
             });
@@ -986,7 +1039,14 @@ impl Facts {
                     && g.sites.start.checked_add(g.sites.len).is_some_and(|end| end <= sites)
             })
             && self.guards.windows(2).all(|w| w[0].sites.start <= w[1].sites.start)
-            && self.macro_rules.iter().all(|r| r.def < defs)
+            && self.macro_rules.iter().all(|r| {
+                r.def < defs
+                    && (r.names.start.checked_add(r.names.len))
+                        .is_some_and(|end| end as usize <= self.rule_names.len())
+                    && r.args.start.checked_add(r.args.len)
+                        .is_some_and(|end| end as usize <= self.rule_args.len())
+            })
+            && self.rule_names.iter().all(|&n| n == NONE || n < names)
             && self.macro_rules.windows(2).all(|w| w[0].def <= w[1].def)
             && self.templates.iter().all(|t| {
                 let scope = self.scopes.get(t.scope as usize);
@@ -994,7 +1054,11 @@ impl Facts {
                     && scope.is_some_and(|s| s.template && !s.module)
                     && self.scopes.get(t.host as usize).is_some_and(|s| s.module)
             })
-            && self.templates.windows(2).all(|w| (w[0].host, w[0].scope) < (w[1].host, w[1].scope));
+            && self.templates.windows(2).all(|w| (w[0].host, w[0].scope) < (w[1].host, w[1].scope))
+            && self.block_calls.iter().all(|c| {
+                c.name < names && self.scopes.get(c.scope as usize).is_some_and(|s| !s.module)
+            })
+            && self.block_calls.windows(2).all(|w| w[0] < w[1]);
         if ok { Ok(()) } else { Err(bad()) }
     }
 }
@@ -1485,7 +1549,21 @@ impl Extract {
                 start,
                 len: self.out.rule_args.len() as u32 - start,
             };
-            self.out.macro_rules.push(MacroRule { def, args, rest });
+            let start = self.out.rule_names.len() as u32;
+            for name in declared(&transcriber) {
+                let sym = name.map_or(NONE, |n| self.sym(n));
+                self.out.rule_names.push(sym);
+            }
+            let names = Run {
+                start,
+                len: self.out.rule_names.len() as u32 - start,
+            };
+            self.out.macro_rules.push(MacroRule {
+                def,
+                args,
+                rest,
+                names,
+            });
         }
     }
 
@@ -2148,6 +2226,16 @@ impl Extract {
                     let scope = self.scope() as usize;
                     self.out.scopes[scope].macros = true;
                     self.macro_mods(node);
+                } else if statement(node) {
+                    let name = ast::MacroCall::cast(node.clone())
+                        .and_then(|c| c.path()?.segment()?.name_ref());
+                    if let Some(name) = name {
+                        let call = BlockCall {
+                            scope: self.scope(),
+                            name: self.sym(unraw(&name.text())),
+                        };
+                        self.out.block_calls.push(call);
+                    }
                 }
                 self.macro_args(node, in_items);
                 return Descend::No;
@@ -2167,8 +2255,9 @@ impl Extract {
             K::BLOCK_EXPR => {
                 self.frame(node);
                 let list = node.children().find(|n| n.kind() == K::STMT_LIST);
-                let (items, macros) = list.map_or((false, false), |l| block_items(&l));
-                if items || macros {
+                let (items, macros, calls) =
+                    list.map_or((false, false, false), |l| block_items(&l));
+                if items || macros || calls {
                     let scope = self.push_scope(node, false, false);
                     self.out.scopes[scope as usize].macros = macros;
                 }
@@ -2813,6 +2902,14 @@ impl Extract {
             t.name = sym(t.name);
         }
         f.templates.sort_by_key(|t| (t.host, t.scope));
+        for c in &mut f.block_calls {
+            c.name = sym(c.name);
+        }
+        for n in f.rule_names.iter_mut().filter(|n| **n != NONE) {
+            *n = sym(*n);
+        }
+        f.block_calls.sort_unstable();
+        f.block_calls.dedup();
         f.macro_fns.sort_unstable();
         f.macro_fns.dedup();
         for s in &mut f.sites {
@@ -3033,6 +3130,37 @@ fn shadow_of(kind: SyntaxKind, text: &str) -> Shadow {
     }
 }
 
+/// The names of the items at one level of a transcriber, and of its repetitions: `None` for
+/// a name of a fragment, `$name`, or an import. An impl declares no name.
+fn declared(tokens: &[Token]) -> Vec<Option<&str>> {
+    use SyntaxKind as K;
+    let mut out = Vec::new();
+    for (i, t) in tokens.iter().enumerate() {
+        let after = |n: usize| tokens.get(i + n);
+        let named = |n: usize| match after(n) {
+            Some(Token::Leaf(K::IDENT, name)) => Some(name.as_str()),
+            _ => None,
+        };
+        match t {
+            Token::Group(inner) if i > 0 && matches!(tokens[i - 1], Token::Leaf(K::DOLLAR, _)) => {
+                out.extend(declared(inner));
+            }
+            Token::Leaf(K::USE_KW | K::EXTERN_KW, _) => out.push(None),
+            Token::Leaf(K::STATIC_KW, _) if matches!(after(1), Some(Token::Leaf(K::MUT_KW, _))) => {
+                out.push(named(2));
+            }
+            Token::Leaf(K::IDENT, m) if m == "macro_rules" => out.push(named(2)),
+            Token::Leaf(kind, text)
+                if shadow_of(*kind, text) >= Shadow::Items && *kind != K::IMPL_KW =>
+            {
+                out.push(named(1));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 /// The strongest [`Shadow`] of a level: its tokens and those of its repetitions.
 fn shadow(tokens: &[Token]) -> Shadow {
     use SyntaxKind as K;
@@ -3144,10 +3272,11 @@ fn lone_keyword(path: &ast::Path) -> bool {
         })
 }
 
-/// Whether a block declares items or imports, and whether a macro call in it may declare some.
-fn block_items(list: &SyntaxNode) -> (bool, bool) {
+/// Whether a block declares items or imports, whether the arguments of a macro call in it
+/// may declare some, and whether it has a macro call as a statement.
+fn block_items(list: &SyntaxNode) -> (bool, bool, bool) {
     use SyntaxKind as K;
-    let (mut items, mut macros) = (false, false);
+    let (mut items, mut macros, mut calls) = (false, false, false);
     for child in list.children() {
         match child.kind() {
             K::USE
@@ -3169,12 +3298,13 @@ fn block_items(list: &SyntaxNode) -> (bool, bool) {
                         .take(3)
                         .find(|n| n.kind() == K::MACRO_CALL),
                 };
-                macros |= call.is_some_and(|c| declares_items(&c));
+                macros |= call.as_ref().is_some_and(declares_items);
+                calls |= call.is_some_and(|c| statement(&c));
             }
             _ => {}
         }
     }
-    (items, macros)
+    (items, macros, calls)
 }
 
 /// Whether the arguments of a macro call hold a keyword that starts an item.

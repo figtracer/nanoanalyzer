@@ -216,6 +216,9 @@ What is unknown, never guessed, each with its reason in the output:
 - names in a scope with a macro call in item position that is not read as items, unless an
   item or named import of the scope binds them (the macro may declare any name); a name
   that the braces of such a call also declare; and calls in the arguments of other macros;
+- names in a block with a macro statement of the repository that may declare an item of
+  that name, as `mk!();` with `fn name() {}` at the top of its transcriber: the item is in
+  scope in the whole block, before the call as well;
 - names behind a glob of an unknown module, or shadowed by a glob of another crate;
 - two definitions of one name (two `#[cfg]`s), generic parameters and locals, `<T as
   Trait>::` paths, trait and derived items with no written impl, impls of traits with generic
@@ -232,7 +235,8 @@ Limits:
 - A macro is found by its name: the arguments of a standard expression macro are read as
   its own only if the repository has no macro of that name, and a macro of another crate
   that is named like a `macro_rules!` of the repository, and brought in by `#[macro_use]`,
-  is read as that one.
+  is read as that one. A macro statement of another crate is taken to declare no item in its
+  block (`thread_local!` does).
 - Module trees that a macro builds elsewhere are not followed (serde's `crate_root!`): their
   files are in no crate.
 - A type has at least the references of its value, not always the same number. `self` has

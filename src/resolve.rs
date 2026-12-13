@@ -731,6 +731,15 @@ impl Laid {
         any
     }
 
+    /// Whether a macro of the repository named `name` may declare an item `item` in the
+    /// block of a call in a body.
+    fn declares_in_block(&self, name: &str, item: &str) -> bool {
+        let other = |f: &Facts, r: &MacroRule| {
+            (f.rule_names(r).iter()).all(|&n| n != NONE && f.name(n) != item)
+        };
+        self.has_macro(name) && !self.every_rule(name, other)
+    }
+
     /// Whether the repository has a macro named `name`.
     fn has_macro(&self, name: &str) -> bool {
         let from = self.macros.partition_point(|m| m.0.as_str() < name);
@@ -1975,7 +1984,9 @@ impl<'w> Resolver<'w> {
         let hidden = facts.scopes[scope as usize].macros
             || hosted.iter().any(|t| {
                 laid.rejected(module.file, t.scope) || facts.scopes[t.scope as usize].macros
-            });
+            })
+            || (facts.block_calls_of(scope).iter())
+                .any(|c| laid.declares_in_block(facts.name(c.name), name));
         let members =
             || std::iter::once(scope).chain(hosted.iter().filter(accepted).map(|t| t.scope));
         let mut bound: Option<Step> = None;
