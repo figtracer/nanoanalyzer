@@ -1081,10 +1081,15 @@ impl<'a> Walk<'a> {
                         Target::WildIn(_) => Step::Name(occ.at, Reason::TraitItem),
                         Target::WildPat => Step::Name(occ.at, Reason::Bound),
                     };
+                    // A step with no exact answer only makes its unit possible: a unit
+                    // already reached gains nothing from it.
+                    let exact = matches!(step, Step::Exact(_));
+                    if !exact && self.out.level[occ.pred as usize] != Level::No {
+                        continue;
+                    }
                     // A name with no exact answer can be the unit's only where the
                     // unit's crate is visible, unless macro rules name it, which expand in
                     // the crates that call them.
-                    let exact = matches!(step, Step::Exact(_));
                     let visible = exact
                         || side.unit(occ.pred).kind == UnitKind::MacroDef
                         || side.can_name(side.place(occ.pred).0, file);
@@ -1775,10 +1780,8 @@ impl Side {
                 widened.push((w, self.reach_of(path), new_side));
                 continue;
             }
-            let mut reason = self.chain_text(reached, unit);
-            if !new_side {
-                reason = format!("before the change: {reason}");
-            }
+            // The chain is text, built only for a unit that is picked.
+            let mut reason: Option<String> = None;
             for (krate, modules) in &crates {
                 let c = &layout.crates[*krate as usize];
                 let bin = match c.kind {
@@ -1790,6 +1793,13 @@ impl Side {
                     TargetKind::Build => continue,
                 };
                 let mut push = |bin: Bin, what: What| {
+                    let reason = reason.get_or_insert_with(|| {
+                        let chain = self.chain_text(reached, unit);
+                        match new_side {
+                            true => chain,
+                            false => format!("before the change: {chain}"),
+                        }
+                    });
                     picks.push(Pick {
                         package: layout.packages[c.package as usize].name.clone(),
                         bin,
