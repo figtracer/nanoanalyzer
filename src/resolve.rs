@@ -217,9 +217,11 @@ enum Wrap {
     Iter,
     /// What a call of an `async fn` gives.
     Future,
+    /// A raw pointer: it has the methods of the standard library, and `*` gives the type.
+    Ptr,
 }
 
-const WRAPS: [Wrap; 11] = [
+const WRAPS: [Wrap; 12] = [
     Wrap::Ref,
     Wrap::Box,
     Wrap::Rc,
@@ -231,6 +233,7 @@ const WRAPS: [Wrap; 11] = [
     Wrap::Slice,
     Wrap::Iter,
     Wrap::Future,
+    Wrap::Ptr,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2134,7 +2137,7 @@ impl<'w> Resolver<'w> {
     /// The type of `*value` for a value of type `t`.
     fn deref(&self, t: Type, depth: u32) -> Type {
         match (t.peel(), t.core) {
-            (Some((Wrap::Ref | Wrap::Box | Wrap::Rc | Wrap::Arc, inner)), _) => inner,
+            (Some((Wrap::Ref | Wrap::Ptr | Wrap::Box | Wrap::Rc | Wrap::Arc, inner)), _) => inner,
             (Some((Wrap::Pin, inner)), _) => inner.peel().map_or(Type::UNKNOWN, |p| p.1),
             (Some(_), _) => Type::UNKNOWN,
             // A reference that the syntax does not show: a binding of a pattern.
@@ -2184,6 +2187,7 @@ impl<'w> Resolver<'w> {
         let segs = facts.segs(row.path);
         match row.kind {
             TyKind::Ref => kid(kids.first()).wrap(Wrap::Ref),
+            TyKind::Ptr => kid(kids.first()).wrap(Wrap::Ptr),
             TyKind::Seq => kid(kids.first()).wrap(Wrap::Slice),
             TyKind::Traits => Type::of(Core::Traits { place, within, ty }),
             TyKind::Lambda => Type::UNKNOWN,

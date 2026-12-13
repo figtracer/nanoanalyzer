@@ -23,7 +23,7 @@ use crate::{
 };
 
 const MAGIC: &[u8; 4] = b"NAFX";
-const FORMAT: u8 = 5;
+const FORMAT: u8 = 6;
 
 /// No row: the file's root scope has no parent, a glob has no name, and so on.
 pub const NONE: u32 = u32::MAX;
@@ -264,8 +264,10 @@ pub struct Run {
 pub enum TyKind {
     /// A path. The kids are the type and const arguments of its last segment, in order.
     Path,
-    /// `&T`, `&mut T`, `*const T`, `*mut T`: one kid.
+    /// `&T` or `&mut T`: one kid.
     Ref,
+    /// `*const T` or `*mut T`: one kid.
+    Ptr,
     /// `[T]` or `[T; N]`: one kid.
     Seq,
     /// A value of some type with these traits: `dyn A + B`, `impl A`, or a generic parameter
@@ -276,9 +278,10 @@ pub enum TyKind {
     Lambda,
 }
 
-const TY_KINDS: [TyKind; 5] = [
+const TY_KINDS: [TyKind; 6] = [
     TyKind::Path,
     TyKind::Ref,
+    TyKind::Ptr,
     TyKind::Seq,
     TyKind::Traits,
     TyKind::Lambda,
@@ -898,7 +901,10 @@ impl Facts {
             // A kid comes before its parent, so a walk down ends.
             && self.types.iter().enumerate().all(|(i, t)| {
                 let kids = self.kids(t);
-                let one = matches!(t.kind, TyKind::Ref | TyKind::Seq | TyKind::Lambda);
+                let one = matches!(
+                    t.kind,
+                    TyKind::Ref | TyKind::Ptr | TyKind::Seq | TyKind::Lambda
+                );
                 path_ok(t.path)
                     && kids.iter().all(|&k| k == NONE || (k as usize) < i)
                     && (!one || (kids.len() == 1 && kids[0] != NONE))
@@ -1721,7 +1727,7 @@ impl Extract {
         match ty {
             Some(ast::Type::ParenType(p)) => self.ty(p.ty()),
             Some(ast::Type::RefType(r)) => one(self, TyKind::Ref, r.ty()),
-            Some(ast::Type::PtrType(r)) => one(self, TyKind::Ref, r.ty()),
+            Some(ast::Type::PtrType(r)) => one(self, TyKind::Ptr, r.ty()),
             Some(ast::Type::SliceType(s)) => one(self, TyKind::Seq, s.ty()),
             Some(ast::Type::ArrayType(a)) => one(self, TyKind::Seq, a.ty()),
             Some(ast::Type::DynTraitType(d)) => {
