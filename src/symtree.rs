@@ -15,7 +15,8 @@ use std::{
 
 use crate::{
     codec::{Reader, Writer},
-    facts::{self, Facts},
+    facts::Facts,
+    marks::Marks,
     outline::{self, Kind, Outline},
     source::{EntryKind, ObjectId, ObjectSource, TreeEntry},
     store::{Space, Store},
@@ -254,6 +255,8 @@ pub struct Index<S> {
     pub store: Store,
     pub stats: Stats,
     pub fact_stats: FactStats,
+    /// As `fact_stats`, for marks records.
+    pub mark_stats: FactStats,
     pub reads: Reads,
     /// The trees derived so far. In a partial clone, a prefetch looks for missing blobs under
     /// them.
@@ -263,8 +266,8 @@ pub struct Index<S> {
     prefetched: BTreeSet<ObjectId>,
     /// Where files are parsed: in a child process if set, else in this process.
     worker: Option<Worker>,
-    /// As `worker`, for facts.
-    facts_worker: Option<Worker>,
+    /// As `worker`, for facts and for marks.
+    side_workers: [Option<Worker>; 2],
     /// Indexed entries of the trees that [`Index::needed_blobs`] read, until the derivation
     /// that follows takes them, so that each tree is read from the source once.
     trees: BTreeMap<ObjectId, Vec<TreeEntry>>,
@@ -282,6 +285,7 @@ impl<S: ObjectSource> Index<S> {
             store,
             stats: Stats::default(),
             fact_stats: FactStats::default(),
+            mark_stats: FactStats::default(),
             reads: Reads::default(),
             roots: Vec::new(),
             prefetched: BTreeSet::new(),
@@ -289,7 +293,7 @@ impl<S: ObjectSource> Index<S> {
             ahead: BTreeMap::new(),
             ahead_processes: 0,
             worker: None,
-            facts_worker: None,
+            side_workers: [None, None],
         }
     }
 
@@ -297,12 +301,13 @@ impl<S: ObjectSource> Index<S> {
     /// file instead of aborting this process. See [`Worker`].
     pub fn parse_in_child(&mut self, worker: Worker) {
         self.worker = Some(worker);
-        self.facts_worker = Some(Worker::of(Job::Facts));
+        self.side_workers = [Job::Facts, Job::Marks].map(|job| Some(Worker::of(job)));
     }
 
     /// The parse processes started so far, if files are parsed in a child process.
     pub fn parse_processes(&self) -> u64 {
-        let workers = [&self.worker, &self.facts_worker];
+        let [facts, marks] = &self.side_workers;
+        let workers = [&self.worker, facts, marks];
         let started = |w: &Option<Worker>| w.as_ref().map_or(0, Worker::processes_started);
         self.ahead_processes + workers.into_iter().map(started).sum::<u64>()
     }
@@ -502,30 +507,50 @@ impl<S: ObjectSource> Index<S> {
     /// The facts of the files `blobs`, in their order: read from the store, else parsed, in
     /// several processes at once, and stored. `blobs` is sorted and has no duplicates.
     pub fn facts(&mut self, blobs: &[ObjectId]) -> io::Result<Vec<Facts>> {
-        self.prefetch_records(Space::Facts, blobs)?;
+        let (records, stats) = self.records(Job::Facts, blobs)?;
+        self.fact_stats.parsed += stats.parsed;
+        self.fact_stats.reused += stats.reused;
+        records.iter().map(|b| Facts::decode(b)).collect()
+    }
+
+    /// As [`Index::facts`], for the marks.
+    pub fn marks(&mut self, blobs: &[ObjectId]) -> io::Result<Vec<Marks>> {
+        let (records, stats) = self.records(Job::Marks, blobs)?;
+        self.mark_stats.parsed += stats.parsed;
+        self.mark_stats.reused += stats.reused;
+        records.iter().map(|b| Marks::decode(b)).collect()
+    }
+
+    /// The records of `job` for the files `blobs`, in their order, and how many were parsed
+    /// and how many read from the store.
+    fn records(&mut self, job: Job, blobs: &[ObjectId]) -> io::Result<(Vec<Vec<u8>>, FactStats)> {
+        let space = job.space();
+        self.prefetch_records(space, blobs)?;
         let missing: Vec<ObjectId> = blobs
             .iter()
-            .filter(|b| !self.stored(Space::Facts, b))
+            .filter(|b| !self.stored(space, b))
             .cloned()
             .collect();
-        let mut ahead = self.parse_ahead(Job::Facts, &missing)?;
+        let mut ahead = self.parse_ahead(job, &missing)?;
+        let worker = &mut self.side_workers[usize::from(job == Job::Marks)];
+        let mut stats = FactStats::default();
         let mut out = Vec::with_capacity(blobs.len());
         for blob in blobs {
-            if let Some(bytes) = self.store.get(Space::Facts, blob)? {
-                self.fact_stats.reused += 1;
-                out.push(Facts::decode(&bytes)?);
+            if let Some(bytes) = self.store.get(space, blob)? {
+                stats.reused += 1;
+                out.push(bytes);
                 continue;
             }
-            let bytes = match (ahead.remove(blob), &mut self.facts_worker) {
+            let bytes = match (ahead.remove(blob), worker.as_mut()) {
                 (Some(bytes), _) => bytes,
                 (None, Some(w)) => w.record(&self.source.blob(blob)?)?,
-                (None, None) => facts::parse(&self.source.blob(blob)?)?.encode(),
+                (None, None) => job.parse(&self.source.blob(blob)?)?,
             };
-            out.push(Facts::decode(&bytes)?);
-            self.store.put(Space::Facts, blob, &bytes)?;
-            self.fact_stats.parsed += 1;
+            self.store.put(space, blob, &bytes)?;
+            stats.parsed += 1;
+            out.push(bytes);
         }
-        Ok(out)
+        Ok((out, stats))
     }
 
     /// Whether a record is in the store. In a partial clone the record is read and checked,
