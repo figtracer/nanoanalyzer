@@ -606,6 +606,49 @@ fn generic_arguments_of_a_cast_or_a_qualified_path_do_not_end_an_expr_or_a_pat()
     }
 }
 
+/// Expands `m!(call)` for each call under `rules`, which define `One` for one fragment and
+/// `Two` for two, and checks the rule that each call takes.
+fn check_rules(rules: &str, one: &[&str], two: &[&str]) {
+    for (calls, want) in [(one, "One"), (two, "Two")] {
+        for call in calls {
+            assert_eq!(
+                generated(&format!("{rules}m!({call});\n")),
+                [want],
+                "m!({call})"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_return_type_of_a_closure_does_not_end_an_expr() {
+    // A closure with a return type has a type after `->`, then a block, so a `<` there opens
+    // generic arguments. Each rule below is the one rustc 1.98 takes.
+    let rules = "macro_rules! m {\n    ($e:expr) => { pub struct One; };\n    \
+                 ($a:expr, $b:expr) => { pub struct Two; };\n}\n";
+    let one = [
+        "|x| -> Pair<A, B> { x }",
+        "move |x| -> Pair<A, B> { x }",
+        "|| -> Result<(), E> { Ok(()) }",
+        "async move || -> Pair<A, B> { x }",
+        "|x| -> fn(A, B) -> Pair<C, D> { x }",
+        "|x| -> &dyn Tr<A, B> { x }",
+        "|x| -> <T as Tr<A, B>>::Out { x }",
+        "|x| -> Pair<A, Pair<B, C>> { x }",
+        "move |x| -> Box<dyn Fn(A, B) -> Pair<C, D>> { x }",
+        "f = || -> Pair<A, B> { x }",
+        "a .. || -> Pair<A, B> { x }",
+        "|| -> Pair<A, B> { x } < y",
+    ];
+    let two = [
+        "|x| -> Pair<A, B> { x }, y",
+        "f = || -> Pair<A, B> { x }, y",
+        "|x| -> Vec<u8> { x }, y",
+        "|| -> u8 { x } < y, z",
+    ];
+    check_rules(rules, &one, &two);
+}
+
 #[test]
 fn a_macro_is_expanded_only_in_its_textual_scope() {
     // `m` is defined in `mod Foo` and is not visible in `impl Foo`, which only shares the name.
