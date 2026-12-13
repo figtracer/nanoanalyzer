@@ -831,11 +831,21 @@ impl Builder {
             return;
         };
         let name = name.text().to_string();
+        // rustc reads `r#m` as the name `m`, and compares names in Unicode normal form C,
+        // which this module does not compute: a name that differs from the call's and is not
+        // ASCII may be the same name, so the call is not expanded.
+        let bare = |n: &str| n.strip_prefix("r#").unwrap_or(n).to_string();
+        let name = bare(&name);
         let Some(text) = self
             .macros
             .iter()
             .rev()
-            .find(|(n, scopes, _)| (n.is_empty() || *n == name) && self.scopes.starts_with(scopes))
+            .find(|(n, scopes, _)| {
+                let n = bare(n);
+                (n.is_empty() || n == name || !(n.is_ascii() && name.is_ascii()))
+                    && self.scopes.starts_with(scopes)
+            })
+            .filter(|(n, _, _)| n.is_empty() || bare(n) == name)
             .and_then(|(_, _, rules)| rules.as_ref())
             .zip(call.token_tree())
             .and_then(|(rules, args)| rules.expand(args.syntax()))
