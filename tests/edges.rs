@@ -555,6 +555,31 @@ fn items_in_the_braces_of_a_macro_that_gives_them_back() {
 }
 
 #[test]
+fn a_twin_in_the_braces_of_another_macro_call_makes_the_name_unknown() {
+    let w = Repo::krate(&[(
+        "lib.rs",
+        "macro_rules! cfg_a { ($($item:item)*) => { $( #[cfg(feature = \"a\")] $item )* } }\n\
+         macro_rules! cfg_b { ($($item:item)*) => { $( #[cfg(not(feature = \"a\"))] $item )* } }\n\
+         macro_rules! via { ($($item:item)*) => { cfg_b! { $($item)* } } }\n\
+         mod real { pub struct S; pub fn f() {} }\nmod mock { pub struct S; pub fn f() {} }\n\
+         cfg_a! { use real::S; pub fn one() {} pub fn two() {} use real::f; }\n\
+         cfg_b! { use mock::S; use mock::f as two; }\n\
+         via! { pub fn one() {} }\n\
+         fn g(s: S) { one(); two(); f(); }\n",
+    )])
+    .world();
+    // The sites come before the `use` leaves.
+    let site = |name| named(&w, "src/lib.rs", name).remove(0);
+    // Imported in the braces of two calls.
+    assert_eq!(site("S"), "unknown: several definitions");
+    // An item in one, an import in the other.
+    assert_eq!(site("two"), "unknown: several definitions");
+    // `via!` does not give its items back in place, and its braces declare `one` too.
+    assert_eq!(site("one"), "unknown: macro in scope");
+    assert_eq!(site("f"), "k::real::f");
+}
+
+#[test]
 fn callers_lists_a_function_that_is_named_as_a_value() {
     let w = Repo::krate(&[(
         "lib.rs",
