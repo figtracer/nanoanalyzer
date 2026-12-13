@@ -61,7 +61,7 @@ pub struct Key {
     pub path: String,
     /// The line, branch side unless the item was removed.
     pub line: u32,
-    /// An item kind, `use` or `toplevel`.
+    /// An item kind, `use`, `toplevel`, or `file` for a file that the branch added or removed.
     pub kind: &'static str,
     /// What the branch did: [`SIGNATURE`], [`BODY`], [`ATTRS`], [`ADDED`], [`REMOVED`] and
     /// [`MOVED`] bits.
@@ -270,6 +270,32 @@ fn file_rows(f: &FileDiff, branch: u16, rows: &mut Vec<Touch>, keys: &mut Vec<Ke
         });
         keys.push(key);
     };
+    // A file added or removed as a whole is an item too: two branches that add one path
+    // collide even with different items, and a removal meets every change in the file,
+    // including its `use` edges, which an added or removed file counts instead of listing.
+    let whole = match f.status {
+        FileStatus::Added => Some(ADDED),
+        FileStatus::Removed => Some(REMOVED),
+        _ => None,
+    };
+    if let Some(what) = whole {
+        let container = container_id(&f.path, &[]);
+        push(
+            Key {
+                id: format!("{container}#file"),
+                container,
+                scope: Scope::File,
+                path: f.path.clone(),
+                line: 0,
+                kind: "file",
+                what: 0,
+                name: f.path.clone(),
+                digest: [0; 4],
+            },
+            what,
+            None,
+        );
+    }
     for c in &f.changes {
         match c {
             Change::Added(it) => push(item_key(&f.path, it, true), ADDED, Some(it)),
@@ -448,6 +474,37 @@ impl Diffed {
                 }
             }
         }
+        // A removed file: every other branch's change at that path, from rows sorted by
+        // (path, branch).
+        let mut by_path: Vec<(u64, u16, u32)> = self
+            .rows
+            .iter()
+            .map(|t| (id_hash(&self.keys[t.key as usize].path), t.branch, t.key))
+            .collect();
+        by_path.sort_unstable();
+        for t in &self.rows {
+            let key = &self.keys[t.key as usize];
+            if key.kind != "file" || key.what & REMOVED == 0 {
+                continue;
+            }
+            let h = id_hash(&key.path);
+            let from = by_path.partition_point(|x| x.0 < h);
+            let run = by_path[from..].iter().take_while(|x| x.0 == h);
+            for (_, branch, k) in run.filter(|x| x.1 != t.branch) {
+                let ((a, key_a), (b, key_b)) = if t.branch < *branch {
+                    ((t.branch, t.key), (*branch, *k))
+                } else {
+                    ((*branch, *k), (t.branch, t.key))
+                };
+                out.push(Collision {
+                    class: Class::SameItem,
+                    a,
+                    b,
+                    key_a,
+                    key_b,
+                });
+            }
+        }
         // Semantic: each signature change or removal, by its name, against the mentions.
         for t in &self.rows {
             let key = &self.keys[t.key as usize];
@@ -490,7 +547,8 @@ impl Diffed {
             let id = |k: u32| &self.keys[k as usize].id;
             (x.class, x.a, x.b) == (y.class, y.a, y.b)
                 && match x.class {
-                    Class::SameItem => id(x.key_a) == id(y.key_a),
+                    // A removed file is one item on its side whatever the other side touched.
+                    Class::SameItem => id(x.key_a) == id(y.key_a) || id(x.key_b) == id(y.key_b),
                     Class::SameContainer => false,
                     Class::Semantic => x.key_a == y.key_a,
                 }
@@ -599,7 +657,7 @@ impl Joined {
 fn changes_signature(key: &Key) -> bool {
     key.what & (SIGNATURE | REMOVED) != 0
         && key.what & MOVED == 0
-        && !matches!(key.kind, "use" | "toplevel" | "impl")
+        && !matches!(key.kind, "use" | "toplevel" | "impl" | "file")
 }
 
 /// The type or trait that owns an associated item: the name of its last container segment.
