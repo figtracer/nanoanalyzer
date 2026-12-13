@@ -272,6 +272,11 @@ impl<S: ObjectSource> Index<S> {
         self.worker = Some(worker);
     }
 
+    /// The parse processes started so far, if files are parsed in a child process.
+    pub fn parse_processes(&self) -> u64 {
+        self.worker.as_ref().map_or(0, Worker::processes_started)
+    }
+
     /// Derives the symbol tree for `tree` and returns its root digest. Only trees and blobs
     /// missing from the store are read and parsed.
     pub fn derive(&mut self, tree: &str) -> io::Result<Digest> {

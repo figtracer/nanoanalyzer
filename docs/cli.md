@@ -23,6 +23,18 @@ in `git log`, but object contents are read without them.
 and reused. For `item-diff` it also prints how many nodes and outlines the diff read. For the
 other queries it prints how many symbol tree nodes, outlines and source blobs the query read.
 
+With `NANOANALYZER_COUNTERS=1` in the environment, a command that succeeds also prints its I/O
+to stderr, after the `--stats` lines:
+
+```text
+counters: store reads 18 (77262 bytes), misses 0, writes 0 (0 bytes); git objects read 7 (72684 bytes); parse processes 0
+```
+
+Store reads and writes count records and their bytes; a miss is a record that was not there.
+Git objects are the trees and blobs read through `git cat-file`. Parse processes are the
+children started to parse files: one for the first file, and one more after each that died.
+For the same store contents and arguments, every number is the same on every run.
+
 `--format json` prints one JSON object on one line for `index`, `defs`, `refs` and `item-diff`.
 See [JSON output](#json-output). Other commands reject it.
 

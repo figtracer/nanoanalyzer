@@ -58,9 +58,17 @@ pub struct GitSource {
     child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
+    /// Objects read through `cat-file`, and their bytes.
+    objects: u64,
+    object_bytes: u64,
 }
 
 impl GitSource {
+    /// The objects read so far through `git cat-file`, and their total size in bytes.
+    pub fn objects_read(&self) -> (u64, u64) {
+        (self.objects, self.object_bytes)
+    }
+
     pub fn open(repo: &Path) -> io::Result<GitSource> {
         let out = git(repo)
             .args(["rev-parse", "--git-dir"])
@@ -91,6 +99,8 @@ impl GitSource {
             child,
             stdin,
             stdout,
+            objects: 0,
+            object_bytes: 0,
         })
     }
 
@@ -146,6 +156,8 @@ impl GitSource {
             }
         })?;
         data.pop();
+        self.objects += 1;
+        self.object_bytes += data.len() as u64;
         if kind != want {
             return Err(crate::codec::invalid(&format!(
                 "object {id} is a {kind}, not a {want}"

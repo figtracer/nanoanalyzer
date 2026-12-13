@@ -33,6 +33,31 @@ impl Space {
 
 pub struct Store {
     root: PathBuf,
+    io: Counters,
+}
+
+/// Record reads and writes of one [`Store`]: the work that `NANOANALYZER_COUNTERS` prints.
+/// A read counts the bytes of the file, check included; a missing record counts as a miss.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StoreIo {
+    pub reads: u64,
+    pub read_bytes: u64,
+    pub misses: u64,
+    pub writes: u64,
+    pub write_bytes: u64,
+}
+
+#[derive(Default)]
+struct Counters {
+    reads: AtomicU64,
+    read_bytes: AtomicU64,
+    misses: AtomicU64,
+    writes: AtomicU64,
+    write_bytes: AtomicU64,
+}
+
+fn bump(c: &AtomicU64, n: u64) {
+    c.fetch_add(n, Ordering::Relaxed);
 }
 
 impl Store {
@@ -40,6 +65,20 @@ impl Store {
     pub fn open(root: &Path) -> Store {
         Store {
             root: root.join(format!("v{INDEX_VERSION}")),
+            io: Counters::default(),
+        }
+    }
+
+    /// The reads and writes of this store so far.
+    pub fn io(&self) -> StoreIo {
+        let c = &self.io;
+        let get = |a: &AtomicU64| a.load(Ordering::Relaxed);
+        StoreIo {
+            reads: get(&c.reads),
+            read_bytes: get(&c.read_bytes),
+            misses: get(&c.misses),
+            writes: get(&c.writes),
+            write_bytes: get(&c.write_bytes),
         }
     }
 
@@ -67,8 +106,15 @@ impl Store {
     pub fn get(&self, space: Space, id: &str) -> io::Result<Option<Vec<u8>>> {
         let path = self.path(space, id);
         match fs::read(&path) {
-            Ok(b) => Ok(checked(b)),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Ok(b) => {
+                bump(&self.io.reads, 1);
+                bump(&self.io.read_bytes, b.len() as u64);
+                Ok(checked(b))
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                bump(&self.io.misses, 1);
+                Ok(None)
+            }
             Err(e) => Err(at(&path)(e)),
         }
     }
@@ -91,6 +137,8 @@ impl Store {
         let mut record = Vec::with_capacity(bytes.len() + CHECK);
         record.extend_from_slice(bytes);
         record.extend_from_slice(&check(bytes));
+        bump(&self.io.writes, 1);
+        bump(&self.io.write_bytes, record.len() as u64);
         fs::write(&tmp, record)
             .map_err(at(&tmp))
             .and_then(|()| fs::rename(&tmp, &path).map_err(at(&path)))
