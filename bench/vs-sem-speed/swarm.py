@@ -16,8 +16,9 @@ Prints one JSON object per line. Standard library only."""
 
 import argparse, hashlib, os, re, shlex, shutil, subprocess, sys, time
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from harness import emit, fresh, git, na_counters, run  # noqa: E402
+from harness import bounded, emit, fresh, git, na_counters, run  # noqa: E402
 from speed import sem_env  # noqa: E402
 
 
@@ -58,7 +59,7 @@ def opened_sources(cmd, env, cwd, root):
     if not shutil.which("strace"):
         return None
     log = os.path.join(os.path.dirname(root), "strace.log")
-    subprocess.run(["strace", "-f", "-qq", "-e", "trace=openat", "-o", log, *cmd], env=env,
+    subprocess.run(bounded(["strace", "-f", "-qq", "-e", "trace=openat", "-o", log, *cmd]), env=env,
                    cwd=cwd, capture_output=True)
     seen = set()
     for line in open(log, errors="replace"):
@@ -80,7 +81,7 @@ def batch(jobs):
         env = steps[0][1]
         # Each step keeps its own working directory.
         script = " && ".join(f"(cd {shlex.quote(c or os.getcwd())} && "
-                             f"{' '.join(map(shlex.quote, s))})" for s, _, c in steps)
+                             f"{' '.join(map(shlex.quote, bounded(s)))})" for s, _, c in steps)
         procs.append(subprocess.Popen(["sh", "-c", script], env=env,
                                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE))
     failed = [p.communicate()[1].decode(errors="replace")[-500:] for p in procs]

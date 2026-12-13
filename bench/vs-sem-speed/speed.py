@@ -9,6 +9,7 @@ timed runs. Both tools get private cache directories under --work."""
 
 import argparse, os, sys
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from harness import emit, fresh, git, na_counters, run, summary  # noqa: E402
 

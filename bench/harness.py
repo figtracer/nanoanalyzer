@@ -6,6 +6,15 @@ import json, os, re, shutil, statistics, subprocess, sys, time
 
 GNU_TIME = sys.platform.startswith("linux") and os.path.exists("/usr/bin/time")
 
+# Every command runs under a hard deadline, killed with SIGKILL when it passes it.
+DEADLINE_S = 600
+
+
+def bounded(cmd, deadline=DEADLINE_S):
+    """`cmd` under `timeout -s KILL`, where `timeout` exists."""
+    tool = shutil.which("timeout") or shutil.which("gtimeout")
+    return ([tool, "-s", "KILL", str(deadline)] if tool else []) + list(cmd)
+
 NA_LINES = {
     "counters": (re.compile(
         r"counters: store reads (\d+) \((\d+) bytes\), misses (\d+), writes (\d+) \((\d+) bytes\); "
@@ -23,7 +32,7 @@ NA_LINES = {
 
 def run(cmd, env=None, cwd=None):
     """Runs `cmd` and returns status, wall time, peak RSS (Linux only) and its output."""
-    full = (["/usr/bin/time", "-f", "maxrss_kb %M"] if GNU_TIME else []) + list(cmd)
+    full = (["/usr/bin/time", "-f", "maxrss_kb %M"] if GNU_TIME else []) + bounded(cmd)
     t0 = time.monotonic()
     p = subprocess.run(full, env=env, cwd=cwd, capture_output=True)
     wall = time.monotonic() - t0

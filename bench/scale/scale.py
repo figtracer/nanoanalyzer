@@ -5,41 +5,16 @@ Prints one JSON object per measurement. Counters come from `--stats` and
 NANOANALYZER_COUNTERS; wall time and peak RSS come from os.wait4 and are only as good as the
 machine. Standard library only."""
 
-import argparse, hashlib, json, os, re, shutil, subprocess, sys, tempfile, time
+import argparse, hashlib, json, os, shutil, subprocess, sys, tempfile
 
-COUNTERS = re.compile(
-    r"counters: store reads (\d+) \((\d+) bytes\), misses (\d+), writes (\d+) \((\d+) bytes\); "
-    r"git objects read (\d+) \((\d+) bytes\); parse processes (\d+)")
-DERIVE = re.compile(r"derive: blobs parsed (\d+), reused (\d+); nodes built (\d+), reused (\d+)")
-QUERY = re.compile(r"query: nodes read (\d+), outlines read (\d+), blobs read (\d+)")
-DIFF = re.compile(r"diff: nodes read (\d+), outlines read (\d+)")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from harness import emit, na_counters, run as timed_run  # noqa: E402
 
 
 def run(bin, repo, store, args):
     env = dict(os.environ, NANOANALYZER_STORE=store, NANOANALYZER_COUNTERS="1")
-    t0 = time.monotonic()
-    p = subprocess.Popen([bin, "-C", repo, "--stats", *args], env=env,
-                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    out, err = p.communicate()
-    wall = time.monotonic() - t0
-    err = err.decode(errors="replace")
-    rec = {"args": args, "status": p.returncode, "wall_s": round(wall, 3)}
-    for name, rx, keys in [
-        ("counters", COUNTERS, ["store_reads", "store_read_bytes", "store_misses", "store_writes",
-                                "store_write_bytes", "git_objects", "git_bytes", "parse_processes"]),
-        ("derive", DERIVE, ["blobs_parsed", "blobs_reused", "nodes_built", "nodes_reused"]),
-        ("query", QUERY, ["nodes_read", "outlines_read", "blobs_read"]),
-        ("diff", DIFF, ["nodes_read", "outlines_read"]),
-    ]:
-        m = rx.search(err)
-        if m:
-            rec[name] = dict(zip(keys, map(int, m.groups())))
-    m = re.search(r"maxrss_kb (\d+)", err)
-    if m:
-        rec["maxrss_kb"] = int(m.group(1))
-    if p.returncode != 0:
-        rec["stderr"] = err[-2000:]
-    rec["stdout_lines"] = out.count(b"\n")
+    rec, out, err = timed_run([bin, "-C", repo, "--stats", *args], env)
+    rec = {"args": args, **rec, **na_counters(err), "stdout_lines": out.count(b"\n")}
     return rec, out
 
 
@@ -60,10 +35,6 @@ def store_size(store):
     return out
 
 
-def emit(obj):
-    print(json.dumps(obj), flush=True)
-
-
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin", required=True)
@@ -76,13 +47,6 @@ def main():
     ap.add_argument("--work", default=tempfile.gettempdir())
     a = ap.parse_args()
     bin = os.path.abspath(a.bin)
-    wrap = os.path.join(a.work, "rss-wrap")
-    with open(wrap, "w") as f:
-        # GNU time prints the peak RSS of the command, children included, in KB.
-        f.write('#!/bin/sh\nexec /usr/bin/time -f "maxrss_kb %%M" "%s" "$@"\n' % bin)
-    os.chmod(wrap, 0o755)
-    if sys.platform.startswith("linux") and os.path.exists("/usr/bin/time"):
-        bin = wrap
 
     def store(tag):
         path = os.path.join(a.work, f"store-{a.name}-{tag}")
