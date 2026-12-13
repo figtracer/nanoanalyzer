@@ -117,6 +117,8 @@ pub const DOC_FILE: u16 = 4096;
 pub const PROC_MACRO: u16 = 8192;
 /// `#[cfg(test)]`: only tests build the unit.
 pub const CFG_TEST: u16 = 16384;
+/// A macro that other crates may call: a `#[macro_export]` `macro_rules!`, or a `macro`.
+pub const EXPORTED_MACRO: u16 = 32768;
 /// A macro definition or call with `impl` in its tokens: it may implement a trait.
 pub const HAS_IMPL: u16 = 1024;
 /// A macro definition that declares an item named by an argument: `fn $name`.
@@ -817,6 +819,9 @@ impl Build {
         if matches!(kind, UnitKind::MacroDef | UnitKind::MacroCall) {
             unit.body = start;
         }
+        if node.kind() == K::MACRO_DEF {
+            unit.flags |= EXPORTED_MACRO;
+        }
         self.out.units.push(unit);
         self.open.push(Open {
             unit: self.out.units.len() as u32 - 1,
@@ -944,6 +949,9 @@ impl Build {
             "proc_macro" | "proc_macro_attribute" | "proc_macro_derive"
         ) {
             self.flag(PROC_MACRO);
+        }
+        if path == "macro_export" {
+            self.flag(EXPORTED_MACRO);
         }
         match kind {
             Attr::Inert | Attr::Cfg => {}

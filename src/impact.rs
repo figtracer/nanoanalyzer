@@ -1358,11 +1358,11 @@ impl<'a> Walk<'a> {
                         continue;
                     }
                     // A name with no exact answer can be the unit's only where the
-                    // unit's crate is visible, unless macro rules name it, which expand in
-                    // the crates that call them.
+                    // unit's crate is visible, unless an exported macro names it, which
+                    // expands in the crates that call it.
                     let pred_file = side.place(occ.pred).0;
                     let visible = exact
-                        || side.unit(occ.pred).kind == UnitKind::MacroDef
+                        || side.unit(occ.pred).flags & marks::EXPORTED_MACRO != 0
                         || side.can_name(pred_file, file);
                     if !visible || !self.admits(occ.target, unit, own) {
                         continue;

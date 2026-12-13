@@ -688,3 +688,44 @@ pub fn helper(_: TokenStream) -> TokenStream {
     let lines = cargo_lines(&repo);
     assert!(lines.contains(&"cargo test -p u".to_string()), "{lines:?}");
 }
+
+#[test]
+fn a_macro_names_items_only_in_the_crates_that_can_call_it() {
+    let pkg = |n: &str, deps: &str| {
+        format!("[package]\nname = \"{n}\"\nedition = \"2021\"\n[dependencies]\n{deps}")
+    };
+    let (a, b, c) = (
+        pkg("a", ""),
+        pkg("b", ""),
+        pkg("c", "a = { path = \"../a\" }\nb = { path = \"../b\" }\n"),
+    );
+    // `a` cannot see `b`: its own macro names no item of `b`. Its exported macro expands
+    // in `c`, which can.
+    let a_lib = "
+#[macro_export]
+macro_rules! call { () => { helper() } }
+#[cfg(test)]
+mod tests {
+    macro_rules! local { () => { helper() } }
+    fn helper() -> u32 { 1 }
+    #[test]
+    fn t() { assert_eq!(local!(), 1); }
+}
+";
+    let c_lib = "use b::helper;\n#[test]\nfn exported() { assert_eq!(a::call!(), 1); }\n";
+    let files = [
+        (
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"a\", \"b\", \"c\"]\n",
+        ),
+        ("a/Cargo.toml", a.as_str()),
+        ("a/src/lib.rs", a_lib),
+        ("b/Cargo.toml", b.as_str()),
+        ("b/src/lib.rs", "pub fn helper() -> u32 { 1 }\n"),
+        ("c/Cargo.toml", c.as_str()),
+        ("c/src/lib.rs", c_lib),
+    ];
+    let repo = Repo::new(&files);
+    repo.commit(&[("b/src/lib.rs", "pub fn helper() -> u32 { 2 }\n")]);
+    assert_eq!(cargo_lines(&repo), ["cargo test -p c --lib -- 'exported'"]);
+}
