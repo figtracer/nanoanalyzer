@@ -1,0 +1,49 @@
+name: proof
+on:
+  push:
+    branches: ['proof/**']
+permissions:
+  contents: read
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal -c rustfmt,clippy && rustc -vV && git --version && uname -a && nproc
+      - run: cargo fmt --all --check && cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+  repro:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {rev: '177b6c4', file: index, test: rename_pairing_holds_candidates_linear_in_the_files, want: fail}
+          - {rev: '76036d8', file: index, test: cold_item_diff_parses_only_the_changed_files, want: fail}
+          - {rev: '770105c', file: index, test: a_parsed_outline_is_not_read_back_from_the_store, want: fail}
+          - {rev: 'HEAD', file: index, test: rename_pairing_holds_candidates_linear_in_the_files, want: pass}
+          - {rev: 'HEAD', file: itemdiff, test: rename_pairing_equals_the_greedy_over_all_candidates, want: pass}
+          - {rev: 'HEAD', file: index, test: cold_item_diff_parses_only_the_changed_files, want: pass}
+          - {rev: 'HEAD', file: index, test: a_parsed_outline_is_not_read_back_from_the_store, want: pass}
+          - {rev: 'HEAD', file: index, test: parsing_in_several_processes_gives_the_records_of_a_serial_parse, want: pass}
+          - {rev: 'HEAD', file: index, test: checking_for_a_record_does_not_read_it, want: pass}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - run: rustup toolchain install stable --profile minimal && rustc -vV
+      - name: ${{ matrix.test }} at ${{ matrix.rev }}
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/t" "${{ matrix.rev }}"
+          git -C "$RUNNER_TEMP/t" log -1 --format='%H %s'
+          cd "$RUNNER_TEMP/t"
+          set +e
+          cargo test --locked --test ${{ matrix.file }} ${{ matrix.test }} 2>&1 | grep -E 'panicked|left:|right:|held|store reads|derive:|^test |test result'
+          code=${PIPESTATUS[0]}
+          echo "cargo test exit $code"
+          case "${{ matrix.want }}" in
+            pass) test $code = 0 ;;
+            *) test $code != 0 ;;
+          esac
