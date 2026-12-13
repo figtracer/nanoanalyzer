@@ -16,9 +16,9 @@ Local runs: macOS 26.5 (arm64). Linux runs: GitHub Actions `ubuntu-latest` (Ubun
 
 | id | defect | test | test-only commit | fix commit |
 | --- | --- | --- | --- | --- |
-| na-scale-1 | `item-diff` held one candidate pair for every removed and every added file that share half of the removed file's item names, then sorted them all: quadratic memory. Test programs that hold only `fn main` all share it, so a long range that moves 1000 such files held 1,000,000 pairs | `rename_pairing_holds_candidates_linear_in_the_files` (index) | 677e223 | e5cc4aa |
-| na-scale-2 | `item-diff` derived the full symbol trees of both revisions, so from an empty store a one-file diff parsed every file of the repository (201 blobs for a 200-file repo; 1963 for reth `HEAD~100..HEAD`) | `cold_item_diff_parses_only_the_changed_files` (index) | 1f86d76 | c0c6c73 |
-| na-scale-3 | a file parsed for a query was looked up in the store twice and its record read back right after it was written: per parsed file 2 misses, 1 write and 1 read, where 1 miss and 1 write do | `a_parsed_outline_is_not_read_back_from_the_store` (index) | d260acd | 27b6186 |
+| na-scale-1 | `item-diff` held one candidate pair for every removed and every added file that share half of the removed file's item names, then sorted them all: quadratic memory. Test programs that hold only `fn main` all share it, so a long range that moves 1000 such files held 1,000,000 pairs | `rename_pairing_holds_candidates_linear_in_the_files` (index) | 177b6c4 | bfc7800 |
+| na-scale-2 | `item-diff` derived the full symbol trees of both revisions, so from an empty store a one-file diff parsed every file of the repository (201 blobs for a 200-file repo; 1963 for reth `HEAD~100..HEAD`) | `cold_item_diff_parses_only_the_changed_files` (index) | 76036d8 | 331e3a6 |
+| na-scale-3 | a file parsed for a query was looked up in the store twice and its record read back right after it was written: per parsed file 2 misses, 1 write and 1 read, where 1 miss and 1 write do | `a_parsed_outline_is_not_read_back_from_the_store` (index) | 770105c | 1ed4328 |
 
 No stored record changed, so `INDEX_VERSION` stays 26.
 
@@ -33,14 +33,14 @@ most pairs held at once.
 cargo test --locked --test index rename_pairing_holds_candidates_linear_in_the_files
 ```
 
-At 677e223 (test only):
+At 177b6c4 (test only):
 
 ```
 held 1000000 candidate pairs for 1000 renamed files
 test result: FAILED. 0 passed; 1 failed
 ```
 
-At e5cc4aa it passes. The fix keys every file's item names by index into one sorted list,
+At bfc7800 it passes. The fix keys every file's item names by index into one sorted list,
 keeps for each removed file a list of at most 64 best candidates among the unpaired added
 files, and a heap of each list's head. A head whose added file has paired moves to the next
 entry; an exhausted list that was cut is computed again. The next valid head is always the
@@ -58,7 +58,7 @@ candidates per removed file.
 cargo test --locked --test index cold_item_diff_parses_only_the_changed_files
 ```
 
-At 1f86d76 (test only), a 200-file repository with one edited file:
+At 76036d8 (test only), a 200-file repository with one edited file:
 
 ```
 assertion `left == right` failed: diff: nodes read 6, outlines read 2
@@ -67,11 +67,11 @@ derive: blobs parsed 201, reused 19; nodes built 15, reused 9
  right: "2"
 ```
 
-At c0c6c73 it passes: blobs parsed 2. `item-diff` no longer derives symbol trees. It walks the
+At 331e3a6 it passes: blobs parsed 2. `item-diff` no longer derives symbol trees. It walks the
 two git trees, skips every subtree and file with the same git id on both sides, and reads the
 outlines of the `.rs` files that differ. Git ids are content hashes, so the skip is exact. The
 output does not change: the item-diff scorer stays at precision, recall, op and change-type
-accuracy 1.0000 on its 35 commits. Its cost counters moved (baseline updated in c0c6c73):
+accuracy 1.0000 on its 35 commits. Its cost counters moved (baseline updated in 331e3a6):
 `blobs_reused`, `nodes_built` and `nodes_reused` are 0, since nothing is derived, and
 `nodes_read` now counts git trees, which also differ for changes to other files (1232 in all).
 A file whose blob changed but whose outline did not, as after a comment edit, is now read
@@ -84,21 +84,21 @@ derives its revision itself, from the outlines that `item-diff` stored.
 cargo test --locked --test index a_parsed_outline_is_not_read_back_from_the_store
 ```
 
-At d260acd (test only), a one-file `item-diff` from an empty store:
+At 770105c (test only), a one-file `item-diff` from an empty store:
 
 ```
 store reads 2 (148 bytes), misses 4, writes 2 (148 bytes)
 test result: FAILED. 0 passed; 1 failed
 ```
 
-At 27b6186 it passes: `store reads 0 (0 bytes), misses 2, writes 2`. `Index::outline` looked
+At 1ed4328 it passes: `store reads 0 (0 bytes), misses 2, writes 2`. `Index::outline` looked
 the record up, then `derive_blob` looked it up again, parsed, wrote it, and `outline` read it
 back. Now one function parses, stores and returns the record and its outline.
 
 ## Parsing in several processes
 
 Not a defect: a cold derivation parsed one file at a time in one parse process, so a cold
-`index` used one CPU. d89df6b lists the blobs the walk will parse, splits them up front into
+`index` used one CPU. 26d6dfb lists the blobs the walk will parse, splits them up front into
 one contiguous slice per CPU (at most 8), and parses each slice in its own parse process on
 its own thread; the threads share nothing and are joined before anything is stored. The
 outlines wait in memory until the walk stores them, so the records and the `derive` counters
