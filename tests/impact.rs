@@ -188,7 +188,7 @@ fn unrelated() {}
 }
 
 #[test]
-fn manifests_build_scripts_and_data_files_select_whole_packages() {
+fn manifests_and_build_scripts_select_whole_packages() {
     let two = "[workspace]\nmembers = [\"a\", \"b\", \"c\"]\n";
     let pkg = |n: &str, dep: &str| {
         format!("[package]\nname = \"{n}\"\nedition = \"2021\"\n[dependencies]\n{dep}")
@@ -215,7 +215,6 @@ fn manifests_build_scripts_and_data_files_select_whole_packages() {
     for change in [
         ("a/Cargo.toml", format!("{a}\n[features]\nf = []\n")),
         ("a/build.rs", "fn main() { println!(\"x\"); }\n".to_string()),
-        ("a/src/x.txt", "two".to_string()),
     ] {
         let repo = Repo::new(&files);
         repo.commit(&[(change.0, &change.1)]);
@@ -338,7 +337,7 @@ fn packages_outside_the_root_workspace_are_not_selected() {
 
 #[test]
 fn files_that_no_code_names_select_nothing() {
-    let lib = "pub fn x() -> &'static str { include_str!(\"../data/used.txt\") }\n";
+    let lib = "pub fn x() -> &'static str { include_str!(\"../data/used.txt\") }\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() { super::x(); }\n}\n";
     let files = [
         ("Cargo.toml", MANIFEST),
         ("src/lib.rs", lib),
@@ -350,7 +349,7 @@ fn files_that_no_code_names_select_nothing() {
     for (path, want) in [
         ("AGENTS.md", vec![]),
         (".github/workflows/ci.yml", vec![]),
-        ("data/used.txt", vec!["cargo test -p k"]),
+        ("data/used.txt", vec!["cargo test -p k --lib -- 'tests::t'"]),
         (".env", vec!["cargo test -p k"]),
     ] {
         let repo = Repo::new(&files);
@@ -465,4 +464,56 @@ fn a_doc_test_from_an_included_file_is_selected_with_its_item() {
     let repo = Repo::new(&files);
     repo.commit(&[("src/lib.rs", &lib.replace("{ 1 }", "{ 1 + 0 }"))]);
     assert_eq!(cargo_lines(&repo), ["cargo test -p k --doc -- 'a'"]);
+}
+
+#[test]
+fn a_changed_file_selects_the_units_whose_strings_name_it() {
+    let lib = "
+pub fn a() -> u32 { 1 }
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn reads() { assert!(!include_str!(\"../data/x.txt\").is_empty()); }
+    #[test]
+    fn other() { assert_eq!(super::a(), 1); }
+}
+";
+    let workspace = "[workspace]\nmembers = [\"k\"]\n";
+    let files = [
+        ("Cargo.toml", workspace),
+        ("k/Cargo.toml", MANIFEST),
+        ("k/src/lib.rs", lib),
+        ("k/data/x.txt", "a"),
+        ("k/CHANGELOG.md", "a"),
+    ];
+    // The directory of the package, `k`, is in every file; only the file's name counts.
+    for (path, want) in [
+        ("k/data/x.txt", vec!["cargo test -p k --lib -- 'tests::reads'"]),
+        ("k/CHANGELOG.md", vec![]),
+    ] {
+        let repo = Repo::new(&files);
+        repo.commit(&[(path, "b")]);
+        assert_eq!(cargo_lines(&repo), want, "{path}");
+    }
+}
+
+#[test]
+fn a_file_in_no_crate_selects_the_tests_that_name_it() {
+    let lib = "pub fn a() -> u32 { 1 }\npub fn b() -> u32 { 2 }\n#[test]\nfn uses_b() { assert_eq!(b(), 2); }\n";
+    let ui = "#[test]\nfn ui() { let _ = \"tests/ui/*.rs\"; }\n";
+    let case = "fn main() { assert_eq!(k::a(), 1); }\n";
+    let files = [
+        ("Cargo.toml", MANIFEST),
+        ("src/lib.rs", lib),
+        ("tests/ui.rs", ui),
+        ("tests/ui/case.rs", case),
+    ];
+    // A change that the compile-test case uses selects the test that compiles it.
+    let repo = Repo::new(&files);
+    repo.commit(&[("src/lib.rs", &lib.replace("{ 1 }", "{ 3 }"))]);
+    assert_eq!(cargo_lines(&repo), ["cargo test -p k --test ui -- 'ui'"]);
+    // So does a change of the case.
+    let repo = Repo::new(&files);
+    repo.commit(&[("tests/ui/case.rs", "fn main() {}\n")]);
+    assert_eq!(cargo_lines(&repo), ["cargo test -p k --test ui -- 'ui'"]);
 }
