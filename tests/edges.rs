@@ -1478,8 +1478,5 @@ fn a_trait_out_of_scope_gives_no_method() {
          fn f(o: Outer) { o.m(); }\n\
          mod inside { use super::t::Te; fn g(o: super::Outer) { o.m(); } }\n",
     );
-    assert_eq!(
-        calls(&w, "m"),
-        ["unknown: method call", "k::t::Outer::m"]
-    );
+    assert_eq!(calls(&w, "m"), ["unknown: method call", "k::t::Outer::m"]);
 }

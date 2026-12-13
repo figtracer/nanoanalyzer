@@ -448,6 +448,29 @@ const SELFLESS_TRAITS: [&str; 16] = [
     "UnwindSafe",
 ];
 
+/// The traits of the standard library that the prelude of every edition brings in scope.
+const PRELUDE_TRAITS: [&str; 19] = [
+    "AsMut",
+    "AsRef",
+    "Clone",
+    "Copy",
+    "Default",
+    "DoubleEndedIterator",
+    "Drop",
+    "Eq",
+    "ExactSizeIterator",
+    "Extend",
+    "Fn",
+    "FnMut",
+    "FnOnce",
+    "Into",
+    "IntoIterator",
+    "Iterator",
+    "Ord",
+    "PartialEq",
+    "PartialOrd",
+];
+
 /// Whether the trait `t` of the standard library is known to have no method `name`.
 fn std_lacks(t: &str, name: &str) -> bool {
     let known = SELFLESS_TRAITS.contains(&t) || STD_METHODS.iter().any(|m| m.1 == t);
@@ -2089,15 +2112,19 @@ impl<'w> Resolver<'w> {
         match site.recv {
             Recv::Expr(e) if depth <= MAX_TYPE_DEPTH => {
                 let recv = self.eval_expr(module, site.within, e, depth + 1);
-                self.method_on(recv, name, depth + 1)
+                let place = Place {
+                    module,
+                    scope: site.scope,
+                };
+                self.method_on(place, recv, name, depth + 1)
             }
             _ => (Outcome::Unknown(Reason::Method), Type::UNKNOWN),
         }
     }
 
-    /// The method `name` of a value of type `t`: inherent, then of a trait impl, then of
-    /// what the type dereferences to.
-    fn method_on(&self, mut t: Type, name: &str, depth: u32) -> (Outcome, Type) {
+    /// The method `name` of a value of type `t` at `place`: inherent, then of a trait impl,
+    /// then of what the type dereferences to.
+    fn method_on(&self, place: Place, mut t: Type, name: &str, depth: u32) -> (Outcome, Type) {
         let unknown = (Outcome::Unknown(Reason::Method), Type::UNKNOWN);
         let open = |names: &[String]| names.binary_search_by(|n| n.as_str().cmp(name)).is_ok();
         // How many references the receiver is behind, at most.
@@ -2146,6 +2173,7 @@ impl<'w> Resolver<'w> {
                     if self.has_twin(m)
                         || self.yields(m, refs)
                         || self.outrun(id, m, name)
+                        || self.unscoped(place, id, m, name)
                         || open(self.loose_methods) =>
                 {
                     return unknown;
@@ -2324,6 +2352,40 @@ impl<'w> Resolver<'w> {
         let facts = self.facts(m.file);
         let own = 1 << facts.self_kind(&facts.defs[m.def as usize]) as u8;
         self.given_selves(ty, name) & !own != 0
+    }
+
+    /// Whether the method `m` of a trait impl for the type `ty` may not be the one at
+    /// `place`: its trait may be out of scope there, and the type has another method of the
+    /// name, through `Deref` or from the standard library.
+    fn unscoped(&self, place: Place, ty: DefId, m: DefId, name: &str) -> bool {
+        let facts = self.facts(m.file);
+        let owner = facts.defs[m.def as usize].owner;
+        let Some(row) = self
+            .impls_of(ty)
+            .find(|r| r.has_trait && (r.file, r.owner) == (m.file, owner))
+        else {
+            return false;
+        };
+        let Some(last) = facts.segs(facts.owners[owner as usize].trait_path).last() else {
+            return true;
+        };
+        let trait_name = facts.name(last.name);
+        let mut guard = Guard::default();
+        let in_scope = match (
+            row.trait_,
+            self.in_scopes(place, trait_name, Ns::Type, &mut guard),
+        ) {
+            (NO_DEF, _) if PRELUDE_TRAITS.contains(&trait_name) => true,
+            (NO_DEF, Step::External(Ext::Std | Ext::Dep)) => true,
+            (id, Step::Def(found, _)) => id == found,
+            _ => false,
+        };
+        let other = std_selves(name, |t| {
+            t != trait_name
+                && (GIVEN_TRAITS.contains(&t)
+                    || self.impls_of(ty).any(|r| self.outer_trait(r) == Some(t)))
+        });
+        !in_scope && (other != 0 || self.deref_impls(ty).next().is_some())
     }
 
     /// Whether a macro call of the function's file may declare a function of its name: in
