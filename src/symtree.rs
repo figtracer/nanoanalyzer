@@ -8,7 +8,10 @@
 //! node's filters, derivation needs the exact name sets of its subdirectories, so each node has
 //! a [`Names`] record beside it.
 
-use std::{collections::BTreeSet, io};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+};
 
 use crate::{
     codec::{Reader, Writer},
@@ -251,6 +254,14 @@ pub struct Index<S> {
     prefetched: BTreeSet<ObjectId>,
     /// Where files are parsed: in a child process if set, else in this process.
     worker: Option<Worker>,
+    /// Indexed entries of the trees that [`Index::needed_blobs`] read, until the derivation
+    /// that follows takes them, so that each tree is read from the source once.
+    trees: BTreeMap<ObjectId, Vec<TreeEntry>>,
+    /// Outlines that [`Index::parse_ahead`] parsed, by blob, until the derivation that
+    /// follows stores them.
+    ahead: BTreeMap<ObjectId, Vec<u8>>,
+    /// Parse processes started by [`Index::parse_ahead`].
+    ahead_processes: u64,
 }
 
 impl<S: ObjectSource> Index<S> {
@@ -262,6 +273,9 @@ impl<S: ObjectSource> Index<S> {
             reads: Reads::default(),
             roots: Vec::new(),
             prefetched: BTreeSet::new(),
+            trees: BTreeMap::new(),
+            ahead: BTreeMap::new(),
+            ahead_processes: 0,
             worker: None,
         }
     }
@@ -274,15 +288,111 @@ impl<S: ObjectSource> Index<S> {
 
     /// The parse processes started so far, if files are parsed in a child process.
     pub fn parse_processes(&self) -> u64 {
-        self.worker.as_ref().map_or(0, Worker::processes_started)
+        self.ahead_processes + self.worker.as_ref().map_or(0, Worker::processes_started)
     }
 
     /// Derives the symbol tree for `tree` and returns its root digest. Only trees and blobs
     /// missing from the store are read and parsed.
     pub fn derive(&mut self, tree: &str) -> io::Result<Digest> {
         self.add_root(tree);
-        self.prefetch_tree(tree)?;
-        Ok(self.derive_tree(tree, false, 0)?.0)
+        if let Some(bytes) = self.stored_node(tree)? {
+            return Ok(digest(&bytes));
+        }
+        let blobs = self.tree_blobs(tree)?;
+        if self.source.partial() {
+            self.source.prefetch(&[tree.to_string()], &blobs)?;
+        }
+        self.parse_ahead(&blobs)?;
+        let derived = self.derive_tree(tree, false, 0);
+        self.trees.clear();
+        self.ahead.clear();
+        Ok(derived?.0)
+    }
+
+    /// The `.rs` blobs that deriving `tree` will parse, sorted and without duplicates.
+    fn tree_blobs(&mut self, tree: &str) -> io::Result<Vec<ObjectId>> {
+        let mut blobs = Vec::new();
+        self.needed_blobs(tree, false, &mut blobs, 0)?;
+        blobs.sort_unstable();
+        blobs.dedup();
+        Ok(blobs)
+    }
+
+    /// Parses `blobs` in several child processes at once and keeps their outlines in
+    /// [`Index::ahead`], where the derivation that follows takes them. Only when files are parsed in a
+    /// child process. The blobs are split up front into one contiguous slice per process, by
+    /// size, and each process parses its slice on a thread of its own; nothing is shared
+    /// until the threads are joined. A file that fails is left out: the derivation parses it
+    /// again and reports it with its path.
+    fn parse_ahead(&mut self, blobs: &[ObjectId]) -> io::Result<()> {
+        let processes = std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .min(MAX_PARSE_PROCESSES);
+        if self.worker.is_none() || processes < 2 || blobs.len() < 2 {
+            return Ok(());
+        }
+        for batch in blobs.chunks(PARSE_AHEAD_BATCH) {
+            let mut sources = Vec::with_capacity(batch.len());
+            for id in batch {
+                sources.push(self.source.blob(id)?);
+            }
+            let total: usize = sources.iter().map(Vec::len).sum();
+            let share = total.div_ceil(processes).max(1);
+            // Contiguous slices of about `share` bytes each.
+            let mut slices = Vec::new();
+            let (mut start, mut size) = (0, 0);
+            for (i, src) in sources.iter().enumerate() {
+                size += src.len();
+                if size >= share || i + 1 == sources.len() {
+                    slices.push(&sources[start..=i]);
+                    (start, size) = (i + 1, 0);
+                }
+            }
+            let parsed: Vec<(Vec<io::Result<Vec<u8>>>, u64)> = std::thread::scope(|s| {
+                let threads: Vec<_> = slices
+                    .iter()
+                    .map(|slice| {
+                        s.spawn(move || {
+                            let mut w = Worker::new();
+                            let out = slice.iter().map(|src| w.outline(src)).collect();
+                            (out, w.processes_started())
+                        })
+                    })
+                    .collect();
+                threads
+                    .into_iter()
+                    .map(|t| t.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
+                    .collect()
+            });
+            for (id, outline) in batch.iter().zip(parsed.iter().flat_map(|(o, _)| o)) {
+                if let Ok(bytes) = outline {
+                    self.ahead.insert(id.clone(), bytes.clone());
+                }
+            }
+            self.ahead_processes += parsed.iter().map(|(_, n)| n).sum::<u64>();
+        }
+        Ok(())
+    }
+
+    /// The stored node of `tree`, counted as reused.
+    fn stored_node(&mut self, tree: &str) -> io::Result<Option<Vec<u8>>> {
+        let bytes = self.store.get(Space::Symtree, tree)?;
+        self.stats.nodes_reused += u64::from(bytes.is_some());
+        Ok(bytes)
+    }
+
+    /// The indexed entries of a tree: from [`Index::trees`] if a walk read them, else from the
+    /// source.
+    fn tree_entries(&mut self, tree: &str) -> io::Result<Vec<TreeEntry>> {
+        match self.trees.remove(tree) {
+            Some(entries) => Ok(entries),
+            None => Ok(self
+                .source
+                .tree(tree)?
+                .into_iter()
+                .filter(indexed)
+                .collect()),
+        }
     }
 
     /// Notes a tree that queries read from without deriving it, such as `item-diff`, so that a
@@ -296,10 +406,7 @@ impl<S: ObjectSource> Index<S> {
     /// In a partial clone, fetches in one round trip the blobs that deriving `tree` will parse.
     fn prefetch_tree(&mut self, tree: &str) -> io::Result<()> {
         if self.source.partial() {
-            let mut blobs = Vec::new();
-            self.needed_blobs(tree, false, &mut blobs, 0)?;
-            blobs.sort_unstable();
-            blobs.dedup();
+            let blobs = self.tree_blobs(tree)?;
             self.source.prefetch(&[tree.to_string()], &blobs)?;
         }
         Ok(())
@@ -345,13 +452,17 @@ impl<S: ObjectSource> Index<S> {
         {
             return Ok(());
         }
-        for e in self.source.tree(tree)?.into_iter().filter(indexed) {
+        let entries = self.tree_entries(tree)?;
+        for e in &entries {
             match e.kind {
                 EntryKind::Tree => self.needed_blobs(&e.id, true, out, deeper(depth)?)?,
-                EntryKind::Blob if !self.store.contains(Space::Outline, &e.id) => out.push(e.id),
+                EntryKind::Blob if !self.store.contains(Space::Outline, &e.id) => {
+                    out.push(e.id.clone())
+                }
                 EntryKind::Blob => {}
             }
         }
+        self.trees.insert(tree.to_string(), entries);
         Ok(())
     }
 
@@ -363,8 +474,7 @@ impl<S: ObjectSource> Index<S> {
         want_names: bool,
         depth: usize,
     ) -> io::Result<(Digest, bool, Option<Names>)> {
-        if let Some(bytes) = self.store.get(Space::Symtree, tree)? {
-            self.stats.nodes_reused += 1;
+        if let Some(bytes) = self.stored_node(tree)? {
             let node = Node::decode(&bytes)?;
             let names = if want_names {
                 Some(self.tree_names(tree, &node, depth)?)
@@ -375,7 +485,7 @@ impl<S: ObjectSource> Index<S> {
         }
         let mut node = Node::default();
         let mut all = Names::default();
-        for e in self.source.tree(tree)?.into_iter().filter(indexed) {
+        for e in self.tree_entries(tree)? {
             let (digest, names) = match e.kind {
                 EntryKind::Tree => {
                     let below = deeper(depth)?;
@@ -444,18 +554,12 @@ impl<S: ObjectSource> Index<S> {
     /// Parses a blob whose outline is not in the store, and stores the outline. Returns the
     /// record and the outline, so the caller need not read the record back.
     fn parse_blob(&mut self, blob: &str) -> io::Result<(Vec<u8>, Outline)> {
-        let source = self.source.blob(blob)?;
-        let (bytes, outline) = match &mut self.worker {
-            Some(w) => {
-                let bytes = w.outline(&source)?;
-                let outline = Outline::decode(&bytes)?;
-                (bytes, outline)
-            }
-            None => {
-                let outline = outline::parse(&source)?;
-                (outline.encode(), outline)
-            }
+        let bytes = match (self.ahead.remove(blob), &mut self.worker) {
+            (Some(bytes), _) => bytes,
+            (None, Some(w)) => w.outline(&self.source.blob(blob)?)?,
+            (None, None) => outline::parse(&self.source.blob(blob)?)?.encode(),
         };
+        let outline = Outline::decode(&bytes)?;
         self.store.put(Space::Outline, blob, &bytes)?;
         self.stats.blobs_parsed += 1;
         Ok((bytes, outline))
@@ -557,6 +661,12 @@ impl<S: ObjectSource> Index<S> {
         Ok(None)
     }
 }
+
+/// The most parse processes that [`Index::parse_ahead`] runs at once.
+const MAX_PARSE_PROCESSES: usize = 8;
+
+/// The most blobs that [`Index::parse_ahead`] holds in memory at once.
+const PARSE_AHEAD_BATCH: usize = 4096;
 
 /// Whether a tree entry is indexed: a subdirectory or a `.rs` file.
 pub fn indexed(e: &TreeEntry) -> bool {

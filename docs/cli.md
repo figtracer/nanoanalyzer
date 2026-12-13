@@ -38,7 +38,8 @@ Git objects are the trees and blobs read through `git cat-file`. Parse processes
 children started to parse files: one for the first file, and one more after each that died.
 `item-diff` prints a second line, `counters: rename candidates held N`: the most pairs of a
 removed and an added file that it held at once to pair renamed files.
-For the same store contents and arguments, every number is the same on every run.
+For the same store contents and arguments, every number is the same on every run, except
+the parse processes: a cold derivation parses in one process per CPU, at most 8.
 
 `--format json` prints one JSON object on one line for `index`, `defs`, `refs`, `item-diff` and
 `swarm`.

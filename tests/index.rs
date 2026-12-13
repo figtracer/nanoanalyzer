@@ -1974,13 +1974,19 @@ fn rename_pairing_holds_candidates_linear_in_the_files() {
     let repo = Repo::new();
     let store = TempDir::new().unwrap();
     for i in 0..N {
-        repo.write(&format!("old/t{i}.rs"), &format!("fn main() {{ let x = {i}; }}\n"));
+        repo.write(
+            &format!("old/t{i}.rs"),
+            &format!("fn main() {{ let x = {i}; }}\n"),
+        );
     }
     let t1 = repo.commit();
     for i in 0..N {
         repo.remove(&format!("old/t{i}.rs"));
         // Moved and edited: no blob pairs by content.
-        repo.write(&format!("new/t{i}.rs"), &format!("fn main() {{ let y = {i}; }}\n"));
+        repo.write(
+            &format!("new/t{i}.rs"),
+            &format!("fn main() {{ let y = {i}; }}\n"),
+        );
     }
     let t2 = repo.commit();
     let mut ix = repo.index(store.path());
@@ -2008,7 +2014,10 @@ fn cold_item_diff_parses_only_the_changed_files() {
     let repo = Repo::new();
     let store = TempDir::new().unwrap();
     for i in 0..FILES {
-        repo.write(&format!("src/m{}/f{i}.rs", i % 10), &format!("pub fn f{i}() {{}}\n"));
+        repo.write(
+            &format!("src/m{}/f{i}.rs", i % 10),
+            &format!("pub fn f{i}() {{}}\n"),
+        );
     }
     repo.commit();
     repo.write("src/m7/f7.rs", "pub fn f7() { g(); }\n");
@@ -2063,4 +2072,66 @@ fn a_parsed_outline_is_not_read_back_from_the_store() {
         io.starts_with("0 (0 bytes), misses 2, writes 2 "),
         "store reads {io}"
     );
+}
+
+/// The CLI parses the files of a cold derivation in several processes at once. Its records are
+/// byte-identical to those of a derivation that parses each file in this process, one after
+/// another, and its work counters are the same.
+#[test]
+fn parsing_in_several_processes_gives_the_records_of_a_serial_parse() {
+    let repo = Repo::new();
+    for i in 0..40 {
+        repo.write(
+            &format!("crates/c{}/src/f{i}.rs", i % 4),
+            &format!("//! File {i}.\nuse std::fmt;\npub struct S{i};\nimpl S{i} {{ pub fn new() -> Self {{ S{i} }} }}\nmacro_rules! m{i} {{ () => {{ fn g{i}() {{}} }} }}\nm{i}!();\n"),
+        );
+    }
+    let tree = repo.commit();
+    let (serial, parallel) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let mut ix = repo.index(serial.path());
+    ix.derive(&tree).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_nanoanalyzer"))
+        .arg("-C")
+        .arg(repo.path())
+        .args(["--stats", "index", "HEAD"])
+        .env("NANOANALYZER_STORE", parallel.path())
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("derive: blobs parsed 40, reused 0; nodes built 10, reused 0"),
+        "{err}"
+    );
+    assert_eq!(
+        ix.stats,
+        Stats {
+            blobs_parsed: 40,
+            blobs_reused: 0,
+            nodes_built: 10,
+            nodes_reused: 0
+        }
+    );
+    let files = |root: &Path| {
+        let mut out = Vec::new();
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            for e in fs::read_dir(&dir).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else {
+                    out.push((
+                        p.strip_prefix(root).unwrap().to_path_buf(),
+                        fs::read(&p).unwrap(),
+                    ));
+                }
+            }
+        }
+        out.sort();
+        out
+    };
+    let (a, b) = (files(serial.path()), files(parallel.path()));
+    assert_eq!(a.len(), 40 + 2 * 10);
+    assert!(a == b, "the stores differ");
 }

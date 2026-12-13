@@ -200,6 +200,15 @@ Limits of `swarm`:
   reth (1400 files) 3 to 4% more CPU time and 4 to 5% more wall time; a command that parses
   nothing starts no child. The library's `outline::parse` still parses in the calling
   process.
+- A derivation that has more than one file to parse parses them first in several children at
+  once: one per CPU, at most 8 (`MAX_PARSE_PROCESSES`). It lists the files that the walk will
+  parse, reads their blobs in batches of 4096, splits each batch up front into one contiguous
+  slice per child, of about equal size, and joins the threads that drive the children before
+  it stores anything. The outlines stay in memory until the walk stores them, so the records
+  and the counters are the ones of a serial parse, except the number of parse processes,
+  which depends on the CPUs. A file that fails there is parsed again in the walk, which
+  reports it with its path. The outlines of a whole derivation are held at once: for reth
+  about 14 MB.
 - In the child, each file is parsed on a thread with a 32 MB stack (`PARSE_STACK`). It holds
   parsing at the limit (up to 1.2 KB a level, 5 MB) and the macro matcher's step budget
   (about 28 MB in a test build, 12 MB in a release build). On Linux with glibc, all threads

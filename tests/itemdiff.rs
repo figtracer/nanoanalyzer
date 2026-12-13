@@ -1922,8 +1922,9 @@ fn rename_pairing_equals_the_greedy_over_all_candidates() {
                     if next(8) == 0 {
                         return None;
                     }
-                    let mut ks: Vec<u32> =
-                        (0..1 + next(4)).map(|_| next(u64::from(keys)) as u32).collect();
+                    let mut ks: Vec<u32> = (0..1 + next(4))
+                        .map(|_| next(u64::from(keys)) as u32)
+                        .collect();
                     ks.sort_unstable();
                     ks.dedup();
                     Some(ks)

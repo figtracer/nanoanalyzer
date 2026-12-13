@@ -780,7 +780,13 @@ fn pair_files(removed: &[Side], added: &[Side]) -> (Vec<(usize, usize, Option<u8
             .collect()
     }
     let (r_keys, a_keys) = (keys(removed, &r_used), keys(added, &a_used));
-    let mut all: Vec<ItemKey> = r_keys.iter().chain(&a_keys).flatten().flatten().copied().collect();
+    let mut all: Vec<ItemKey> = r_keys
+        .iter()
+        .chain(&a_keys)
+        .flatten()
+        .flatten()
+        .copied()
+        .collect();
     all.sort_unstable();
     all.dedup();
     let intern = |sets: Vec<Option<BTreeSet<ItemKey>>>| -> Vec<Option<Vec<u32>>> {
@@ -884,7 +890,9 @@ pub fn greedy_renames(
             held -= 1;
         }
         if c.best_last.is_empty() && c.cut {
-            let own = removed[r].as_deref().expect("a listed removed file has keys");
+            let own = removed[r]
+                .as_deref()
+                .expect("a listed removed file has keys");
             *c = list(r, own, &a_used);
             held += c.best_last.len() as u64;
             most = most.max(held);
@@ -1016,7 +1024,11 @@ fn diff_trees<S: ObjectSource>(
 }
 
 /// The indexed entries of a git tree, counted in [`ItemDiff::nodes_read`].
-fn tree<S: ObjectSource>(ix: &mut Index<S>, id: &str, d: &mut ItemDiff) -> io::Result<Vec<TreeEntry>> {
+fn tree<S: ObjectSource>(
+    ix: &mut Index<S>,
+    id: &str,
+    d: &mut ItemDiff,
+) -> io::Result<Vec<TreeEntry>> {
     d.nodes_read += 1;
     Ok(ix.source.tree(id)?.into_iter().filter(indexed).collect())
 }
