@@ -730,6 +730,46 @@ fn a_stmt_fragment_reads_let_types_and_items_as_rustc_does() {
 }
 
 #[test]
+fn the_type_after_as_ends_at_an_operator_after_a_whole_type() {
+    // After a whole type, such as `u8`, `[u8; 4]` or `Pair<A, B>`, a `&`, `&&`, `*` or `!` is
+    // an operator, not the start of a reference, pointer or never type, so a `<` after the
+    // next operand is a comparison. Each rule below is the one rustc 1.98 takes.
+    let rules = "macro_rules! m {\n    ($e:expr) => { pub struct One; };\n    \
+                 ($a:expr, $b:expr) => { pub struct Two; };\n}\n";
+    let one = [
+        "x as &dyn Tr<A, B>",
+        "x as *const Pair<A, B>",
+        "x as &'a mut Pair<A, B>",
+        "x as unsafe extern \"C\" fn(A, B) -> Pair<C, D>",
+        "x as for<'a> fn(&'a u8) -> Pair<A, B>",
+        "x as &dyn for<'a> Fn(&'a u8) -> Pair<A, B>",
+        "x as <T as Tr<A, B>>::Out",
+        "x as foo::Bar<A, B>::Out",
+        "x as u8 & y as Pair<A, B>",
+    ];
+    let two = [
+        "x as u8 & y < z, w",
+        "x as usize & mask < limit, y",
+        "x as u8 & !y < z, w",
+        "x as [u8; 4] && y << z, w",
+        "x as (A, B) & y < z, w",
+        "x as u8 * y < z, w",
+        "x as Pair<A, B> & y < z, w",
+        "x as u8 && b < c, d",
+        "x as ! & y < z, w",
+        "x as ! < z, w",
+        "*x as ! < *z, w",
+        "x as _ & y < z, w",
+        "x as Self & y < z, w",
+        "x as fn() -> u8 & y < z, w",
+        "x as u8 >> y < z, w",
+        "x as Box<T> < y, z",
+        "x as Vec<u8> << y, z",
+    ];
+    check_rules(rules, &one, &two);
+}
+
+#[test]
 fn a_macro_is_expanded_only_in_its_textual_scope() {
     // `m` is defined in `mod Foo` and is not visible in `impl Foo`, which only shares the name.
     let src = "mod Foo {\n    macro_rules! m { () => { fn invented() {} }; }\n}\n\
