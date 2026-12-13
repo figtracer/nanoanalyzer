@@ -1618,3 +1618,16 @@ fn a_standard_method_by_value_comes_before_one_of_an_impl_for_a_reference() {
     );
     assert_eq!(calls(&w, "count"), ["unknown: method call"]);
 }
+
+#[test]
+fn a_clone_of_a_type_that_is_not_clone_is_one_of_its_deref_target() {
+    // rustc: `H` is not `Clone`, so `h.clone()` and `b.clone()` clone the `A` that `H`
+    // dereferences to, and `.m()` is `A::m`.
+    let w = typed(
+        "pub struct H(pub A);\n\
+         impl std::ops::Deref for H { type Target = A; fn deref(&self) -> &A { &self.0 } }\n\
+         impl A { pub fn m(&self) {} }\nimpl H { pub fn m(&self) {} }\n\
+         fn f(b: Box<H>, h: H) { b.clone().m(); h.clone().m(); }\n",
+    );
+    assert_eq!(calls(&w, "m"), ["unknown: method call"; 2]);
+}
