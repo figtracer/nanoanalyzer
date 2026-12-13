@@ -1,0 +1,46 @@
+name: proof
+on:
+  push:
+    branches: ['proof/**']
+permissions:
+  contents: read
+jobs:
+  edges:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: stateless, url: 'https://github.com/paradigmxyz/stateless', sha: b7c14668085547113a2715979fc20300d26cdb3f, check: '', item: new}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal -c rust-analyzer,rust-src && rustup default stable && rustc -vV && rust-analyzer --version && uname -a && nproc && free -g
+      - run: cargo build --release --locked
+      - name: checkout ${{ matrix.name }}
+        run: |
+          git init -q "$RUNNER_TEMP/r" && cd "$RUNNER_TEMP/r"
+          git fetch -q --depth 1 "${{ matrix.url }}" "${{ matrix.sha }}" && git checkout -q FETCH_HEAD
+          git log -1 --format='%H %s'
+      - name: callers, cold and warm
+        env:
+          NANOANALYZER_STORE: ${{ runner.temp }}/store
+          NANOANALYZER_COUNTERS: '1'
+        run: |
+          for run in cold warm warm; do
+            echo "== $run"
+            /usr/bin/time -f '%e s wall, %M KB peak' target/release/nanoanalyzer -C "$RUNNER_TEMP/r" --stats callers HEAD "${{ matrix.item }}" 2>&1 >"$RUNNER_TEMP/callers.txt" | grep -E 'facts:|counters:|wall'
+          done
+          wc -l < "$RUNNER_TEMP/callers.txt"
+          du -sb "$RUNNER_TEMP"/store/*/*
+      - name: scip (all features)
+        run: |
+          cd "$RUNNER_TEMP/r"
+          echo '{"procMacro": {"enable": true}, "cargo": {"features": "all", "buildScripts": {"enable": true}}}' > "$RUNNER_TEMP/ra.json"
+          /usr/bin/time -v timeout 5400 rust-analyzer scip . --output "$RUNNER_TEMP/${{ matrix.name }}.scip" --config-path "$RUNNER_TEMP/ra.json" 2>&1 | tail -30
+          ls -l "$RUNNER_TEMP/${{ matrix.name }}.scip"
+          sha256sum "$RUNNER_TEMP/${{ matrix.name }}.scip"
+      - name: edges against SCIP
+        run: |
+          python3 bench/compare/edges.py --repo "$RUNNER_TEMP/r" --scip "$RUNNER_TEMP/${{ matrix.name }}.scip" --name "${{ matrix.name }}" ${{ matrix.check }} --wrong "$RUNNER_TEMP/wrong.json"
+          head -c 6000 "$RUNNER_TEMP/wrong.json"
