@@ -24,6 +24,10 @@ import benchlib  # noqa: E402
 from truth import TRUTH, pairs, replay  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+# Sets of classes whose flags the class table counts.
+COMBOS = (("same_item",), ("same_container",), ("same_use",), ("same_file",), ("semantic",),
+          ("same_item", "same_container"), ("same_item", "same_container", "same_use"),
+          ("same_item", "same_container", "same_use", "same_file"))
 BASELINE = os.path.join(HERE, "baseline.json")
 
 
@@ -60,6 +64,7 @@ def main():
          "clean_pairs": 0, "clean_pairs_flagged": 0, "clean_pairs_flagged_with_file": 0,
          "semantic_pairs": 0}
     per_pair = {}
+    conflict_keys = {f"{a} {b}" for a, b in truth}
     misses = []
     seconds = 0.0
     with benchlib.private_store() as store:
@@ -100,6 +105,13 @@ def main():
     print(f"with same-file:  recall {n['conflict_pairs_flagged_with_file']}/{n['conflict_pairs']}, "
           f"clean pairs flagged {n['clean_pairs_flagged_with_file']}/{n['clean_pairs']}")
     print(f"semantic (heuristic) collisions in {n['semantic_pairs']} pairs")
+    print("by class: pairs flagged, of them with a git conflict, and recall")
+    for combo in COMBOS:
+        hit = [k for k, v in per_pair.items() if set(v) & set(combo)]
+        good = sum(k in conflict_keys for k in hit)
+        print(f"  {'+'.join(combo):45} {len(hit):4} flagged, {good:4} conflict "
+              f"({benchlib.ratio(good, len(hit)):.3f}), recall "
+              f"{benchlib.ratio(good, len(conflict_keys)):.3f}")
     print(f"time: {seconds:.1f} s for {n['pairs']} swarm runs (not checked)")
     if not args.q:
         for m in misses:
