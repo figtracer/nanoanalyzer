@@ -1355,3 +1355,27 @@ fn a_unicode_name_that_is_not_alphanumeric_is_a_name() {
         }
     }
 }
+
+#[test]
+fn a_doc_comment_in_a_call_matches_as_the_attribute_rustc_reads() {
+    // rustc reads a doc comment in a macro call as `#[doc = ".."]`, two token trees, or
+    // `#![doc = ".."]`, three, and skips a doc comment in a matcher. With rustc 1.98 each
+    // call below takes `One` in editions 2015 to 2024.
+    for (rule, call) in [
+        ("$a:tt $b:tt", "/** x */"),
+        ("$a:tt $b:tt", "/// x\n"),
+        ("# ! [$($a:tt)*]", "//! x\n"),
+        ("#[doc = $d:literal] $i:ident", "/// x\ny"),
+        ("/// doc\n $a:ident", "x"),
+    ] {
+        let src = format!(
+            "macro_rules! m {{\n    ({rule}) => {{ pub struct One; }};\n    \
+             ($($t:tt)*) => {{ pub struct Two; }};\n}}\nm!({call});\n"
+        );
+        assert_eq!(generated(&src), ["One"], "({rule}) m!({call})");
+    }
+    // A doc comment passed on keeps its text.
+    let src = "macro_rules! m { ($($t:tt)*) => { $($t)* }; }\nm!(/// a \"doc\"\npub struct S;);\n";
+    let o = outline::parse(src.as_bytes()).unwrap();
+    assert_eq!(o.generated.len(), 1);
+}
