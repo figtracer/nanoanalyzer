@@ -20,6 +20,28 @@ jobs:
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
 
+  swarm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal && cargo build --release --locked
+      - name: clone reth and fetch the PR heads
+        run: |
+          git clone --quiet --bare https://github.com/paradigmxyz/reth.git "$RUNNER_TEMP/reth"
+          specs=$(cut -f1,2 bench/swarm/pairs.tsv | grep -v '^#' | tr '\t' '\n' | sort -u | sed 's|.*|+refs/pull/&/head:refs/pr/&|')
+          git -C "$RUNNER_TEMP/reth" fetch --quiet origin $specs
+      - name: score
+        run: python3 bench/swarm/score.py --reth "$RUNNER_TEMP/reth" --update -q
+      - name: speed, 40 branches
+        run: |
+          uptime
+          python3 bench/swarm/speed.py --reth "$RUNNER_TEMP/reth" --runs 7
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: swarm-baseline
+          path: bench/swarm/baseline.json
+
   mutate:
     name: mutate (${{ matrix.repo }}, ${{ matrix.skip }})
     strategy:
