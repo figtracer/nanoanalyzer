@@ -1175,6 +1175,35 @@ fn code_nested_over_the_limit_fails_with_one_line() {
     );
 }
 
+/// A macro whose expansion defines it again and calls it expands without end. rustc stops at
+/// its recursion limit with an error on the call; the expander recursed into each expansion
+/// until the parse process overflowed its stack, and the command failed.
+#[test]
+fn a_macro_that_redefines_and_calls_itself_does_not_stop_the_command() {
+    let repo = Repo::new();
+    let rules = "($d:tt $($b:tt)*) => { macro_rules! q { $($b)* } q!{ $d $($b)* } }";
+    repo.write(
+        "src/lib.rs",
+        &format!("macro_rules! q {{ {rules} }}\nq!{{ $ {rules} }}\npub struct Z;\n"),
+    );
+    repo.commit();
+    let store = TempDir::new().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_nanoanalyzer"))
+        .arg("-C")
+        .arg(repo.path())
+        .args(["outline", "HEAD", "src/lib.rs"])
+        .env("NANOANALYZER_STORE", store.path())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{:?}: {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("pub struct Z"));
+}
+
 /// Runs `index HEAD` on a repository whose `src/x.rs` holds `text`, and returns how the
 /// command ended if it did not refuse the file with one line, as for any code that nests over
 /// `nesting::MAX_NESTING`.
