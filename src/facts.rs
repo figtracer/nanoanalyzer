@@ -1140,6 +1140,8 @@ enum Source {
     Pat(ast::IdentPat),
     /// `self` with a declared type.
     SelfParam(ast::Type),
+    /// A name in the arguments of a macro statement, which may bind it to any value.
+    Macro,
 }
 
 /// Where an expression is read: the tree's shift, the scope, and the bindings that it sees.
@@ -1550,6 +1552,7 @@ impl Extract {
         match node.kind() {
             K::LET_STMT => self.bind(ast::LetStmt::cast(node.clone()).and_then(|l| l.pat())),
             K::LET_EXPR => self.bind(ast::LetExpr::cast(node.clone()).and_then(|l| l.pat())),
+            K::MACRO_CALL if statement(node) => self.bind_tokens(node),
             _ => {}
         }
         if self.frames.last().is_none_or(|f| f.node != *node) {
@@ -1596,6 +1599,64 @@ impl Extract {
                     expr: None,
                 });
             }
+        }
+    }
+
+    /// Puts the names that a macro statement may bind in scope: an argument that is a name
+    /// alone (`pin!(x)` binds `x` again), the left side of an argument `pattern = value`, or
+    /// every name of arguments that are not expressions. A standard macro binds none.
+    fn bind_tokens(&mut self, call: &SyntaxNode) {
+        use SyntaxKind as K;
+        let standard = ast::MacroCall::cast(call.clone())
+            .and_then(|c| c.path()?.segment()?.name_ref())
+            .is_some_and(|n| EXPR_MACROS.contains(&n.text()));
+        let Some(tree) = call.children().find(|n| n.kind() == K::TOKEN_TREE) else {
+            return;
+        };
+        if standard {
+            return;
+        }
+        let idents = |node: &SyntaxNode| -> Vec<String> {
+            let tokens = node
+                .descendants_with_tokens()
+                .filter_map(|t| t.into_token());
+            let idents = tokens.filter(|t| t.kind() == K::IDENT);
+            idents.map(|t| unraw(t.text()).to_string()).collect()
+        };
+        let text = tree.text().to_string();
+        let inner = text.get(1..text.len().saturating_sub(1)).unwrap_or("");
+        let parse = SourceFile::parse(&format!("{ARGS_PREFIX}{inner});}}"), EDITION);
+        let args = parse
+            .tree()
+            .syntax()
+            .descendants()
+            .find(|n| n.kind() == K::ARG_LIST);
+        let names: Vec<String> = match args.filter(|_| parse.errors().is_empty()) {
+            Some(args) => args
+                .children()
+                .flat_map(|arg| match arg.kind() {
+                    K::PATH_EXPR => {
+                        let path = ast::PathExpr::cast(arg).and_then(|p| p.path());
+                        lone_name(path).into_iter().collect()
+                    }
+                    K::BIN_EXPR if arg.children_with_tokens().any(|t| t.kind() == K::EQ) => {
+                        arg.first_child().map_or_else(Vec::new, |lhs| idents(&lhs))
+                    }
+                    _ => Vec::new(),
+                })
+                .collect(),
+            None => idents(&tree),
+        };
+        let (scope, shift, limit) = (self.scope(), self.shift, self.env.len());
+        for name in names {
+            self.env.push(Binding {
+                name,
+                source: Source::Macro,
+                scope,
+                shift,
+                limit,
+                expr: None,
+            });
         }
     }
 
@@ -2604,6 +2665,7 @@ impl Extract {
                 let ty = self.ty(Some(ty));
                 self.expr(ExprKind::Typed, ty, cx.scope)
             }
+            Source::Macro => NONE,
         };
         self.env[i].expr = Some(e);
         e
@@ -3019,6 +3081,15 @@ fn offset(at: TextSize, shift: i64) -> u32 {
 }
 
 /// The name of a path that is one plain segment without arguments.
+/// Whether a macro call is a statement of a block, where it may bind names for what follows.
+fn statement(call: &SyntaxNode) -> bool {
+    use SyntaxKind as K;
+    call.ancestors()
+        .skip(1)
+        .find(|a| !matches!(a.kind(), K::MACRO_EXPR | K::EXPR_STMT | K::MACRO_STMTS))
+        .is_some_and(|a| a.kind() == K::STMT_LIST)
+}
+
 /// A type with its references and parentheses taken off.
 fn bare(mut ty: Option<ast::Type>) -> Option<ast::Type> {
     loop {
