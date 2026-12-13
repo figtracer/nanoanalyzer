@@ -9,6 +9,7 @@ pub mod edges;
 pub mod expand;
 pub mod facts;
 pub mod layout;
+pub mod marks;
 pub mod nesting;
 pub mod outline;
 pub mod query;

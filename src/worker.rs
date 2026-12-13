@@ -30,7 +30,7 @@ use std::{
 };
 
 use crate::{
-    facts,
+    facts, marks,
     outline::{self, Refused},
     store::Space,
 };
@@ -41,17 +41,21 @@ pub const WORKER_ARG: &str = "__parse-worker";
 /// The hidden argument of a child process that answers with facts records instead.
 pub const FACTS_WORKER_ARG: &str = "__facts-worker";
 
+/// The hidden argument of a child process that answers with marks records.
+pub const MARKS_WORKER_ARG: &str = "__marks-worker";
+
 /// What a parse process derives from each file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Job {
     Outline,
     Facts,
+    Marks,
 }
 
 impl Job {
     /// The job that a hidden argument names.
     pub fn of_arg(arg: &std::ffi::OsStr) -> Option<Job> {
-        [Job::Outline, Job::Facts]
+        [Job::Outline, Job::Facts, Job::Marks]
             .into_iter()
             .find(|j| arg == j.arg())
     }
@@ -60,6 +64,7 @@ impl Job {
         match self {
             Job::Outline => WORKER_ARG,
             Job::Facts => FACTS_WORKER_ARG,
+            Job::Marks => MARKS_WORKER_ARG,
         }
     }
 
@@ -68,7 +73,13 @@ impl Job {
         match self {
             Job::Outline => Space::Outline,
             Job::Facts => Space::Facts,
+            Job::Marks => Space::Marks,
         }
+    }
+
+    /// The encoded record of a file, parsed in this process.
+    pub fn parse(self, bytes: &[u8]) -> io::Result<Vec<u8>> {
+        self.record(&outline::checked_text(bytes)?)
     }
 
     /// The encoded record of a file's text.
@@ -76,6 +87,7 @@ impl Job {
         Ok(match self {
             Job::Outline => outline::parse_text(text)?.encode(),
             Job::Facts => facts::parse_text(text)?.encode(),
+            Job::Marks => marks::parse_text(text)?.encode(),
         })
     }
 }

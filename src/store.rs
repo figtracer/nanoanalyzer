@@ -22,6 +22,8 @@ pub enum Space {
     Names,
     /// Facts for name resolution, keyed by blob id.
     Facts,
+    /// Marks for `impact`, keyed by blob id.
+    Marks,
 }
 
 impl Space {
@@ -31,6 +33,7 @@ impl Space {
             Space::Symtree => "symtree",
             Space::Names => "names",
             Space::Facts => "facts",
+            Space::Marks => "marks",
         }
     }
 }
