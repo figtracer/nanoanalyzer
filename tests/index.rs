@@ -2033,3 +2033,34 @@ fn cold_item_diff_parses_only_the_changed_files() {
         .unwrap_or_else(|| panic!("no derive line in {stats}"));
     assert_eq!(parsed, "2", "{stats}");
 }
+
+/// A file parsed for a query is written to the store once and not read back: one lookup that
+/// misses, one write, no read.
+#[test]
+fn a_parsed_outline_is_not_read_back_from_the_store() {
+    let repo = Repo::new();
+    let store = TempDir::new().unwrap();
+    repo.write("src/lib.rs", "pub fn a() {}\n");
+    repo.commit();
+    repo.write("src/lib.rs", "pub fn a() { b(); }\n");
+    repo.commit();
+    let out = Command::new(env!("CARGO_BIN_EXE_nanoanalyzer"))
+        .arg("-C")
+        .arg(repo.path())
+        .args(["item-diff", "HEAD~1", "HEAD"])
+        .env("NANOANALYZER_STORE", store.path())
+        .env("NANOANALYZER_COUNTERS", "1")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    let io = err
+        .lines()
+        .find_map(|l| l.strip_prefix("counters: store reads "))
+        .unwrap_or_else(|| panic!("no counters in {err}"));
+    let io = io.split(';').next().unwrap();
+    assert!(
+        io.starts_with("0 (0 bytes), misses 2, writes 2 "),
+        "store reads {io}"
+    );
+}
