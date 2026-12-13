@@ -96,6 +96,8 @@ struct Input {
     want: Want,
     /// What the cell must give under `ulimit -v`.
     want_vmem: Want,
+    /// How many nested directories the file is in, if not in `src/` (see [`path`]).
+    dirs: usize,
 }
 
 fn input(name: &str, text: String, added: usize, want: Want) -> Input {
@@ -106,6 +108,7 @@ fn input(name: &str, text: String, added: usize, want: Want) -> Input {
         added,
         want,
         want_vmem: want,
+        dirs: 0,
     }
 }
 
@@ -301,6 +304,22 @@ fn macro_inputs() -> Vec<Input> {
     out
 }
 
+/// A small file under directories that nest to git's limit, 2048 levels, and far over it.
+fn nested_dir_inputs() -> Vec<Input> {
+    [(2_048, Want::Ok), (20_000, Want::Err)]
+        .into_iter()
+        .map(|(dirs, want)| Input {
+            dirs,
+            ..input(
+                &format!("directories {dirs} deep"),
+                "pub fn f() {}\n".into(),
+                1,
+                want,
+            )
+        })
+        .collect()
+}
+
 fn normal_inputs() -> Vec<Input> {
     // About 0.7 MB of ordinary code: structs, impls with methods, traits, enums, a local macro
     // and its calls, nested modules and expressions.
@@ -353,8 +372,47 @@ fn large_inputs() -> Vec<Input> {
     large
 }
 
-/// A repository with an empty first commit and `src/x.rs` in the second.
-fn repo(text: &str) -> TempDir {
+/// The path of the file of an input: `src/x.rs`, or `x.rs` under `dirs` nested directories.
+fn path(dirs: usize) -> String {
+    match dirs {
+        0 => "src/x.rs".into(),
+        _ => format!("{}x.rs", "d/".repeat(dirs)),
+    }
+}
+
+/// A repository with an empty first commit and the file of an input in the second. A file
+/// under nested directories is written with `git fast-import`, since a work tree that deep
+/// may not fit the paths of the file system.
+fn repo(text: &str, dirs: usize) -> TempDir {
+    if dirs > 0 {
+        use std::io::Write as _;
+        let dir = TempDir::new().unwrap();
+        let init = Command::new("git")
+            .arg("-C")
+            .arg(dir.path())
+            .args(["init", "-q", "-b", "main"])
+            .status()
+            .unwrap();
+        assert!(init.success());
+        let head = "commit refs/heads/main\ncommitter t <t@t> 0 +0000\ndata 1\nc\n";
+        let stream = format!(
+            "{head}\n{head}M 100644 inline {}\ndata {}\n{text}\n",
+            path(dirs),
+            text.len()
+        );
+        let mut child = Command::new("git")
+            .arg("-C")
+            .arg(dir.path())
+            .args(["fast-import", "--quiet"])
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(stream.as_bytes()).unwrap();
+        drop(stdin);
+        assert!(child.wait().unwrap().success());
+        return dir;
+    }
     let dir = TempDir::new().unwrap();
     let git = |args: &[&str]| {
         let out = Command::new("git")
@@ -393,7 +451,7 @@ fn bin() -> PathBuf {
 }
 
 /// Runs `item-diff HEAD~1 HEAD` with a fresh store under `env`, and classifies the result.
-fn run(repo: &Path, env: Env, added: usize) -> Outcome {
+fn run(repo: &Path, env: Env, added: usize, dirs: usize) -> Outcome {
     let store = TempDir::new().unwrap();
     let out_file = store.path().join("out");
     let err_file = store.path().join("err");
@@ -443,7 +501,8 @@ fn run(repo: &Path, env: Env, added: usize) -> Outcome {
         if !stderr.is_empty() {
             return Outcome::Fail(format!("exit 0 with stderr: {}", trim(&first_err)));
         }
-        if !stdout.starts_with(b"src/x.rs (added)\n") || !stdout.ends_with(&summary) {
+        let head = format!("{} (added)\n", path(dirs)).into_bytes();
+        if !stdout.starts_with(&head) || !stdout.ends_with(&summary) {
             let tail =
                 String::from_utf8_lossy(&stdout[stdout.len().saturating_sub(80)..]).into_owned();
             return Outcome::Fail(format!("wrong output: {}", trim(&tail)));
@@ -486,6 +545,7 @@ fn input_contract_matrix() {
     inputs.extend(other_deep_inputs());
     inputs.extend(macro_inputs());
     inputs.extend(large_inputs());
+    inputs.extend(nested_dir_inputs());
     let mut table = String::from("| Input |");
     for e in &envs {
         let _ = write!(table, " {} |", e.label());
@@ -497,14 +557,14 @@ fn input_contract_matrix() {
     table.push('\n');
     let mut failed = Vec::new();
     for i in &inputs {
-        let dir = repo(&i.text);
+        let dir = repo(&i.text, i.dirs);
         let _ = write!(table, "| {} |", i.name);
         for &e in &envs {
             let want = match e {
                 Env::Vmem(_) => i.want_vmem,
                 _ => i.want,
             };
-            let got = run(dir.path(), e, i.added);
+            let got = run(dir.path(), e, i.added, i.dirs);
             let mark = match &got {
                 Outcome::Ok => "ok",
                 Outcome::Err(_) => "err",
