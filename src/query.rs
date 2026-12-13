@@ -621,14 +621,14 @@ pub fn item_diff<S: ObjectSource>(ix: &mut Index<S>, from: &str, to: &str) -> io
     let mut d = ItemDiff::default();
     let mut w = Walk::default();
     diff_trees(ix, from, to, "", &mut d, &mut w, 0)?;
-    // In a partial clone, the outlines read below can need their blobs: fetch them at once.
+    // Fetch (in a partial clone) and parse at once the outlines read below.
     let blobs: Vec<ObjectId> = w
         .modified
         .iter()
         .flat_map(|(_, a, b)| [a.clone(), b.clone()])
         .chain(w.removed.iter().chain(&w.added).map(|(_, b)| b.clone()))
         .collect();
-    ix.prefetch_outlines(&blobs)?;
+    ix.prepare_outlines(&blobs)?;
     for (path, a, b) in w.modified {
         d.outlines_read += 2;
         let old = ix.outline_at(&a, &path)?;

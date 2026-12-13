@@ -451,6 +451,20 @@ impl<S: ObjectSource> Index<S> {
         Ok(())
     }
 
+    /// Makes the outlines of `blobs` ready to read: fetches them in a partial clone and parses
+    /// the ones not stored in several processes at once (see [`Index::parse_ahead`]).
+    pub fn prepare_outlines(&mut self, blobs: &[ObjectId]) -> io::Result<()> {
+        self.prefetch_outlines(blobs)?;
+        let mut missing: Vec<ObjectId> = blobs
+            .iter()
+            .filter(|b| !self.stored(Space::Outline, b))
+            .cloned()
+            .collect();
+        missing.sort_unstable();
+        missing.dedup();
+        self.parse_ahead(&missing)
+    }
+
     /// Whether a record is in the store. In a partial clone the record is read and checked,
     /// so that a damaged one counts as missing and its blobs are fetched; elsewhere only its
     /// file is looked up, and a damaged record is parsed again when it is read.
