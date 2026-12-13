@@ -1,0 +1,770 @@
+//! `context`: what an agent needs to edit an item, in a token budget. The item's source, the
+//! signatures of what it calls and names and of what calls it, the tests that reach it, and the
+//! commits that changed it, ranked: certain before possible, near before far. The answer is cut
+//! at entries, never inside one, and says what it left out.
+//!
+//! It runs the same functions as `callers`, `callees`, `tests` and `item-diff`.
+
+use std::io::{self, Write};
+
+use crate::{
+    budget::tokens,
+    cli::Session,
+    edges::{self, OccKind},
+    facts::SiteKind,
+    impact::{Level, Side},
+    json::js,
+    outline::{Item, Kind},
+    query::{self, Change},
+    resolve::{DefId, Outcome, World},
+    source::ObjectId,
+};
+
+/// The budget when none is given, in tokens (see [`crate::budget`]).
+pub const DEFAULT_BUDGET: usize = 8000;
+
+/// The commits that changed the target's file that `context` looks at, newest first.
+const HISTORY: usize = 5;
+
+/// Walk steps from a test to the item past which tests and callers are left out.
+const MAX_DISTANCE: u32 = 8;
+
+/// What to give the context of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// An item by name or the end of its path, as `callers` takes it.
+    Item(String),
+    /// The innermost item around a line of a file.
+    Line(String, u32),
+    /// The items that a range changed or added, at its end.
+    Range(String, String),
+}
+
+impl Target {
+    /// `a..b` is a range, `path:line` a line, anything else an item.
+    pub fn parse(s: &str) -> Target {
+        if let Some((a, b)) = s.split_once("..")
+            && !a.is_empty()
+            && !b.is_empty()
+            && !b.starts_with('.')
+        {
+            return Target::Range(a.to_string(), b.to_string());
+        }
+        if let Some((path, line)) = s.rsplit_once(':')
+            && !path.ends_with(':')
+            && let Ok(line) = line.parse()
+        {
+            return Target::Line(path.to_string(), line);
+        }
+        Target::Item(s.to_string())
+    }
+
+    /// The items that the target names at `tree`, the end of a range for a range.
+    pub fn find(self, s: &mut Session, tree: &str, rev: &str) -> io::Result<Found> {
+        let missing = |what: String| io::Error::new(io::ErrorKind::NotFound, what);
+        let mut items: Vec<(String, Item)> = Vec::new();
+        let mut ids: Vec<DefId> = Vec::new();
+        match &self {
+            Target::Item(spec) => {
+                ids = edges::find_defs(s.loads.world(&mut s.ix, tree)?, spec);
+                if ids.is_empty() {
+                    return Err(missing(format!("no item `{spec}` at {rev}")));
+                }
+            }
+            Target::Line(path, line) => {
+                let blob =
+                    s.ix.find_file(tree, path)?
+                        .ok_or_else(|| missing(format!("no .rs file `{path}` at {rev}")))?;
+                let text = s.ix.blob(&blob)?;
+                let (from, to) = line_span(&text, *line)
+                    .ok_or_else(|| missing(format!("no line {line} in `{path}` at {rev}")))?;
+                let outline = s.ix.outline_at(&blob, path)?;
+                let around = outline
+                    .items
+                    .into_iter()
+                    .filter(|it| it.start < to && it.end > from && it.kind != Kind::Use)
+                    .min_by_key(|it| it.end - it.start)
+                    .ok_or_else(|| missing(format!("no item at {path}:{line}")))?;
+                items.push((path.clone(), around));
+            }
+            Target::Range(from, _) => {
+                let old = s.ix.source.resolve_tree(from)?;
+                for f in query::item_diff(&mut s.ix, &old, tree)?.files {
+                    for c in f.changes {
+                        if let Change::Added(it)
+                        | Change::Changed { new: it, .. }
+                        | Change::Moved { new: it, .. } = c
+                        {
+                            items.push((f.path.clone(), it));
+                        }
+                    }
+                }
+            }
+        }
+        let world = s.loads.world(&mut s.ix, tree)?;
+        for (path, it) in &items {
+            if let Some(id) = def_of(world, path, it) {
+                ids.push(id);
+            }
+        }
+        let mut focus = Vec::new();
+        for id in ids {
+            let file = &world.files()[id.file as usize];
+            let (path, blob) = (file.path.clone(), file.blob.clone());
+            let d = world.def(id);
+            let name = world.facts(id.file).name(d.name).to_string();
+            let item =
+                s.ix.outline_at(&blob, &path)?
+                    .items
+                    .into_iter()
+                    .find(|it| it.line == d.line && it.name == name);
+            focus.push(Focus {
+                id: Some(id),
+                path,
+                blob,
+                item,
+            });
+        }
+        // Items that the resolver does not define, such as an impl, still give their source.
+        for (path, it) in items {
+            if !focus.iter().any(|f| f.item.as_ref() == Some(&it)) {
+                let blob = s.ix.find_file(tree, &path)?.expect("listed by the outline");
+                focus.push(Focus {
+                    id: None,
+                    path,
+                    blob,
+                    item: Some(it),
+                });
+            }
+        }
+        Ok(Found {
+            tree: tree.to_string(),
+            rev: rev.to_string(),
+            focus,
+        })
+    }
+}
+
+/// The byte span of a 1-based line, without its newline.
+fn line_span(text: &[u8], line: u32) -> Option<(u32, u32)> {
+    let mut start = 0;
+    for _ in 1..line {
+        start += text[start..].iter().position(|&b| b == b'\n')? + 1;
+    }
+    if line == 0 || start > text.len() {
+        return None;
+    }
+    let end = text[start..]
+        .iter()
+        .position(|&b| b == b'\n')
+        .map_or(text.len(), |n| start + n);
+    Some((start as u32, end.max(start + 1) as u32))
+}
+
+/// The resolver's definition of an outline item.
+fn def_of(world: &World, path: &str, it: &Item) -> Option<DefId> {
+    let file = world
+        .files()
+        .binary_search_by(|f| f.path.as_str().cmp(path))
+        .ok()? as u32;
+    let facts = world.facts(file);
+    let def = facts
+        .defs
+        .iter()
+        .position(|d| d.line == it.line && facts.name(d.name) == it.name)?;
+    Some(DefId {
+        file,
+        def: def as u32,
+    })
+}
+
+/// One item to give the context of.
+pub struct Focus {
+    id: Option<DefId>,
+    path: String,
+    blob: ObjectId,
+    item: Option<Item>,
+}
+
+/// The items of a target.
+pub struct Found {
+    tree: ObjectId,
+    rev: String,
+    focus: Vec<Focus>,
+}
+
+/// The parts of a context, in the order they print.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Section {
+    Source,
+    Callees,
+    Types,
+    Callers,
+    Tests,
+    History,
+    PossibleCallers,
+    PossibleTests,
+}
+
+impl Section {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Section::Source => "source",
+            Section::Callees => "callees",
+            Section::Types => "types",
+            Section::Callers => "callers",
+            Section::Tests => "tests",
+            Section::History => "history",
+            Section::PossibleCallers => "possible callers",
+            Section::PossibleTests => "possible tests",
+        }
+    }
+}
+
+/// One whole entry of a context: what the budget keeps or leaves out.
+#[derive(Clone, Debug)]
+pub struct Entry {
+    pub section: Section,
+    /// Steps from the target: 0 for its source, 1 for what it calls and what calls it.
+    pub distance: u32,
+    /// The item it is about, and where it is.
+    pub item: String,
+    pub path: String,
+    pub line: u32,
+    pub text: String,
+    /// A shorter text that keeps the entry when the whole one does not fit: a source's
+    /// signature.
+    pub short: Option<String>,
+}
+
+impl Entry {
+    /// Where the entry ranks: certain before possible, then near before far, then by section.
+    fn rank(&self) -> (bool, u32, Section) {
+        let possible = matches!(
+            self.section,
+            Section::PossibleCallers | Section::PossibleTests
+        );
+        (possible, self.distance, self.section)
+    }
+}
+
+/// A target with every entry it could give.
+pub struct Gathered {
+    rev: String,
+    targets: usize,
+    entries: Vec<Entry>,
+}
+
+impl Found {
+    /// Gathers the entries of every focus item: through the resolver, the walk of `tests`, and
+    /// the item-diffs of the latest commits of its file.
+    pub fn gather(self, s: &mut Session) -> io::Result<Gathered> {
+        let mut entries = Vec::new();
+        let side = s.loads.take_side(&mut s.ix, &self.tree)?;
+        let world = &side.world;
+        for f in &self.focus {
+            let source = s.ix.blob(&f.blob)?;
+            let (name, line, text, short) = match (&f.item, f.id) {
+                (Some(it), _) => {
+                    // From the start of the line, so the first line keeps its indent.
+                    let start = source[..it.start as usize]
+                        .iter()
+                        .rposition(|&b| b == b'\n')
+                        .map_or(0, |n| n + 1);
+                    let bytes = &source[start..it.end as usize];
+                    let text = String::from_utf8_lossy(bytes).into_owned();
+                    (
+                        it.qualified_name(),
+                        it.line,
+                        text,
+                        Some(it.signature.clone()),
+                    )
+                }
+                (None, Some(id)) => {
+                    let d = world.def(id);
+                    let (from, to) = line_span(&source, d.line).unwrap_or((0, 0));
+                    let text = String::from_utf8_lossy(&source[from as usize..to as usize]);
+                    (world.path_of(id), d.line, text.trim().to_string(), None)
+                }
+                (None, None) => continue,
+            };
+            entries.push(Entry {
+                section: Section::Source,
+                distance: 0,
+                item: name,
+                path: f.path.clone(),
+                line,
+                text,
+                short,
+            });
+            if let Some(id) = f.id {
+                related(s, world, id, &mut entries)?;
+            }
+        }
+        // Tests and farther callers: the walk of `tests` from the items, as if they changed.
+        let items: Vec<(String, Item)> = self
+            .focus
+            .iter()
+            .filter_map(|f| Some((f.path.clone(), f.item.clone()?)))
+            .collect();
+        let empty = Side::load(&mut s.ix, empty_tree(&self.tree))?;
+        let selection = side.reach_items(empty, &items);
+        {
+            let side = &selection.cone.scoped.sides.new;
+            let reached = &selection.cone.new;
+            for p in &selection.picks {
+                let distance = p.reason.matches(" -> ").count() as u32;
+                if distance > MAX_DISTANCE {
+                    continue;
+                }
+                let name = p.what.text();
+                let (path, line) = p.place.rsplit_once(':').unwrap_or((&p.place, "0"));
+                entries.push(Entry {
+                    section: if p.certain {
+                        Section::Tests
+                    } else {
+                        Section::PossibleTests
+                    },
+                    distance,
+                    item: name.clone(),
+                    path: path.to_string(),
+                    line: line.parse().unwrap_or(0),
+                    text: format!(
+                        "{} {} {name}  {}\n      {}",
+                        p.package,
+                        p.bin.text(),
+                        p.place,
+                        p.reason
+                    ),
+                    short: None,
+                });
+            }
+            let listed: Vec<String> = entries
+                .iter()
+                .filter(|e| matches!(e.section, Section::Callers | Section::Source))
+                .map(|e| e.item.clone())
+                .collect();
+            // A test is listed once, as a test.
+            let tests: Vec<&str> = selection.picks.iter().map(|p| p.place.as_str()).collect();
+            let seeds = &selection.cone.scoped.new_seeds;
+            for unit in 0..reached.level.len() as u32 {
+                let level = reached.level[unit as usize];
+                if level == Level::No || seeds.binary_search_by_key(&unit, |x| x.unit).is_ok() {
+                    continue;
+                }
+                let distance = depth(&reached.next, unit);
+                let path = side.unit_path(unit);
+                if !(2..=MAX_DISTANCE).contains(&distance) || listed.contains(&path) {
+                    continue;
+                }
+                let place = format!("{}:{}", side.path_of(unit), side.unit_line(unit));
+                if tests.contains(&place.as_str()) {
+                    continue;
+                }
+                entries.push(Entry {
+                    section: match level {
+                        Level::Certain => Section::Callers,
+                        _ => Section::PossibleCallers,
+                    },
+                    distance,
+                    text: format!(
+                        "{path}  ({}, {place})  -> {}",
+                        side.unit(unit).kind.as_str(),
+                        side.unit_path(reached.next[unit as usize])
+                    ),
+                    item: path,
+                    path: side.path_of(unit).to_string(),
+                    line: side.unit_line(unit),
+                    short: None,
+                });
+            }
+        }
+        s.loads.give_back(selection);
+        for f in &self.focus {
+            if let Some(it) = &f.item {
+                history(s, &self.rev, &f.path, it, &mut entries)?;
+            }
+        }
+        Ok(Gathered {
+            rev: self.rev,
+            targets: self.focus.len(),
+            entries,
+        })
+    }
+}
+
+/// Steps from a unit to the change on its walk's way.
+fn depth(next: &[u32], mut unit: u32) -> u32 {
+    let mut n = 0;
+    while let Some(&to) = next.get(unit as usize) {
+        if to == u32::MAX || n > MAX_DISTANCE {
+            break;
+        }
+        (unit, n) = (to, n + 1);
+    }
+    n
+}
+
+/// The id of the empty tree, in the hash of the repository's ids.
+fn empty_tree(like: &str) -> &'static str {
+    match like.len() {
+        64 => "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
+        _ => "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+    }
+}
+
+/// `krate::module::name  (kind, path:line)  ` and the item's signature in backquotes.
+fn def_line(s: &mut Session, world: &World, id: DefId) -> io::Result<(String, String)> {
+    let d = world.def(id);
+    let file = &world.files()[id.file as usize];
+    let name = world.facts(id.file).name(d.name);
+    let signature =
+        s.ix.outline_at(&file.blob, &file.path)?
+            .items
+            .into_iter()
+            .find(|it| it.line == d.line && it.name == name)
+            .map(|it| it.signature);
+    let path = match world.impl_trait(id) {
+        Some(t) => format!("{} (impl {t})", world.path_of(id)),
+        None => world.path_of(id),
+    };
+    let mut text = format!("{path}  ({}, {}:{})", d.kind.as_str(), file.path, d.line);
+    if let Some(sig) = signature {
+        text.push_str(&format!("  `{sig}`"));
+    }
+    Ok((path, text))
+}
+
+/// What the item calls and names, and what calls it: the answers of `callees` and `callers`.
+fn related(s: &mut Session, world: &World, id: DefId, entries: &mut Vec<Entry>) -> io::Result<()> {
+    let spec = world.path_of(id);
+    let push =
+        |s: &mut Session, entries: &mut Vec<Entry>, section, target: DefId, extra: String| {
+            let (item, text) = def_line(s, world, target)?;
+            let file = &world.files()[target.file as usize];
+            entries.push(Entry {
+                section,
+                distance: 1,
+                item,
+                path: file.path.clone(),
+                line: world.def(target).line,
+                text: text + &extra,
+                short: None,
+            });
+            io::Result::Ok(())
+        };
+    let mut seen: Vec<DefId> = vec![id];
+    let calls = edges::callees(world, &spec);
+    for c in calls.iter().filter(|c| c.0 == id).flat_map(|c| &c.1) {
+        if let Outcome::Resolved(t) | Outcome::Dispatch(t) = c.outcome
+            && !seen.contains(&t)
+        {
+            seen.push(t);
+            push(s, entries, Section::Callees, t, String::new())?;
+        }
+    }
+    let mut types = Vec::new();
+    edges::occurrences(world, id.file..id.file + 1, None, |o| {
+        let named = o.owner == id.def && o.last && o.kind != OccKind::Site(SiteKind::Call);
+        if let (true, Outcome::Resolved(t)) = (named, o.outcome)
+            && !matches!(
+                world.def(t).kind,
+                Kind::Fn | Kind::Mod | Kind::Field | Kind::Variant
+            )
+            && !types.contains(&t)
+        {
+            types.push(t);
+        }
+    });
+    for t in types {
+        if !seen.contains(&t) {
+            seen.push(t);
+            push(s, entries, Section::Types, t, String::new())?;
+        }
+    }
+    let refs = edges::refs(world, &spec, true);
+    let mut by_owner: Vec<(u32, u32, Vec<String>)> = Vec::new();
+    for (at, _) in refs.targets.iter().filter(|t| t.0 == id).flat_map(|t| &t.1) {
+        let place = format!("{}:{}", at.line, at.col + 1);
+        match by_owner
+            .iter_mut()
+            .find(|o| (o.0, o.1) == (at.file, at.owner))
+        {
+            Some(o) => o.2.push(place),
+            None => by_owner.push((at.file, at.owner, vec![place])),
+        }
+    }
+    for (file, owner, places) in by_owner {
+        let calls = format!("  calls at {}", places.join(", "));
+        match owner {
+            u32::MAX => {
+                let path = &world.files()[file as usize].path;
+                entries.push(Entry {
+                    section: Section::Callers,
+                    distance: 1,
+                    item: path.clone(),
+                    path: path.clone(),
+                    line: 0,
+                    text: format!("{path}{calls}"),
+                    short: None,
+                });
+            }
+            def => push(s, entries, Section::Callers, DefId { file, def }, calls)?,
+        }
+    }
+    for (at, reason) in &refs.unknown {
+        let path = &world.files()[at.file as usize].path;
+        let from = match at.owner {
+            u32::MAX => String::new(),
+            def => format!("  in {}", world.path_of(DefId { file: at.file, def })),
+        };
+        entries.push(Entry {
+            section: Section::PossibleCallers,
+            distance: 1,
+            item: path.clone(),
+            path: path.clone(),
+            line: at.line,
+            text: format!(
+                "{path}:{}:{}  {}{from}",
+                at.line,
+                at.col + 1,
+                reason.as_str()
+            ),
+            short: None,
+        });
+    }
+    Ok(())
+}
+
+/// The latest commits of the item's file that changed the item: an item-diff of each.
+fn history(
+    s: &mut Session,
+    rev: &str,
+    path: &str,
+    it: &Item,
+    entries: &mut Vec<Entry>,
+) -> io::Result<()> {
+    let commit = s.ix.source.resolve_commit(rev)?;
+    let name = it.qualified_name();
+    for (n, c) in
+        s.ix.source
+            .path_log(&commit, path, HISTORY)?
+            .into_iter()
+            .enumerate()
+    {
+        let new = s.ix.source.commit_tree(&c.commit)?;
+        let old = match &c.parent {
+            Some(p) => s.ix.source.commit_tree(p)?,
+            None => empty_tree(&new).to_string(),
+        };
+        let diff = query::item_diff(&mut s.ix, &old, &new)?;
+        let change = diff
+            .files
+            .iter()
+            .filter(|f| f.path == path)
+            .flat_map(|f| &f.changes)
+            .find_map(|ch| match ch {
+                Change::Added(i) if i.qualified_name() == name => Some("added".to_string()),
+                Change::Changed {
+                    new,
+                    signature,
+                    body,
+                    attrs,
+                    ..
+                } if new.qualified_name() == name => {
+                    let parts: Vec<&str> = [
+                        (*signature, "signature"),
+                        (*body, "body"),
+                        (*attrs, "attrs"),
+                    ]
+                    .into_iter()
+                    .filter_map(|(on, p)| on.then_some(p))
+                    .collect();
+                    Some(parts.join(", "))
+                }
+                _ => None,
+            });
+        if let Some(change) = change {
+            entries.push(Entry {
+                section: Section::History,
+                // The newest change first, after the direct callers and callees.
+                distance: 2 + n as u32,
+                item: name.clone(),
+                path: path.to_string(),
+                line: it.line,
+                text: format!("{} {} [{change}] {}", &c.commit[..10], c.date, c.subject),
+                short: None,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// A context cut to its budget.
+pub struct Packed {
+    pub budget: usize,
+    pub targets: usize,
+    pub rev: String,
+    /// The entries kept, in rank order, with the shorter text where the whole did not fit.
+    pub kept: Vec<Entry>,
+    /// The entries left out, in rank order.
+    pub left: Vec<Entry>,
+}
+
+impl Gathered {
+    /// Keeps entries in rank order while they fit, a shorter text if only that fits, and
+    /// leaves out the rest. The printed answer, headings included, fits the budget.
+    pub fn pack(mut self, budget: usize) -> Packed {
+        self.entries.sort_by_key(|e| e.rank());
+        let mut packed = Packed {
+            budget,
+            targets: self.targets,
+            rev: self.rev,
+            kept: Vec::new(),
+            left: Vec::new(),
+        };
+        let mut used = tokens(packed.frame("").as_bytes());
+        for mut e in self.entries {
+            let cost = |t: &str| tokens(t.as_bytes()) + 1;
+            if used + cost(&e.text) + 40 <= budget {
+                used += cost(&e.text);
+                packed.kept.push(e);
+            } else if let Some(short) = e.short.take().filter(|t| used + cost(t) + 40 <= budget) {
+                used += cost(&short);
+                e.text = short;
+                packed.kept.push(e);
+            } else {
+                packed.left.push(e);
+            }
+        }
+        // Headings and the summary lines: drop the last kept entries until all fits.
+        while packed.text_len() > budget && !packed.kept.is_empty() {
+            let e = packed.kept.pop().expect("not empty");
+            packed.left.insert(0, e);
+        }
+        packed
+    }
+}
+
+impl Packed {
+    /// The first line, with `rest` after the counts.
+    fn frame(&self, rest: &str) -> String {
+        let n = |v: &[Entry]| v.iter().map(|e| tokens(e.text.as_bytes())).sum::<usize>();
+        format!(
+            "# context {}: {} targets, {} entries ({} tokens) in a budget of {}; left out {} entries ({} tokens){rest}\n",
+            self.rev,
+            self.targets,
+            self.kept.len(),
+            n(&self.kept),
+            self.budget,
+            self.left.len(),
+            n(&self.left),
+        )
+    }
+
+    fn text_len(&self) -> usize {
+        let mut out = Vec::new();
+        let _ = self.write_text(&mut out, "");
+        tokens(&out)
+    }
+
+    /// The left-out entries, counted by section.
+    fn left_by_section(&self) -> Vec<(Section, usize)> {
+        let mut by: Vec<(Section, usize)> = Vec::new();
+        for e in &self.left {
+            match by.iter_mut().find(|b| b.0 == e.section) {
+                Some(b) => b.1 += 1,
+                None => by.push((e.section, 1)),
+            }
+        }
+        by.sort();
+        by
+    }
+
+    pub fn write_text(&self, out: &mut impl Write, _target: &str) -> io::Result<()> {
+        out.write_all(self.frame("").as_bytes())?;
+        let mut sections: Vec<&Entry> = self.kept.iter().collect();
+        sections.sort_by_key(|e| e.section);
+        for run in sections.chunk_by(|a, b| a.section == b.section) {
+            if run[0].section == Section::Source {
+                for e in run {
+                    writeln!(out, "## {}  {}:{}", e.item, e.path, e.line)?;
+                    writeln!(out, "{}", e.text.trim_end())?;
+                }
+                continue;
+            }
+            writeln!(out, "## {}", run[0].section.as_str())?;
+            for e in run {
+                writeln!(out, "  {}", e.text)?;
+            }
+        }
+        let left = self.left_by_section();
+        if !left.is_empty() {
+            let parts: Vec<String> = left
+                .iter()
+                .map(|(s, n)| format!("{n} {}", s.as_str()))
+                .collect();
+            writeln!(
+                out,
+                "# left out: {}; raise the budget for them",
+                parts.join(", ")
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn write_json(&self, out: &mut impl Write, target: &str) -> io::Result<()> {
+        let entry = |e: &Entry| {
+            format!(
+                "{{\"section\":\"{}\",\"distance\":{},\"item\":{},\"path\":{},\"line\":{},\"tokens\":{},\"text\":{}}}",
+                e.section.as_str(),
+                e.distance,
+                js(&e.item),
+                js(&e.path),
+                e.line,
+                tokens(e.text.as_bytes()),
+                js(&e.text)
+            )
+        };
+        let kept: Vec<String> = self.kept.iter().map(entry).collect();
+        let left: Vec<String> = self
+            .left_by_section()
+            .iter()
+            .map(|(s, n)| format!("{}:{n}", js(s.as_str())))
+            .collect();
+        writeln!(
+            out,
+            "{{\"version\":{},\"command\":\"context\",\"rev\":{},\"target\":{},\"budget\":{},\"tokens\":{},\"entries\":[{}],\"left_out\":{{\"entries\":{},\"tokens\":{},\"sections\":{{{}}}}}}}",
+            crate::cli::JSON_VERSION,
+            js(&self.rev),
+            js(target),
+            self.budget,
+            self.text_len(),
+            kept.join(","),
+            self.left.len(),
+            self.left
+                .iter()
+                .map(|e| tokens(e.text.as_bytes()))
+                .sum::<usize>(),
+            left.join(",")
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_targets() {
+        assert_eq!(Target::parse("a..b"), Target::Range("a".into(), "b".into()));
+        assert_eq!(
+            Target::parse("src/a.rs:12"),
+            Target::Line("src/a.rs".into(), 12)
+        );
+        assert_eq!(Target::parse("k::run"), Target::Item("k::run".into()));
+        assert_eq!(Target::parse("a...b"), Target::Item("a...b".into()));
+        assert_eq!(line_span(b"a\nbc\n", 2), Some((2, 4)));
+        assert_eq!(line_span(b"a\nbc", 3), None);
+    }
+}

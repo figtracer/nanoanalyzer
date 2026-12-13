@@ -3,7 +3,7 @@
 //! of its bytes, so a damaged record is derived again instead of failing every reader.
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     fs, io,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
@@ -11,7 +11,7 @@ use std::{
 
 use crate::INDEX_VERSION;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Space {
     /// Outline, keyed by blob id.
     Outline,
@@ -41,6 +41,62 @@ impl Space {
 pub struct Store {
     root: PathBuf,
     io: Counters,
+    cache: RefCell<Cache>,
+}
+
+/// Records kept in memory after a read or a write, for a process that runs many queries.
+/// Records are immutable, so a kept one is always current. The bytes sit in one arena; the
+/// index is sorted by key. When a record does not fit, everything is dropped at once.
+#[derive(Default)]
+struct Cache {
+    capacity: usize,
+    arena: Vec<u8>,
+    /// `(key, start, length)` of each record in the arena, sorted by key.
+    index: Vec<(Key, u32, u32)>,
+}
+
+/// A record's space and its object id as bytes: hex digits, two to a byte.
+type Key = (Space, [u8; 32]);
+
+fn key(space: Space, id: &str) -> Option<Key> {
+    let mut k = [0; 32];
+    let hex = id.as_bytes();
+    if hex.len() > 64 || !hex.len().is_multiple_of(2) {
+        return None;
+    }
+    for (i, pair) in hex.chunks(2).enumerate() {
+        let text = std::str::from_utf8(pair).ok()?;
+        k[i] = u8::from_str_radix(text, 16).ok()?;
+    }
+    Some((space, k))
+}
+
+impl Cache {
+    fn get(&self, k: &Key) -> Option<&[u8]> {
+        let i = self.index.binary_search_by(|e| e.0.cmp(k)).ok()?;
+        let (_, start, len) = self.index[i];
+        Some(&self.arena[start as usize..][..len as usize])
+    }
+
+    /// Keeps a record. Returns whether it emptied the cache to make room.
+    fn put(&mut self, k: Key, bytes: &[u8]) -> bool {
+        if bytes.len() > self.capacity {
+            return false;
+        }
+        let Err(i) = self.index.binary_search_by(|e| e.0.cmp(&k)) else {
+            return false;
+        };
+        let evict = self.arena.len() + bytes.len() > self.capacity;
+        if evict {
+            self.arena.clear();
+            self.index.clear();
+        }
+        let i = if evict { 0 } else { i };
+        let start = self.arena.len() as u32;
+        self.arena.extend_from_slice(bytes);
+        self.index.insert(i, (k, start, bytes.len() as u32));
+        evict
+    }
 }
 
 /// Record reads and writes of one [`Store`]: the work that `NANOANALYZER_COUNTERS` prints.
@@ -52,6 +108,14 @@ pub struct StoreIo {
     pub misses: u64,
     pub writes: u64,
     pub write_bytes: u64,
+    /// Reads served from memory, and their bytes. They count in neither `reads` nor `misses`.
+    pub cache_hits: u64,
+    pub cache_hit_bytes: u64,
+    /// The records and bytes held in memory now.
+    pub cache_records: u64,
+    pub cache_bytes: u64,
+    /// Times the memory was emptied to make room.
+    pub cache_evictions: u64,
 }
 
 /// The counters behind [`StoreIo`]. A store is used by one thread.
@@ -62,6 +126,9 @@ struct Counters {
     misses: Cell<u64>,
     writes: Cell<u64>,
     write_bytes: Cell<u64>,
+    cache_hits: Cell<u64>,
+    cache_hit_bytes: Cell<u64>,
+    cache_evictions: Cell<u64>,
 }
 
 fn bump(c: &Cell<u64>, n: u64) {
@@ -74,6 +141,29 @@ impl Store {
         Store {
             root: root.join(format!("v{INDEX_VERSION}")),
             io: Counters::default(),
+            cache: RefCell::default(),
+        }
+    }
+
+    /// Keeps up to `bytes` of records in memory: those read and those written.
+    pub fn with_cache(self, bytes: usize) -> Store {
+        // Offsets in the arena are `u32`.
+        self.cache.borrow_mut().capacity = bytes.min(u32::MAX as usize);
+        self
+    }
+
+    /// The bytes of records that this store keeps in memory, at most.
+    pub fn cache_capacity(&self) -> usize {
+        self.cache.borrow().capacity
+    }
+
+    fn keep(&self, space: Space, id: &str, bytes: &[u8]) {
+        let mut cache = self.cache.borrow_mut();
+        if cache.capacity > 0
+            && let Some(k) = key(space, id)
+            && cache.put(k, bytes)
+        {
+            bump(&self.io.cache_evictions, 1);
         }
     }
 
@@ -86,6 +176,11 @@ impl Store {
             misses: c.misses.get(),
             writes: c.writes.get(),
             write_bytes: c.write_bytes.get(),
+            cache_hits: c.cache_hits.get(),
+            cache_hit_bytes: c.cache_hit_bytes.get(),
+            cache_records: self.cache.borrow().index.len() as u64,
+            cache_bytes: self.cache.borrow().arena.len() as u64,
+            cache_evictions: c.cache_evictions.get(),
         }
     }
 
@@ -111,12 +206,23 @@ impl Store {
     /// The record, or `None` if it is missing. A record that fails its check, such as one cut
     /// short by a crash, reads as missing, so the caller derives it again and replaces it.
     pub fn get(&self, space: Space, id: &str) -> io::Result<Option<Vec<u8>>> {
+        if let Some(k) = key(space, id)
+            && let Some(bytes) = self.cache.borrow().get(&k)
+        {
+            bump(&self.io.cache_hits, 1);
+            bump(&self.io.cache_hit_bytes, bytes.len() as u64);
+            return Ok(Some(bytes.to_vec()));
+        }
         let path = self.path(space, id);
         match fs::read(&path) {
             Ok(b) => {
                 bump(&self.io.reads, 1);
                 bump(&self.io.read_bytes, b.len() as u64);
-                Ok(checked(b))
+                let record = checked(b);
+                if let Some(r) = &record {
+                    self.keep(space, id, r);
+                }
+                Ok(record)
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 bump(&self.io.misses, 1);
@@ -126,12 +232,13 @@ impl Store {
         }
     }
 
-    /// Whether [`Store::get`] would return the record: a damaged record counts as missing.
-    /// Whether a record file exists, without reading or checking it.
+    /// Whether a record is kept in memory or its file exists, without reading or checking it.
     pub fn exists(&self, space: Space, id: &str) -> bool {
-        self.path(space, id).is_file()
+        let kept = key(space, id).is_some_and(|k| self.cache.borrow().get(&k).is_some());
+        kept || self.path(space, id).is_file()
     }
 
+    /// Whether [`Store::get`] would return the record: a damaged record counts as missing.
     pub fn contains(&self, space: Space, id: &str) -> bool {
         matches!(self.get(space, id), Ok(Some(_)))
     }
@@ -151,6 +258,7 @@ impl Store {
         record.extend_from_slice(&check(bytes));
         bump(&self.io.writes, 1);
         bump(&self.io.write_bytes, record.len() as u64);
+        self.keep(space, id, bytes);
         fs::write(&tmp, record)
             .map_err(at(&tmp))
             .and_then(|()| fs::rename(&tmp, &path).map_err(at(&path)))

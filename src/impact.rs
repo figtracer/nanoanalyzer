@@ -59,6 +59,8 @@ pub struct PathChange {
 
 /// One revision, loaded: the resolver's world and the marks of every file.
 pub struct Side {
+    /// The tree it is of.
+    pub tree: ObjectId,
     pub world: World,
     marks: Vec<Marks>,
     blob_of: Vec<u32>,
@@ -300,6 +302,15 @@ pub struct Cone {
 impl Range {
     /// Runs the item-diff, lists the changed paths, and loads both revisions.
     pub fn load<S: ObjectSource>(self, ix: &mut Index<S>) -> io::Result<Sides> {
+        self.load_with(ix, |ix, tree| Side::load(ix, tree))
+    }
+
+    /// [`Range::load`], with each side from `side`, which can hold loaded sides.
+    pub fn load_with<S: ObjectSource>(
+        self,
+        ix: &mut Index<S>,
+        mut side: impl FnMut(&mut Index<S>, &str) -> io::Result<Side>,
+    ) -> io::Result<Sides> {
         let diff = query::item_diff(ix, &self.from, &self.to)?;
         let mut paths = Vec::new();
         changed_paths(
@@ -335,8 +346,8 @@ impl Range {
             diff,
             paths,
             builds,
-            old: Side::load(ix, &self.from)?,
-            new: Side::load(ix, &self.to)?,
+            old: side(ix, &self.from)?,
+            new: side(ix, &self.to)?,
         })
     }
 }
@@ -417,6 +428,15 @@ fn changed_paths<S: ObjectSource>(
 impl Side {
     pub fn load<S: ObjectSource>(ix: &mut Index<S>, tree: &str) -> io::Result<Side> {
         let world = World::build(ix, tree)?;
+        Side::of_world(ix, tree, world)
+    }
+
+    /// [`Side::load`], with the world of `tree` already built.
+    pub fn of_world<S: ObjectSource>(
+        ix: &mut Index<S>,
+        tree: &str,
+        world: World,
+    ) -> io::Result<Side> {
         let mut blobs: Vec<ObjectId> = world.files().iter().map(|f| f.blob.clone()).collect();
         blobs.sort_unstable();
         blobs.dedup();
@@ -427,6 +447,7 @@ impl Side {
             .map(|f| blobs.binary_search(&f.blob).expect("listed") as u32)
             .collect();
         let mut side = Side {
+            tree: tree.to_string(),
             world,
             marks,
             blob_of,
@@ -1765,6 +1786,32 @@ impl Side {
         }
     }
 
+    /// The walk of `tests` from items of this side, as if their bodies changed: what reaches
+    /// them, and the tests that do. `empty` is the side of an empty tree.
+    pub fn reach_items(self, empty: Side, items: &[(String, Item)]) -> Selection {
+        let mut seeds = Vec::new();
+        for (path, it) in items {
+            self.seed_item(path, it, SeedWhy::Changed, false, &mut seeds);
+        }
+        seeds.sort_unstable();
+        seeds.dedup_by_key(|s| s.unit);
+        let sides = Sides {
+            diff: ItemDiff::default(),
+            paths: Vec::new(),
+            builds: Vec::new(),
+            old: empty,
+            new: self,
+        };
+        Scoped {
+            sides,
+            old_seeds: Vec::new(),
+            new_seeds: seeds,
+            widened: Vec::new(),
+        }
+        .walk()
+        .select()
+    }
+
     /// Whether the item's unit has a `#[cfg]`, and then what its change reaches.
     fn cfg_item(&self, path: &str, it: &Item) -> Option<Reach> {
         let file = self.file(path)?;
@@ -1909,6 +1956,17 @@ pub enum What {
     /// The test of this name, and the tests that an attribute macro makes of it
     /// (`name::case_1`).
     Test(String),
+}
+
+impl What {
+    /// As `tests` prints it: `(all)`, `module::*` or the test's name.
+    pub fn text(&self) -> String {
+        match self {
+            What::Test(n) => n.clone(),
+            What::Under(m) if !m.is_empty() => format!("{m}::*"),
+            _ => "(all)".to_string(),
+        }
+    }
 }
 
 /// A target that `cargo test` runs.

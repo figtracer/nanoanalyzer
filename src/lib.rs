@@ -4,13 +4,18 @@
 //! A [`symtree`] node is a pure function of a directory tree and is stored by tree id, so an
 //! unchanged subtree is reused as-is. Queries walk the symbol tree and read outlines.
 
+pub mod budget;
+pub mod cli;
 pub mod codec;
+pub mod context;
 pub mod edges;
 pub mod expand;
 pub mod facts;
 pub mod impact;
+pub mod json;
 pub mod layout;
 pub mod marks;
+pub mod mcp;
 pub mod nesting;
 pub mod outline;
 pub mod query;

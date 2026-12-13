@@ -50,6 +50,17 @@ fn git(repo: &Path) -> Command {
     cmd
 }
 
+/// A commit of [`GitSource::path_log`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LogEntry {
+    pub commit: ObjectId,
+    /// The first parent, if any.
+    pub parent: Option<ObjectId>,
+    /// The commit date, `YYYY-MM-DD`.
+    pub date: String,
+    pub subject: String,
+}
+
 /// Reads objects from a git repository through one long-lived `git cat-file --batch`.
 pub struct GitSource {
     repo: std::path::PathBuf,
@@ -240,6 +251,50 @@ impl GitSource {
             .collect();
         refs.sort();
         Ok(refs)
+    }
+
+    /// The tree of a commit, read from the commit object.
+    pub fn commit_tree(&mut self, commit: &str) -> io::Result<ObjectId> {
+        let raw = self.object(commit, "commit")?;
+        let text = String::from_utf8_lossy(&raw);
+        text.lines()
+            .next()
+            .and_then(|l| l.strip_prefix("tree "))
+            .map(str::to_string)
+            .ok_or_else(|| io::Error::other(format!("commit {commit} has no tree")))
+    }
+
+    /// The newest `n` commits up to `commit` that change `path`, as `git log` lists them.
+    pub fn path_log(&self, commit: &str, path: &str, n: usize) -> io::Result<Vec<LogEntry>> {
+        let out = git(&self.repo)
+            .args(["log", "--format=%H%x09%P%x09%cs%x09%s", &format!("-n{n}")])
+            .arg(commit)
+            .args(["--", path])
+            .output()?;
+        if !out.status.success() {
+            return Err(io::Error::other(format!(
+                "git log {commit} -- {path}: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            )));
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        Ok(text
+            .lines()
+            .filter_map(|l| {
+                let mut f = l.splitn(4, '\t');
+                let (id, parents, date) = (f.next()?, f.next()?, f.next()?);
+                Some(LogEntry {
+                    commit: id.to_string(),
+                    parent: parents
+                        .split(' ')
+                        .next()
+                        .filter(|p| !p.is_empty())
+                        .map(str::to_string),
+                    date: date.to_string(),
+                    subject: f.next().unwrap_or_default().to_string(),
+                })
+            })
+            .collect())
     }
 
     fn object(&mut self, id: &str, want: &str) -> io::Result<Vec<u8>> {
