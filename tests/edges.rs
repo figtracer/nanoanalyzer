@@ -1411,3 +1411,24 @@ fn a_method_of_the_standard_library_may_come_before_one_of_the_repository() {
     assert_eq!(calls(&w, "next"), ["k::A::next"]);
     assert_eq!(calls(&w, "go"), ["k::A::go"]);
 }
+
+#[test]
+fn a_bound_has_the_methods_of_its_supertraits_and_of_the_standard_library() {
+    // rustc: `t.m()` on `T: Sub` is `Sup::m(self)`, found by value before `Sub::m(&self)`;
+    // `t.count()` on `T: Iter` is `Iterator::count(self)`; `t.into()` is `Into::into(self)`;
+    // `self.size()` in a trait with `Iterator` as supertrait is `Iterator::count`.
+    let w = typed(
+        "pub trait Sup { fn m(self) where Self: Sized {} fn k(&self) {} }\n\
+         pub trait Sub: Sup { fn m(&self) {} }\n\
+         pub trait Iter: Iterator { fn count(&self) -> usize { 0 } }\n\
+         pub trait Own { fn count(&self) -> usize { 0 } fn into(&self) {} fn one(&self) {} }\n\
+         pub trait Me: Iterator + Sized { fn count(&self) -> usize { 0 } fn f(self) { self.count(); } }\n\
+         fn f<T: Sub, U: Iter, V: Own + Iterator, X: Own>(t: T, u: U, v: V, x: X, d: &dyn Sub) {\n\
+           t.m(); u.count(); v.count(); x.into(); x.one(); t.k(); d.k();\n}\n",
+    );
+    assert_eq!(calls(&w, "m"), ["unknown: method call"]);
+    assert_eq!(calls(&w, "count"), vec!["unknown: method call"; 3]);
+    assert_eq!(calls(&w, "into"), ["unknown: method call"]);
+    assert_eq!(calls(&w, "one"), ["dispatch k::Own::one"]);
+    assert_eq!(calls(&w, "k"), vec!["dispatch k::Sup::k"; 2]);
+}
