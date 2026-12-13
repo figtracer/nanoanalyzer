@@ -127,6 +127,8 @@ pub const CFG: u8 = 2;
 pub const METHOD: u8 = 4;
 /// An `async fn`: a call gives a future of the return type.
 pub const ASYNC: u8 = 8;
+/// A method that takes `&self`, `&mut self`, or a `self` whose type has a reference.
+pub const REF_SELF: u8 = 16;
 
 /// One leaf of a `use` tree, or an `extern crate`. `uses` is sorted by `(scope, name)`; a glob
 /// has the name [`NONE`], so the globs of a scope come last.
@@ -1797,6 +1799,11 @@ impl Extract {
                         let receiver = params.as_ref().and_then(|p| p.self_param());
                         let flags = &mut self.out.defs[def as usize].flags;
                         *flags |= if receiver.is_some() { METHOD } else { 0 };
+                        let by_ref = receiver.as_ref().is_some_and(|r| {
+                            r.amp_token().is_some()
+                                || r.ty().is_some_and(|t| t.syntax().text().contains_char('&'))
+                        });
+                        *flags |= if by_ref { REF_SELF } else { 0 };
                         *flags |= if f.async_token().is_some() { ASYNC } else { 0 };
                         if let Some(ty) = receiver.and_then(|r| r.ty()) {
                             self.env.push(Binding {

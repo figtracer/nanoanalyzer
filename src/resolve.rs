@@ -21,8 +21,8 @@ use std::cell::Cell;
 use crate::{
     facts::{
         ABSOLUTE, ASYNC, ArgKind, CTOR, Def, Expr, ExprKind, Facts, HEAD_BOUND, METHOD, MacroRule,
-        NONE, OPAQUE, OwnerKind, PathRef, Recv, Rest, Seg, Site, SiteKind, Template, TyKind, Use,
-        Vis,
+        NONE, OPAQUE, OwnerKind, PathRef, REF_SELF, Recv, Rest, Seg, Site, SiteKind, Template,
+        TyKind, Use, Vis,
     },
     layout::{self, DepTarget, File, Layout, resolve_path},
     outline::Kind,
@@ -321,9 +321,10 @@ const POINTER_METHODS: [&str; 22] = [
 /// How deep the type of a receiver is followed through calls, aliases and dereferences.
 const MAX_TYPE_DEPTH: u32 = 64;
 
-/// The type that a method of the standard library gives on a wrapper `w` of `inner`.
+/// The type that a method of the standard library gives on a wrapper `w` of `inner`. It has
+/// every reference that the method adds: a type never has fewer references than the value.
 fn std_method(w: Wrap, inner: Type, whole: Type, name: &str) -> Type {
-    use Wrap::{Iter, Option, Result, Slice, Vec};
+    use Wrap::{Iter, Option, Ref, Result, Slice, Vec};
     match (w, name) {
         (
             Option | Result,
@@ -331,34 +332,36 @@ fn std_method(w: Wrap, inner: Type, whole: Type, name: &str) -> Type {
             | "unwrap_unchecked",
         ) => inner,
         (Option, "get_or_insert" | "get_or_insert_with" | "get_or_insert_default" | "insert") => {
-            inner
+            inner.wrap(Ref)
         }
+        (Option | Result, "as_ref" | "as_mut") => inner.wrap(Ref).wrap(w),
         (
             Option,
-            "as_ref" | "as_mut" | "cloned" | "copied" | "take" | "clone" | "or" | "or_else"
-            | "filter" | "replace" | "inspect",
+            "cloned" | "copied" | "take" | "clone" | "or" | "or_else" | "filter" | "replace"
+            | "inspect",
         ) => whole,
         (Option, "ok_or" | "ok_or_else") => inner.wrap(Result),
         (Result, "ok") => inner.wrap(Option),
         (
             Result,
-            "as_ref" | "as_mut" | "map_err" | "or_else" | "clone" | "cloned" | "copied" | "inspect"
-            | "inspect_err",
+            "map_err" | "or_else" | "clone" | "cloned" | "copied" | "inspect" | "inspect_err",
         ) => whole,
-        (Option | Result | Vec | Slice, "iter" | "iter_mut" | "into_iter") | (Vec, "drain") => {
-            inner.wrap(Iter)
+        // `into_iter` of a reference to a list gives references too.
+        (Option | Result | Vec | Slice, "iter" | "iter_mut" | "into_iter") => {
+            inner.wrap(Ref).wrap(Iter)
         }
-        (Vec | Slice, "first" | "last" | "first_mut" | "last_mut") | (Vec, "pop") => {
-            inner.wrap(Option)
-        }
+        (Vec, "drain") => inner.wrap(Iter),
+        (Vec | Slice, "first" | "last" | "first_mut" | "last_mut") => inner.wrap(Ref).wrap(Option),
+        (Vec, "pop") => inner.wrap(Option),
         (Vec, "clone") | (Vec | Slice, "to_vec") => inner.wrap(Vec),
         (Vec, "remove" | "swap_remove") => inner,
-        (Vec, "as_slice" | "as_mut_slice") => inner.wrap(Slice),
+        (Vec, "as_slice" | "as_mut_slice") => inner.wrap(Slice).wrap(Ref),
         (
             Iter,
             "next" | "last" | "next_back" | "nth" | "min" | "max" | "find" | "min_by_key"
-            | "max_by_key" | "min_by" | "max_by" | "peek" | "reduce",
+            | "max_by_key" | "min_by" | "max_by" | "reduce",
         ) => inner.wrap(Option),
+        (Iter, "peek") => inner.wrap(Ref).wrap(Option),
         (
             Iter,
             "rev" | "skip" | "take" | "filter" | "peekable" | "cloned" | "copied" | "skip_while"
@@ -1900,9 +1903,12 @@ impl<'w> Resolver<'w> {
     fn method_on(&self, mut t: Type, name: &str, depth: u32) -> (Outcome, Type) {
         let unknown = (Outcome::Unknown(Reason::Method), Type::UNKNOWN);
         let open = |names: &[String]| names.binary_search_by(|n| n.as_str().cmp(name)).is_ok();
+        // How many references the receiver is behind, at most.
+        let mut refs = 0;
         for _ in 0..MAX_DEPTH {
             let (id, home) = match (t.peel(), t.core) {
                 (Some((Wrap::Ref, inner)), _) => {
+                    refs += 1;
                     t = inner;
                     continue;
                 }
@@ -1934,7 +1940,9 @@ impl<'w> Resolver<'w> {
                 };
             }
             match self.impl_item(id, name, Ns::Value, Some(true)) {
-                Some(Step::Def(m, _)) if self.has_twin(m) => return unknown,
+                Some(Step::Def(m, _)) if self.has_twin(m) || self.yields(m, refs) => {
+                    return unknown;
+                }
                 Some(Step::Def(m, at)) => {
                     return (Outcome::Resolved(m), self.returns(m, at, depth));
                 }
@@ -2017,6 +2025,24 @@ impl<'w> Resolver<'w> {
             0 => ty,
             _ => ty.wrap(Wrap::Future),
         }
+    }
+
+    /// Whether a method of a trait impl may yield to an impl of the trait for a reference to
+    /// the type, as `impl<T: Trait> Trait for &T` of another crate: rustc takes the first
+    /// type of the receiver's dereferences that has the method. `refs` is how many references
+    /// the receiver is behind, at most.
+    fn yields(&self, method: DefId, refs: u32) -> bool {
+        let facts = self.facts(method.file);
+        let def = &facts.defs[method.def as usize];
+        let of_trait = facts
+            .owners
+            .get(def.owner as usize)
+            .is_some_and(|o| o.has_trait);
+        let within = match def.flags & REF_SELF {
+            0 => 0,
+            _ => 1,
+        };
+        of_trait && refs > within
     }
 
     /// Whether a macro call of the function's file may declare a function of its name: in
@@ -2238,13 +2264,23 @@ impl<'w> Resolver<'w> {
                 Some((Wrap::Future, t)) => t,
                 _ => Type::UNKNOWN,
             },
-            ExprKind::Elem => match sub(e.a).unref().peel() {
-                Some((Wrap::Vec | Wrap::Slice | Wrap::Iter | Wrap::Option, t)) => t,
-                _ => Type::UNKNOWN,
-            },
+            ExprKind::Elem => {
+                let list = sub(e.a);
+                // An element of a reference to a list is a reference.
+                let by_ref = matches!(list.peel(), Some((Wrap::Ref, _)));
+                match list.unref().peel() {
+                    Some((Wrap::Vec | Wrap::Slice | Wrap::Iter | Wrap::Option, t)) if by_ref => {
+                        t.wrap(Wrap::Ref)
+                    }
+                    Some((Wrap::Vec | Wrap::Slice | Wrap::Iter | Wrap::Option, t)) => t,
+                    _ => Type::UNKNOWN,
+                }
+            }
             ExprKind::Payload => {
                 let (last, _) = self.site_steps(module, &facts.sites[e.b as usize], Ns::Value);
-                match (last, sub(e.a).unref().peel()) {
+                // The binding is a reference if the pattern matches through one, or has
+                // `ref`: the type has that reference.
+                let field = match (last, sub(e.a).unref().peel()) {
                     (Some(Step::External(Ext::Some)), Some((Wrap::Option, t)))
                     | (Some(Step::External(Ext::Ok)), Some((Wrap::Result, t))) => t,
                     // `Variant(x)` and `Struct(x)` of the repository: the type of the field.
@@ -2266,7 +2302,8 @@ impl<'w> Resolver<'w> {
                         }
                     }
                     _ => Type::UNKNOWN,
-                }
+                };
+                field.wrap(Wrap::Ref)
             }
         }
     }
