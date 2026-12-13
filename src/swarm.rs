@@ -166,14 +166,22 @@ pub struct Report {
 }
 
 impl Refs {
-    /// Resolves each branch to its head commit and its merge base with the base.
-    pub fn resolve(self, git: &GitSource) -> io::Result<Resolved> {
-        if self.refs.len() > usize::from(u16::MAX) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("more than {} branches", u16::MAX),
-            ));
+    /// Resolves each branch to its head commit and its merge base with the base. A ref named
+    /// twice is one branch, at its first place.
+    pub fn resolve(mut self, git: &GitSource) -> io::Result<Resolved> {
+        // Each ref by its full name where it has one: `x` and `refs/heads/x` are one ref.
+        let mut seen: Vec<(String, usize)> = Vec::new();
+        for (i, r) in self.refs.iter().enumerate() {
+            seen.push((git.full_ref_name(r)?.unwrap_or_else(|| r.clone()), i));
         }
+        seen.sort_unstable();
+        seen.dedup_by(|x, y| x.0 == y.0);
+        let mut keep: Vec<usize> = seen.into_iter().map(|(_, i)| i).collect();
+        keep.sort_unstable();
+        self.refs = keep
+            .into_iter()
+            .map(|i| std::mem::take(&mut self.refs[i]))
+            .collect();
         let base = git.resolve_commit(&self.base)?;
         let branches = self
             .refs

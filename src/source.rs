@@ -126,6 +126,18 @@ impl GitSource {
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     }
 
+    /// The full name of a ref, such as `refs/heads/x` for `x`, or `None` for a revision that
+    /// is not a ref.
+    pub fn full_ref_name(&self, rev: &str) -> io::Result<Option<String>> {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&self.repo)
+            .args(["rev-parse", "--symbolic-full-name", "--end-of-options", rev])
+            .output()?;
+        let name = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        Ok((out.status.success() && name.starts_with("refs/")).then_some(name))
+    }
+
     /// The best common ancestor of two commits, as `git merge-base` picks it, or `None` if
     /// they have no common history.
     pub fn merge_base(&self, a: &str, b: &str) -> io::Result<Option<ObjectId>> {
