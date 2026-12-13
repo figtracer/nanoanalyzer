@@ -25,7 +25,8 @@ rust-analyzer.
   928 pairs of concurrent reth PRs it flags 172 of the 173 pairs where git conflicts; 40
   branches take 0.4 s on a warm store ([results](docs/results.md#swarm)).
 - Cost follows the change: an edit to one file parses that file only and rebuilds only the
-  directory nodes on its path. Unchanged subtrees are skipped by digest.
+  directory nodes on its path. Unchanged subtrees are skipped by digest. `item-diff` parses
+  only the files that differ, also from an empty store.
 - An `item-diff` over a 50-file repository takes 0.08 s from an empty store
   ([results](docs/results.md)).
 - Deterministic: any machine derives byte-identical records from the same content.
@@ -49,8 +50,8 @@ src/os.rs (modified)
   ~ fn configure_allocator [body]  :55
   ~ fn restore_workload_allocator [body]  :84
 # 1 files: 1 added, 0 removed, 2 changed items
-diff: nodes read 4, outlines read 2
-derive: blobs parsed 6, reused 4; nodes built 12, reused 0
+diff: nodes read 12, outlines read 2
+derive: blobs parsed 2, reused 0; nodes built 0, reused 0
 ```
 
 A comment-only edit in the same commits is not reported, because comments are not part of an

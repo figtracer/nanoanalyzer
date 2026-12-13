@@ -5,8 +5,9 @@ nanoanalyzer [-C <repo>] [--stats] [--format text|json] <command> [args]
 ```
 
 `<rev>` is any git revision of the repository in `-C` (default: the current directory). Each
-command first derives the symbol tree of its revisions. Only trees and blobs that are not yet in
-the store are read and parsed. In a partial clone, the missing `.rs` blobs that a command parses
+command except `item-diff` first derives the symbol tree of its revision. Only trees and blobs
+that are not yet in the store are read and parsed. `item-diff` derives no symbol tree: it walks
+the two git trees and parses only the `.rs` files that differ and are not in the store. In a partial clone, the missing `.rs` blobs that a command parses
 are fetched from the promisor remote in one fetch. Revisions resolve through replace objects, as
 in `git log`, but object contents are read without them.
 
@@ -21,7 +22,8 @@ in `git log`, but object contents are read without them.
 | `swarm <base> [<ref>...] [--refs <pattern>]` | For each branch, the item-diff from its merge base with `<base>`; the items that two branches change; collisions; a merge order. `--refs` takes a `git for-each-ref` pattern, such as `'refs/heads/agent/*'`, and can repeat. See [swarm output](#swarm-output). |
 
 `--stats` prints the derivation work to stderr: blobs parsed and reused, symbol tree nodes built
-and reused. For `item-diff` it also prints how many nodes and outlines the diff read. For the
+and reused. For `item-diff` it also prints how many git trees (`nodes read`) and outlines the
+diff read. For the
 other queries it prints how many symbol tree nodes, outlines and source blobs the query read.
 
 With `NANOANALYZER_COUNTERS=1` in the environment, a command that succeeds also prints its I/O
@@ -176,8 +178,8 @@ definition sets `may_be_macro_generated` only if the file can call it. Other com
 change.
 
 `stats` holds the derivation counters of the run: `blobs_parsed`, `blobs_reused`,
-`nodes_built` and `nodes_reused`. For `item-diff` it also holds `nodes_read` and
-`outlines_read`. For `defs` and `refs` it also holds `nodes_read`, `outlines_read` and
+`nodes_built` and `nodes_reused`. For `item-diff` it also holds `nodes_read`, the git trees
+that the diff read, and `outlines_read`. For `defs` and `refs` it also holds `nodes_read`, `outlines_read` and
 `blobs_read`: the symbol tree nodes, outlines and source blobs that the query read. They are the same numbers that `--stats` prints, and they do not depend on
 timing. For the same store contents and arguments, they are the same on every run.
 

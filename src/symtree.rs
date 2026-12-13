@@ -13,7 +13,7 @@ use std::{collections::BTreeSet, io};
 use crate::{
     codec::{Reader, Writer},
     outline::{self, Kind, Outline},
-    source::{EntryKind, ObjectId, ObjectSource},
+    source::{EntryKind, ObjectId, ObjectSource, TreeEntry},
     store::{Space, Store},
     worker::Worker,
 };
@@ -280,11 +280,17 @@ impl<S: ObjectSource> Index<S> {
     /// Derives the symbol tree for `tree` and returns its root digest. Only trees and blobs
     /// missing from the store are read and parsed.
     pub fn derive(&mut self, tree: &str) -> io::Result<Digest> {
+        self.add_root(tree);
+        self.prefetch_tree(tree)?;
+        Ok(self.derive_tree(tree, false, 0)?.0)
+    }
+
+    /// Notes a tree that queries read from without deriving it, such as `item-diff`, so that a
+    /// prefetch in a partial clone looks for missing blobs under it.
+    pub fn add_root(&mut self, tree: &str) {
         if !self.roots.iter().any(|r| r == tree) {
             self.roots.push(tree.to_string());
         }
-        self.prefetch_tree(tree)?;
-        Ok(self.derive_tree(tree, false, 0)?.0)
     }
 
     /// In a partial clone, fetches in one round trip the blobs that deriving `tree` will parse.
@@ -339,14 +345,10 @@ impl<S: ObjectSource> Index<S> {
         {
             return Ok(());
         }
-        for e in self.source.tree(tree)? {
+        for e in self.source.tree(tree)?.into_iter().filter(indexed) {
             match e.kind {
                 EntryKind::Tree => self.needed_blobs(&e.id, true, out, deeper(depth)?)?,
-                EntryKind::Blob
-                    if e.name.ends_with(".rs") && !self.store.contains(Space::Outline, &e.id) =>
-                {
-                    out.push(e.id)
-                }
+                EntryKind::Blob if !self.store.contains(Space::Outline, &e.id) => out.push(e.id),
                 EntryKind::Blob => {}
             }
         }
@@ -373,7 +375,7 @@ impl<S: ObjectSource> Index<S> {
         }
         let mut node = Node::default();
         let mut all = Names::default();
-        for e in self.source.tree(tree)? {
+        for e in self.source.tree(tree)?.into_iter().filter(indexed) {
             let (digest, names) = match e.kind {
                 EntryKind::Tree => {
                     let below = deeper(depth)?;
@@ -385,10 +387,7 @@ impl<S: ObjectSource> Index<S> {
                         _ => continue,
                     }
                 }
-                EntryKind::Blob if e.name.ends_with(".rs") => {
-                    self.derive_blob(&e.id).map_err(|r| at(r, &e.name))?
-                }
-                EntryKind::Blob => continue,
+                EntryKind::Blob => self.derive_blob(&e.id).map_err(|r| at(r, &e.name))?,
             };
             node.entries.push(Entry {
                 name: e.name,
@@ -466,6 +465,12 @@ impl<S: ObjectSource> Index<S> {
             .get(Space::Symtree, tree)?
             .ok_or_else(|| io::Error::other("node vanished"))?;
         Node::decode(&bytes)
+    }
+
+    /// The outline of the file at `path`: [`Index::outline`], with the path in front of a
+    /// refused file's error.
+    pub fn outline_at(&mut self, blob: &str, path: &str) -> io::Result<Outline> {
+        self.outline(blob).map_err(|e| at(e, path))
     }
 
     pub fn outline(&mut self, blob: &str) -> io::Result<Outline> {
@@ -547,6 +552,11 @@ impl<S: ObjectSource> Index<S> {
         }
         Ok(None)
     }
+}
+
+/// Whether a tree entry is indexed: a subdirectory or a `.rs` file.
+pub fn indexed(e: &TreeEntry) -> bool {
+    e.kind == EntryKind::Tree || e.name.ends_with(".rs")
 }
 
 /// The most directories that may nest in a tree, as git's `core.maxTreeDepth`. Deriving and

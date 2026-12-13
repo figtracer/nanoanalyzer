@@ -4,10 +4,10 @@
    "changed_tp": 1,
    "counters": {
     "blobs_parsed": 1,
-    "blobs_reused": 20,
-    "nodes_built": 5,
+    "blobs_reused": 0,
+    "nodes_built": 0,
     "nodes_read": 10,
-    "nodes_reused": 70,
+    "nodes_reused": 0,
     "outlines_read": 2
    },
    "fn": [],
@@ -23,10 +23,10 @@
    "changed_tp": 16,
    "counters": {
     "blobs_parsed": 8,
-    "blobs_reused": 45,
-    "nodes_built": 17,
+    "blobs_reused": 0,
+    "nodes_built": 0,
     "nodes_read": 34,
-    "nodes_reused": 104,
+    "nodes_reused": 0,
     "outlines_read": 16
    },
    "fn": [],
@@ -42,10 +42,10 @@
    "changed_tp": 1,
    "counters": {
     "blobs_parsed": 2,
-    "blobs_reused": 31,
-    "nodes_built": 8,
+    "blobs_reused": 0,
+    "nodes_built": 0,
     "nodes_read": 16,
-    "nodes_reused": 63,
+    "nodes_reused": 0,
     "outlines_read": 4
    },
    "fn": [],
@@ -61,10 +61,10 @@
    "changed_tp": 2,
    "counters": {
     "blobs_parsed": 1,
-    "blobs_reused": 11,
-    "nodes_built": 5,
+    "blobs_reused": 0,
+    "nodes_built": 0,
     "nodes_read": 10,
-    "nodes_reused": 66,
+    "nodes_reused": 0,
     "outlines_read": 2
    },
    "fn": [],
@@ -80,10 +80,10 @@
    "changed_tp": 1,
    "counters": {
     "blobs_parsed": 1,
-    "blobs_reused": 6,
-    "nodes_built": 5,
+    "blobs_reused": 0,
+    "nodes_built": 0,
     "nodes_read": 10,
-    "nodes_reused": 60,
+    "nodes_reused": 0,
     "outlines_read": 2
    },
    "fn": [],
@@ -99,10 +99,10 @@
    "changed_tp": 12,
    "counters": {
     "blobs_parsed": 1,
-    "blobs_reused": 11,
-    "nodes_built": 5,
+    "blobs_reused": 0,
+    "nodes_built": 0,
     "nodes_read": 10,
-    "nodes_reused": 50,
+    "nodes_reused": 0,
     "outlines_read": 2
    },
    "fn": [],
@@ -118,10 +118,10 @@
    "changed_tp": 1,
    "counters": {
     "blobs_parsed": 1,
-    "blobs_reused": 13,
-    "nodes_built": 5,
+    "blobs_reused": 0,
+    "nodes_built": 0,
     "nodes_read": 10,
-    "nodes_reused": 64,
+    "nodes_reused": 0,
     "outlines_read": 2
    },
    "fn": [],
@@ -137,10 +137,10 @@
    "changed_tp": 7,
    "counters": {
     "blobs_parsed": 5,
-    "blobs_reused": 36,
-    "nodes_built": 14,
+    "blobs_reused": 0,
+    "nodes_built": 0,
     "nodes_read": 28,
-    "nodes_reused": 65,
+    "nodes_reused": 0,
     "outlines_read": 10
    },
    "fn": [],
@@ -156,10 +156,10 @@
    "changed_tp": 1,
    "counters": {
     "blobs_parsed": 1,
-    "blobs_reused": 11,
-    "nodes_built": 5,
+    "blobs_reused": 0,
+    "nodes_built": 0,
     "nodes_read": 10,
-    "nodes_reused": 52,
+    "nodes_reused": 0,
     "outlines_read": 2
    },
    "fn": [],
@@ -175,10 +175,10 @@
    "changed_tp": 6,
    "counters": {
     "blobs_parsed": 8,
-    "blobs_reused": 70,
-    "nodes_built": 15,
-    "nodes_read": 28,
-    "nodes_reused": 79,
+    "blobs_reused": 0,
+    "nodes_built": 0,
+    "nodes_read": 29,
+    "nodes_reused": 0,
     "outlines_read": 13
    },
    "fn": [],
@@ -194,10 +194,10 @@
    "changed_tp": 1,
    "counters": {
     "blobs_parsed": 2,
-    "blobs_reused": 30,
-    "nodes_built": 10,
+    "blobs_reused": 0,
+    "nodes_built": 0,
     "nodes_read": 20,
-    "nodes_reused": 61,
+    "nodes_reused": 0,
     "outlines_read": 4
    },
    "fn": [],
@@ -213,10 +213,10 @@
    "changed_tp": 13,
    "counters": {
     "blobs_parsed": 15,
-    "blobs_reused": 98,
-    "nodes_built": 35,
-    "nodes_read": 58,
-    "nodes_reused": 95,
+    "blobs_reused": 0,
+    "nodes_built": 0,
+    "nodes_read": 68,
+    "nodes_reused": 0,
     "outlines_read": 28
    },
    "fn": [],
@@ -232,10 +232,10 @@
    "changed_tp": 1,
    "counters": {
     "blobs_parsed": 1,
-    "blobs_reused": 12,
-    "nodes_built": 5,
+    "blobs_reused": 0,
+    "nodes_built": 0,
     "nodes_read": 10,
-    "nodes_reused": 59,
+    "nodes_reused": 0,
     "outlines_read": 2
    },
    "fn": [],
@@ -251,10 +251,10 @@
    "changed_tp": 4,
    "counters": {
     "blobs_parsed": 2,
-    "blobs_reused": 32,
-    "nodes_built": 7,
+    "blobs_reused": 0,
+    "nodes_built": 0,
     "nodes_read": 14,
-    "nodes_reused": 62,
+    "nodes_reused": 0,
     "outlines_read": 4
    },
    "fn": [],
@@ -270,10 +270,10 @@
    "changed_tp": 5,
    "counters": {
     "blobs_parsed": 4,
-    "blobs_reused": 42,
-    "nodes_built": 18,
-    "nodes_read": 26,
-    "nodes_reused": 86,
+    "blobs_reused": 0,
+    "nodes_built": 0,
+    "nodes_read": 36,
+    "nodes_reused": 0,
     "outlines_read": 8
    },
    "fn": [],
@@ -289,10 +289,10 @@
    "changed_tp": 1,
    "counters": {
     "blobs_parsed": 1,
-    "blobs_reused": 7,
-    "nodes_built": 6,
+    "blobs_reused": 0,
+    "nodes_built": 0,
     "nodes_read": 12,
-    "nodes_reused": 68,
+    "nodes_reused": 0,
     "outlines_read": 2
    },
    "fn": [],
@@ -308,10 +308,10 @@
    "changed_tp": 7,
    "counters": {
     "blobs_parsed": 1,
-    "blobs_reused": 11,
-    "nodes_built": 5,
+    "blobs_reused": 0,
+    "nodes_built": 0,
     "nodes_read": 10,
-    "nodes_reused": 66,
+    "nodes_reused": 0,
     "outlines_read": 2
    },
    "fn": [],
@@ -327,10 +327,10 @@
    "changed_tp": 2547,
    "counters": {
     "blobs_parsed": 416,
-    "blobs_reused": 554,
-    "nodes_built": 314,
-    "nodes_read": 606,
-    "nodes_reused": 145,
+    "blobs_reused": 0,
+    "nodes_built": 0,
+    "nodes_read": 626,
+    "nodes_reused": 0,
     "outlines_read": 826
    },
    "fn": [],
@@ -346,10 +346,10 @@
    "changed_tp": 4,
    "counters": {
     "blobs_parsed": 4,
-    "blobs_reused": 4,
-    "nodes_built": 9,
+    "blobs_reused": 0,
+    "nodes_built": 0,
     "nodes_read": 18,
-    "nodes_reused": 28,
+    "nodes_reused": 0,
     "outlines_read": 8
    },
    "fn": [],
@@ -365,10 +365,10 @@
    "changed_tp": 3,
    "counters": {
     "blobs_parsed": 2,
-    "blobs_reused": 30,
-    "nodes_built": 9,
+    "blobs_reused": 0,
+    "nodes_built": 0,
     "nodes_read": 18,
-    "nodes_reused": 73,
+    "nodes_reused": 0,
     "outlines_read": 4
    },
    "fn": [],
@@ -384,10 +384,10 @@
    "changed_tp": 1,
    "counters": {
     "blobs_parsed": 1,
-    "blobs_reused": 28,
-    "nodes_built": 6,
+    "blobs_reused": 0,
+    "nodes_built": 0,
     "nodes_read": 12,
-    "nodes_reused": 59,
+    "nodes_reused": 0,
     "outlines_read": 2
    },
    "fn": [],
@@ -403,10 +403,10 @@
    "changed_tp": 5,
    "counters": {
     "blobs_parsed": 2,
-    "blobs_reused": 13,
-    "nodes_built": 6,
+    "blobs_reused": 0,
+    "nodes_built": 0,
     "nodes_read": 12,
-    "nodes_reused": 65,
+    "nodes_reused": 0,
     "outlines_read": 4
    },
    "fn": [],
@@ -422,10 +422,10 @@
    "changed_tp": 1,
    "counters": {
     "blobs_parsed": 1,
-    "blobs_reused": 20,
-    "nodes_built": 5,
+    "blobs_reused": 0,
+    "nodes_built": 0,
     "nodes_read": 10,
-    "nodes_reused": 55,
+    "nodes_reused": 0,
     "outlines_read": 2
    },
    "fn": [],
@@ -441,10 +441,10 @@
    "changed_tp": 7,
    "counters": {
     "blobs_parsed": 3,
-    "blobs_reused": 11,
-    "nodes_built": 8,
-    "nodes_read": 14,
-    "nodes_reused": 62,
+    "blobs_reused": 0,
+    "nodes_built": 0,
+    "nodes_read": 16,
+    "nodes_reused": 0,
     "outlines_read": 6
    },
    "fn": [],
@@ -460,10 +460,10 @@
    "changed_tp": 1,
    "counters": {
     "blobs_parsed": 1,
-    "blobs_reused": 6,
-    "nodes_built": 5,
+    "blobs_reused": 0,
+    "nodes_built": 0,
     "nodes_read": 10,
-    "nodes_reused": 63,
+    "nodes_reused": 0,
     "outlines_read": 2
    },
    "fn": [],
@@ -479,10 +479,10 @@
    "changed_tp": 62,
    "counters": {
     "blobs_parsed": 25,
-    "blobs_reused": 65,
-    "nodes_built": 29,
-    "nodes_read": 56,
-    "nodes_reused": 78,
+    "blobs_reused": 0,
+    "nodes_built": 0,
+    "nodes_read": 58,
+    "nodes_reused": 0,
     "outlines_read": 52
    },
    "fn": [],
@@ -498,10 +498,10 @@
    "changed_tp": 0,
    "counters": {
     "blobs_parsed": 1,
-    "blobs_reused": 3,
-    "nodes_built": 4,
+    "blobs_reused": 0,
+    "nodes_built": 0,
     "nodes_read": 8,
-    "nodes_reused": 6,
+    "nodes_reused": 0,
     "outlines_read": 2
    },
    "fn": [],
@@ -517,10 +517,10 @@
    "changed_tp": 9,
    "counters": {
     "blobs_parsed": 5,
-    "blobs_reused": 3,
-    "nodes_built": 6,
+    "blobs_reused": 0,
+    "nodes_built": 0,
     "nodes_read": 12,
-    "nodes_reused": 6,
+    "nodes_reused": 0,
     "outlines_read": 10
    },
    "fn": [],
@@ -536,10 +536,10 @@
    "changed_tp": 1,
    "counters": {
     "blobs_parsed": 1,
-    "blobs_reused": 3,
-    "nodes_built": 4,
+    "blobs_reused": 0,
+    "nodes_built": 0,
     "nodes_read": 8,
-    "nodes_reused": 6,
+    "nodes_reused": 0,
     "outlines_read": 2
    },
    "fn": [],
@@ -555,10 +555,10 @@
    "changed_tp": 2,
    "counters": {
     "blobs_parsed": 1,
-    "blobs_reused": 4,
-    "nodes_built": 4,
+    "blobs_reused": 0,
+    "nodes_built": 0,
     "nodes_read": 8,
-    "nodes_reused": 11,
+    "nodes_reused": 0,
     "outlines_read": 2
    },
    "fn": [],
@@ -574,10 +574,10 @@
    "changed_tp": 0,
    "counters": {
     "blobs_parsed": 1,
-    "blobs_reused": 3,
-    "nodes_built": 4,
+    "blobs_reused": 0,
+    "nodes_built": 0,
     "nodes_read": 8,
-    "nodes_reused": 6,
+    "nodes_reused": 0,
     "outlines_read": 2
    },
    "fn": [],
@@ -593,10 +593,10 @@
    "changed_tp": 15,
    "counters": {
     "blobs_parsed": 8,
-    "blobs_reused": 16,
-    "nodes_built": 12,
+    "blobs_reused": 0,
+    "nodes_built": 0,
     "nodes_read": 24,
-    "nodes_reused": 5,
+    "nodes_reused": 0,
     "outlines_read": 16
    },
    "fn": [],
@@ -612,10 +612,10 @@
    "changed_tp": 14,
    "counters": {
     "blobs_parsed": 18,
-    "blobs_reused": 8,
-    "nodes_built": 16,
-    "nodes_read": 16,
-    "nodes_reused": 2,
+    "blobs_reused": 0,
+    "nodes_built": 0,
+    "nodes_read": 27,
+    "nodes_reused": 0,
     "outlines_read": 24
    },
    "fn": [],
@@ -631,10 +631,10 @@
    "changed_tp": 0,
    "counters": {
     "blobs_parsed": 1,
-    "blobs_reused": 5,
-    "nodes_built": 6,
+    "blobs_reused": 0,
+    "nodes_built": 0,
     "nodes_read": 12,
-    "nodes_reused": 11,
+    "nodes_reused": 0,
     "outlines_read": 2
    },
    "fn": [],
@@ -650,10 +650,10 @@
    "changed_tp": 1,
    "counters": {
     "blobs_parsed": 1,
-    "blobs_reused": 3,
-    "nodes_built": 4,
+    "blobs_reused": 0,
+    "nodes_built": 0,
     "nodes_read": 8,
-    "nodes_reused": 7,
+    "nodes_reused": 0,
     "outlines_read": 2
    },
    "fn": [],

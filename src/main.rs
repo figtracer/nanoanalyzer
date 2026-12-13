@@ -285,7 +285,12 @@ fn run(mut args: Vec<OsString>) -> io::Result<ExitCode> {
     let tree = source.resolve_tree(&raw[1])?;
     let mut ix = Index::new(source, Store::open(&Store::default_root()?));
     ix.parse_in_child(Worker::new());
-    let root = ix.derive(&tree)?;
+    // `item-diff` reads the git trees of its two revisions and parses only the files that
+    // differ, so it derives no symbol tree.
+    let root = match cmd {
+        "item-diff" => None,
+        _ => Some(ix.derive(&tree)?),
+    };
     let mut out = io::stdout().lock();
     let mut rename_candidates = None;
 
@@ -294,10 +299,10 @@ fn run(mut args: Vec<OsString>) -> io::Result<ExitCode> {
             out,
             "{{\"version\":{JSON_VERSION},\"command\":\"index\",\"rev\":{},\"root\":\"{}\",\"stats\":{}}}",
             js(cmd_args[0]),
-            hex(&root),
+            hex(&root.expect("index derives")),
             stats_json(&ix.stats, None)
         )?,
-        "index" => writeln!(out, "{}", hex(&root))?,
+        "index" => writeln!(out, "{}", hex(&root.expect("index derives")))?,
         "outline" => {
             let path = cmd_args[1];
             let blob = ix.find_file(&tree, path)?.ok_or_else(|| {
@@ -417,7 +422,6 @@ fn run(mut args: Vec<OsString>) -> io::Result<ExitCode> {
         }
         "item-diff" => {
             let to = ix.source.resolve_tree(&raw[2])?;
-            ix.derive(&to)?;
             let diff = query::item_diff(&mut ix, &tree, &to)?;
             if json {
                 write_item_diff_json(&mut out, cmd_args[0], cmd_args[1], &diff, &ix.stats)?;

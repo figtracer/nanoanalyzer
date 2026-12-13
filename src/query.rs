@@ -8,8 +8,8 @@ use std::{
 
 use crate::{
     outline::{self, IdentUse, Item, Kind, Outline, TopLevel, UseEdge},
-    source::{EntryKind, ObjectId, ObjectSource},
-    symtree::{Entry, Index, deeper, join, name_hash},
+    source::{EntryKind, ObjectId, ObjectSource, TreeEntry},
+    symtree::{Index, deeper, indexed, join, name_hash},
 };
 
 #[derive(Clone, Debug)]
@@ -616,6 +616,8 @@ const RENAME_MIN_KEPT: usize = 50;
 /// Items added, removed or changed between two trees, grouped by file and sorted by path
 /// components.
 pub fn item_diff<S: ObjectSource>(ix: &mut Index<S>, from: &str, to: &str) -> io::Result<ItemDiff> {
+    ix.add_root(from);
+    ix.add_root(to);
     let mut d = ItemDiff::default();
     let mut w = Walk::default();
     diff_trees(ix, from, to, "", &mut d, &mut w, 0)?;
@@ -629,8 +631,8 @@ pub fn item_diff<S: ObjectSource>(ix: &mut Index<S>, from: &str, to: &str) -> io
     ix.prefetch_outlines(&blobs)?;
     for (path, a, b) in w.modified {
         d.outlines_read += 2;
-        let old = ix.outline(&a)?;
-        let new = ix.outline(&b)?;
+        let old = ix.outline_at(&a, &path)?;
+        let new = ix.outline_at(&b, &path)?;
         let changes = diff_outlines(&old, &new);
         if !changes.is_empty() {
             d.files
@@ -969,7 +971,9 @@ struct Walk {
     added: Vec<(String, ObjectId)>,
 }
 
-/// Walks two trees and collects the files whose digests differ. Reads nodes, not outlines.
+/// Walks two git trees and collects the `.rs` files whose blobs differ. Git ids are content
+/// hashes, so a subtree with the same id on both sides is skipped unread. Reads trees, not
+/// outlines, and derives nothing: the cost follows the change, also from an empty store.
 fn diff_trees<S: ObjectSource>(
     ix: &mut Index<S>,
     a: &str,
@@ -979,20 +983,19 @@ fn diff_trees<S: ObjectSource>(
     w: &mut Walk,
     depth: usize,
 ) -> io::Result<()> {
-    let mut entries: BTreeMap<String, (Option<Entry>, Option<Entry>)> = BTreeMap::new();
-    d.nodes_read += 2;
-    for e in ix.node(a)?.entries {
+    let mut entries: BTreeMap<String, (Option<TreeEntry>, Option<TreeEntry>)> = BTreeMap::new();
+    for e in tree(ix, a, d)? {
         let slot = entries.entry(e.name.clone()).or_default();
         slot.0 = Some(e);
     }
-    for e in ix.node(b)?.entries {
+    for e in tree(ix, b, d)? {
         let slot = entries.entry(e.name.clone()).or_default();
         slot.1 = Some(e);
     }
     for (name, pair) in entries {
         let path = join(prefix, &name);
         match pair {
-            (Some(x), Some(y)) if x.digest == y.digest => {}
+            (Some(x), Some(y)) if x.id == y.id && x.kind == y.kind => {}
             (Some(x), Some(y)) if x.kind == EntryKind::Tree && y.kind == EntryKind::Tree => {
                 diff_trees(ix, &x.id, &y.id, &path, d, w, deeper(depth)?)?;
             }
@@ -1001,10 +1004,10 @@ fn diff_trees<S: ObjectSource>(
             }
             (x, y) => {
                 if let Some(x) = x {
-                    side(ix, &x, &path, &mut w.removed)?;
+                    side(ix, &x, &path, &mut w.removed, d, depth)?;
                 }
                 if let Some(y) = y {
-                    side(ix, &y, &path, &mut w.added)?;
+                    side(ix, &y, &path, &mut w.added, d, depth)?;
                 }
             }
         }
@@ -1012,20 +1015,29 @@ fn diff_trees<S: ObjectSource>(
     Ok(())
 }
 
-/// Collects every file under an entry that exists on one side only.
+/// The indexed entries of a git tree, counted in [`ItemDiff::nodes_read`].
+fn tree<S: ObjectSource>(ix: &mut Index<S>, id: &str, d: &mut ItemDiff) -> io::Result<Vec<TreeEntry>> {
+    d.nodes_read += 1;
+    Ok(ix.source.tree(id)?.into_iter().filter(indexed).collect())
+}
+
+/// Collects every `.rs` file under an entry that exists on one side only.
 fn side<S: ObjectSource>(
     ix: &mut Index<S>,
-    e: &Entry,
+    e: &TreeEntry,
     path: &str,
     out: &mut Vec<(String, ObjectId)>,
+    d: &mut ItemDiff,
+    depth: usize,
 ) -> io::Result<()> {
     match e.kind {
         EntryKind::Blob => out.push((path.to_string(), e.id.clone())),
-        EntryKind::Tree => out.extend(
-            ix.files(&e.id)?
-                .into_iter()
-                .map(|(p, id)| (join(path, &p), id)),
-        ),
+        EntryKind::Tree => {
+            let below = deeper(depth)?;
+            for c in tree(ix, &e.id, d)? {
+                side(ix, &c, &join(path, &c.name), out, d, below)?;
+            }
+        }
     }
     Ok(())
 }
@@ -1040,7 +1052,7 @@ fn sides<S: ObjectSource>(
         .into_iter()
         .map(|(path, blob)| {
             d.outlines_read += 1;
-            let outline = ix.outline(&blob)?;
+            let outline = ix.outline_at(&blob, &path)?;
             Ok(Side {
                 path,
                 blob,

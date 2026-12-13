@@ -1056,17 +1056,18 @@ fn cli_json_output() {
             r#"],"use_edges":0},"#,
             r#"{"path":"src/new.rs","status":"renamed","renamed_from":"src/old.rs","kept":null,"changes":[],"use_edges":0}],"#,
             r#""totals":{"files":2,"added":3,"removed":1,"changed":1,"moved":0},"#,
-            r#""stats":{"blobs_parsed":3,"blobs_reused":1,"nodes_built":4,"nodes_reused":0,"nodes_read":4,"outlines_read":4}}"#,
+            r#""stats":{"blobs_parsed":3,"blobs_reused":0,"nodes_built":0,"nodes_reused":0,"nodes_read":4,"outlines_read":4}}"#,
             "\n"
         )
     );
+    // `item-diff` derives no symbol tree, so `defs` derives HEAD from the outlines it left.
     assert_eq!(
         run(&["defs", "HEAD", "b", "--from", "src/lib.rs"]),
         concat!(
             r#"{"version":2,"command":"defs","rev":"HEAD","name":"b","from":"src/lib.rs","hits":["#,
             r#"{"path":"src/lib.rs","line":4,"kind":"fn","name":"b","qualified_name":"b","container":[],"#,
             r#""signature":"pub fn b()","rank":0,"reason":"same file"}],"#,
-            r#""stats":{"blobs_parsed":0,"blobs_reused":0,"nodes_built":0,"nodes_reused":1,"#,
+            r#""stats":{"blobs_parsed":0,"blobs_reused":2,"nodes_built":2,"nodes_reused":0,"#,
             r#""nodes_read":6,"outlines_read":2,"blobs_read":0}}"#,
             "\n"
         )

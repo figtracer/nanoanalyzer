@@ -105,8 +105,14 @@ function. The encoding is a versioned binary format.
 A symbol tree node lists the `.rs` files and the subdirectories that contain `.rs` files, each
 with its object id and digest. A file's digest is the BLAKE3 hash of its encoded outline. A
 directory's digest is the hash of its encoded node. Nodes are stored by tree id, so derivation
-stops at the first subtree that is already in the store. `item-diff` walks both trees and skips
-every entry whose digest is the same on both sides.
+stops at the first subtree that is already in the store.
+
+`item-diff` does not derive symbol trees. It walks the two git trees, skips every subtree and
+file whose git id is the same on both sides, and reads the outlines of the `.rs` files that
+differ, parsing the ones that are not in the store. Git ids are content hashes, so its cost
+follows the change also from an empty store: a one-file edit parses two blobs, however large
+the repository. A file whose blob changed but whose outline did not, such as after a comment
+edit, is read and compared, and gives no change.
 
 Each entry also carries two Bloom filters, about 12 bits per name: one over the names that
 `defs` can find under it (items, fields and variants), one over its identifiers. `defs` and
