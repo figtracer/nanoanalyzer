@@ -4,7 +4,7 @@
 For each row of the JSON lines that `mutate.py` wrote, the script rebuilds the same change in
 a local clone (a history range, or the mutant in the working tree), asks sem for the tests,
 and counts the failing tests that sem's list has. A failing test counts as listed when sem
-lists a test function of the same name, which favours sem. Doc tests have no such name and
+lists a test function of the same name, or is the mutated function, which favours sem. Doc tests have no such name and
 count as missed when they fail. Local only.
 
 usage: sem.py --repo PATH --sem PATH results.jsonl...
@@ -55,16 +55,19 @@ def main():
                     sys.exit(f"cannot rebuild the mutant of {row}")
                 names, code = sem_tests(a.sem, a.repo, "HEAD")
                 git(a.repo, "checkout", "-q", "--force", commit)
+            listed = len(names)
+            # A mutated test counts as listed: sem does not list the changed test itself.
+            names.add(row.get("fn"))
             missed = [t for t in row["failing_tests"]
                       if t.rsplit("::", 1)[-1].split("$")[-1] not in names]
             n["checks"] += 1
             n["failing"] += len(row["failing_tests"])
             n["sem_missed"] += len(missed)
             n["sem_errors"] += code != 0
-            n["sem_tests"] += len(names)
+            n["sem_tests"] += listed
             print(json.dumps({"commit": commit[:10], "check": row["check"],
                               "failing": len(row["failing_tests"]), "sem_missed": len(missed),
-                              "sem_tests": len(names), "missed": missed[:5]}), flush=True)
+                              "sem_tests": listed, "missed": missed[:5]}), flush=True)
     print("TOTAL", json.dumps(n))
 
 
