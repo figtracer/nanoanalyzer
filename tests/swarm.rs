@@ -85,6 +85,8 @@ impl Repo {
             .diff(&mut ix, |c| git.resolve_tree(c))
             .unwrap()
             .join()
+            .confirm(&mut ix, |c| git.resolve_tree(c))
+            .unwrap()
             .report()
     }
 }
@@ -470,4 +472,32 @@ fn a_trait_method_change_meets_a_new_impl_of_the_trait() {
     );
     let r = repo.swarm(&["sig", "impl"]);
     assert_eq!(collisions(&r), ["Semantic 0 1 Tr::m <Bar as Tr>::m"]);
+}
+
+#[test]
+fn a_semantic_collision_needs_a_use_that_can_resolve_to_the_item() {
+    let new = "pub fn new(x: u8) -> u8 {\n    x\n}\n";
+    let repo = Repo::new(&[
+        (
+            "Cargo.toml",
+            "[package]\nname = \"k\"\nedition = \"2021\"\n",
+        ),
+        ("src/lib.rs", "pub mod a;\npub mod b;\nmod u;\n"),
+        ("src/a.rs", new),
+        ("src/b.rs", new),
+        ("src/u.rs", "pub fn u() {}\n"),
+    ]);
+    repo.branch("sig", &[("src/a.rs", &new.replace("u8)", "u16)"))]);
+    let call = |f: &str, m: &str| {
+        format!("pub fn u() {{}}\npub fn {f}() -> u8 {{\n    crate::{m}::new(1)\n}}\n")
+    };
+    repo.branch("other", &[("src/u.rs", &call("v", "b"))]);
+    repo.branch("same", &[("src/u.rs", &call("w", "a"))]);
+    let r = repo.swarm(&["sig", "other", "same"]);
+    let semantic: Vec<String> = collisions(&r)
+        .into_iter()
+        .filter(|c| c.starts_with("Semantic"))
+        .collect();
+    assert_eq!(semantic, ["Semantic 0 2 new w"]);
+    assert_eq!(r.joined.unconfirmed, 1);
 }

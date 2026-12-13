@@ -303,6 +303,7 @@ fn run(mut args: Vec<OsString>) -> io::Result<ExitCode> {
         let report = resolved
             .diff(&mut ix, |commit| trees.resolve_tree(commit))?
             .join()
+            .confirm(&mut ix, |commit| trees.resolve_tree(commit))?
             .report();
         let mut out = io::stdout().lock();
         if json {
@@ -313,12 +314,14 @@ fn run(mut args: Vec<OsString>) -> io::Result<ExitCode> {
         if stats {
             let d = &report.joined.diffed;
             eprintln!(
-                "swarm: nodes read {}, outlines read {}, blobs read {}; rows {}, mentions {}",
+                "swarm: nodes read {}, outlines read {}, blobs read {}; rows {}, mentions {}, \
+                 semantic collisions unconfirmed {}",
                 d.nodes_read,
                 d.outlines_read,
                 d.blobs_read,
                 d.rows.len(),
-                d.mentions.len()
+                d.mentions.len(),
+                report.joined.unconfirmed
             );
             let s = ix.stats;
             eprintln!(
