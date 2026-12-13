@@ -1432,3 +1432,22 @@ fn a_bound_has_the_methods_of_its_supertraits_and_of_the_standard_library() {
     assert_eq!(calls(&w, "one"), ["dispatch k::Own::one"]);
     assert_eq!(calls(&w, "k"), vec!["dispatch k::Sup::k"; 2]);
 }
+
+#[test]
+fn a_blanket_impl_of_the_repository_may_come_first() {
+    // rustc: `a.go()` on a value is `Blanket::go(self)` of `impl<T> Blanket for T`, found
+    // before `A::go(&self)`; `w.w()` on `&W` is the method of `impl<T> Tw for &T`; `b.hit()`
+    // on `Box<B>` is the one of `impl Th for Box<B>`; `t.go()` on `T: Local` is
+    // `Blanket::go`.
+    let w = typed(
+        "pub trait Blanket { fn go(self) where Self: Sized {} }\nimpl<T> Blanket for T {}\n\
+         pub struct W;\nimpl W { pub fn w(self) {} }\n\
+         pub trait Tw { fn w(&self); }\nimpl<T: ?Sized> Tw for &T { fn w(&self) {} }\n\
+         pub trait Th { fn hit(self); }\nimpl Th for Box<B> { fn hit(self) {} }\n\
+         pub trait Local { fn go(&self) {} }\n\
+         fn f<T: Local>(a: A, w: &W, b: Box<B>, t: T) { a.go(); w.w(); b.hit(); t.go(); }\n",
+    );
+    assert_eq!(calls(&w, "go"), vec!["unknown: method call"; 2]);
+    assert_eq!(calls(&w, "w"), ["unknown: method call"]);
+    assert_eq!(calls(&w, "hit"), ["unknown: method call"]);
+}
