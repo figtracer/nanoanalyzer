@@ -1743,3 +1743,43 @@ fn metavariable_names_are_compared_as_rustc_compares_names() {
                m!(Three);\n";
     assert_eq!(generated(src), ["One", "Three"]);
 }
+
+#[test]
+fn tokens_from_different_places_of_a_transcriber_stay_apart() {
+    // rustc never joins two tokens that come from different places: a binding, a token of the
+    // transcriber, a separator, or two iterations. The expander wrote them without a space
+    // and parsed the text again. rustc 1.98 defines the items below in editions 2015 to 2024.
+    //
+    // `/` and `*` made a block comment, which hid `Hidden` and `B`.
+    let src = "macro_rules! m {\n    ($a:tt, $b:tt) => {\n        pub const A: &str = \
+               stringify!($a$b);\n        pub struct Hidden;\n        pub const B: &str = \
+               stringify!($b$a);\n        pub struct One;\n    };\n}\nm!(/, *);\n";
+    assert_eq!(generated(src), ["A", "Hidden", "B", "One"], "$a$b");
+    let src = "macro_rules! m {\n    ($a:tt) => {\n        pub const A: &str = stringify!(/$a);\n\
+               \x20       pub struct Hidden;\n        pub const B: &str = stringify!($a/);\n\
+               \x20       pub struct One;\n    };\n}\nm!(*);\n";
+    assert_eq!(generated(src), ["A", "Hidden", "B", "One"], "/$a");
+    // `r` and a string made a raw string, which ends at another quote: the expander listed
+    // `Evil` and `B`, which are text inside the string for rustc.
+    let src = "macro_rules! m {\n    ($a:ident, $b:literal) => {\n        pub const A: &str = \
+               stringify!($a$b);\n        pub struct One;\n    };\n}\n\
+               m!(r, \"\\\"); pub struct Evil; pub const B: &str = stringify!(\\\"\");\n";
+    assert_eq!(generated(src), ["A", "One"], "r and a string");
+    // A separator after a binding, the end of an iteration before the start of the next one,
+    // and the token after a repetition made `//` or `/*`. The text then did not parse, and
+    // the call was not expanded.
+    for (body, call) in [
+        ("$($a)/ *", "m!(/, /);"),
+        ("$(* $a /)*", "m!(x, y);"),
+        ("$($a /)** 1", "m!(x, y);"),
+    ] {
+        let src = format!(
+            "macro_rules! m {{\n    ($($a:tt),*) => {{ pub const A: &str = stringify!({body}); \
+             pub struct One; }};\n}}\n{call}\n"
+        );
+        assert_eq!(generated(&src), ["A", "One"], "{body}");
+    }
+    // `struct` and a name that starts with a character that is not alphanumeric made one name.
+    let src = "macro_rules! m {\n    ($n:ident) => { pub struct$n; };\n}\nm!(\u{2118});\n";
+    assert_eq!(generated(src), ["\u{2118}"]);
+}
