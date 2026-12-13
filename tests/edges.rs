@@ -1642,3 +1642,19 @@ fn a_macro_statement_with_attributes_is_one_of_the_block() {
     );
     assert_eq!(calls(&w, "lone"), ["unknown: macro in scope", "k::m::lone"]);
 }
+
+#[test]
+fn self_has_the_references_of_its_parameter() {
+    // rustc: in `&mut self`, `self` is `&mut J`, and `self.count()` is `Iterator::count` of
+    // the impl for `&mut J`, before `J::count(self)`. In `impl Tr for &K`, `self` of
+    // `&self` is `&&K`: `self.clone()` clones the `&K`, before `K::clone(&self)`.
+    let w = typed(
+        "pub struct J;\npub struct K;\nimpl J { pub fn count(self) -> usize { 0 } }\n\
+         impl K { pub fn clone(&self) -> K { K } }\n\
+         impl Iterator for J { type Item = u8; fn next(&mut self) -> Option<u8> { self.count(); None } }\n\
+         pub trait Tr { fn t(&self); }\n\
+         impl Tr for &K { fn t(&self) { self.clone(); } }\n",
+    );
+    assert_eq!(calls(&w, "count"), ["unknown: method call"]);
+    assert_eq!(calls(&w, "clone"), ["unknown: method call"]);
+}
