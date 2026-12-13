@@ -440,6 +440,87 @@ fn impls_with_other_generic_arguments_pair_only_when_left_over() {
 }
 
 #[test]
+fn an_item_moved_to_another_container_of_the_same_path_is_a_change() {
+    // Two impls of one type, `#[cfg]` variants of a module or trait, and extern blocks give
+    // their items the same container path. An item moved from one to the other changes its
+    // bounds, the cfg it is compiled under, or its ABI.
+    let cases: &[(&str, &str, &[&str])] = &[
+        (
+            "impl<T> Foo<T> {\n    fn a(&self) {}\n}\nimpl Foo<u8> {\n    fn c(&self) {}\n}\n",
+            "impl<T> Foo<T> {\n}\nimpl Foo<u8> {\n    fn a(&self) {}\n    fn c(&self) {}\n}\n",
+            &["-Foo<T>::a", "+Foo<u8>::a"],
+        ),
+        (
+            "impl<T: Clone> Foo<T> {\n    fn a(&self) {}\n}\nimpl<T> Foo<T> {\n}\n",
+            "impl<T: Clone> Foo<T> {\n}\nimpl<T> Foo<T> {\n    fn a(&self) {}\n}\n",
+            &["-Foo<T>::a", "+Foo<T>::a"],
+        ),
+        (
+            "impl Tr for Foo<u8> {\n    fn a(&self) {}\n}\nimpl Tr for Foo<u16> {}\n",
+            "impl Tr for Foo<u8> {}\nimpl Tr for Foo<u16> {\n    fn a(&self) {}\n}\n",
+            &["-<Foo<u8> as Tr>::a", "+<Foo<u16> as Tr>::a"],
+        ),
+        (
+            "#[cfg(a)]\nmod m {\n    fn f() {}\n}\n#[cfg(not(a))]\nmod m {\n}\n",
+            "#[cfg(a)]\nmod m {\n}\n#[cfg(not(a))]\nmod m {\n    fn f() {}\n}\n",
+            &["-m::f", "+m::f"],
+        ),
+        (
+            "#[cfg(a)]\ntrait T {\n    fn f() {}\n}\n#[cfg(not(a))]\ntrait T {\n}\n",
+            "#[cfg(a)]\ntrait T {\n}\n#[cfg(not(a))]\ntrait T {\n    fn f() {}\n}\n",
+            &["-T::f", "+T::f"],
+        ),
+        (
+            "#[cfg(a)]\nmod m {\n    pub use x::Y;\n}\n#[cfg(not(a))]\nmod m {\n}\n",
+            "#[cfg(a)]\nmod m {\n}\n#[cfg(not(a))]\nmod m {\n    pub use x::Y;\n}\n",
+            &["-use x::Y", "+use x::Y"],
+        ),
+        (
+            "extern \"C\" {\n    fn f();\n}\nextern \"system\" {\n    fn g();\n}\n",
+            "extern \"C\" {\n}\nextern \"system\" {\n    fn f();\n    fn g();\n}\n",
+            &["~f s=true b=false a=false"],
+        ),
+        (
+            "mod m {\n    extern \"C\" {\n        fn f();\n    }\n    extern \"system\" {}\n}\n",
+            "mod m {\n    extern \"C\" {}\n    extern \"system\" {\n        fn f();\n    }\n}\n",
+            &["~m::f s=true b=false a=false"],
+        ),
+        (
+            "#[link(name = \"a\")]\nextern \"C\" {\n    fn f();\n}\n\
+             #[link(name = \"b\")]\nextern \"C\" {\n    fn g();\n}\n",
+            "#[link(name = \"a\")]\nextern \"C\" {\n}\n\
+             #[link(name = \"b\")]\nextern \"C\" {\n    fn f();\n    fn g();\n}\n",
+            &["~f s=false b=false a=true"],
+        ),
+        (
+            "extern \"C\" {\n    fn f();\n}\n",
+            "unsafe extern \"C\" {\n    fn f();\n}\n",
+            &[
+                "-toplevel extern \"C\"",
+                "+toplevel unsafe extern \"C\"",
+                "~f s=true b=false a=false",
+            ],
+        ),
+    ];
+    for (before, after, want) in cases {
+        assert_eq!(changes(before, after), *want, "{before}");
+    }
+
+    // A changed impl header still pairs the impls, and their items with each other.
+    assert_eq!(
+        changes(
+            "impl<'a> S<'a> {\n    fn a(&self) {}\n}\n",
+            "impl S {\n    fn a(&self) {}\n}\n"
+        ),
+        ["~impl S s=true b=false a=false"]
+    );
+    // Moving whole `#[cfg]` variants, or items inside one, is no change.
+    let before = "#[cfg(a)]\nmod m {\n    fn f() {}\n    fn g() {}\n}\n#[cfg(not(a))]\nmod m {\n    fn f() {}\n}\n";
+    let after = "#[cfg(not(a))]\nmod m {\n    fn f() {}\n}\n#[cfg(a)]\nmod m {\n    fn g() {}\n    fn f() {}\n}\n";
+    assert_eq!(changes(before, after), Vec::<String>::new());
+}
+
+#[test]
 fn optional_comma_after_a_block_arm_is_not_a_change() {
     // A comma after an arm whose body ends in a block is optional, and rustfmt removes it
     // (`match_block_trailing_comma = false`, the default) or adds it (`true`).
