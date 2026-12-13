@@ -2,7 +2,7 @@
 
 use std::{
     cmp::Reverse,
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, BinaryHeap},
     io,
 };
 
@@ -768,40 +768,145 @@ fn pair_files(removed: &[Side], added: &[Side]) -> (Vec<(usize, usize, Option<u8
         }
     }
 
-    let mut postings: BTreeMap<ItemKey, Vec<usize>> = BTreeMap::new();
-    for (a, s) in added.iter().enumerate().filter(|(a, _)| !a_used[*a]) {
-        for k in item_keys(&s.outline) {
-            postings.entry(k).or_default().push(a);
-        }
+    // Item keys interned as indices into one sorted list, so each file's keys are a sorted
+    // slice of numbers.
+    fn keys<'a>(sides: &'a [Side], used: &[bool]) -> Vec<Option<BTreeSet<ItemKey<'a>>>> {
+        sides
+            .iter()
+            .zip(used)
+            .map(|(s, &u)| (!u).then(|| item_keys(&s.outline)))
+            .collect()
     }
-    // (kept percent, shared keys, removed, added), best first.
-    let mut candidates = Vec::new();
-    for (r, s) in removed.iter().enumerate().filter(|(r, _)| !r_used[*r]) {
-        let own = item_keys(&s.outline);
-        let mut shared: BTreeMap<usize, usize> = BTreeMap::new();
-        for k in &own {
-            for &a in postings.get(k).into_iter().flatten() {
-                *shared.entry(a).or_default() += 1;
-            }
-        }
-        for (a, n) in shared {
-            let kept = n * 100 / own.len();
-            if kept >= RENAME_MIN_KEPT {
-                candidates.push((Reverse(kept), Reverse(n), r, a));
-            }
-        }
-    }
-    candidates.sort();
-    let held = candidates.len() as u64;
-    for (Reverse(kept), _, r, a) in candidates {
-        if !r_used[r] && !a_used[a] {
-            r_used[r] = true;
-            a_used[a] = true;
-            pairs.push((r, a, Some(kept as u8)));
-        }
-    }
+    let (r_keys, a_keys) = (keys(removed, &r_used), keys(added, &a_used));
+    let mut all: Vec<ItemKey> = r_keys.iter().chain(&a_keys).flatten().flatten().copied().collect();
+    all.sort_unstable();
+    all.dedup();
+    let intern = |sets: Vec<Option<BTreeSet<ItemKey>>>| -> Vec<Option<Vec<u32>>> {
+        sets.into_iter()
+            .map(|set| {
+                set.map(|set| {
+                    set.iter()
+                        .map(|k| all.binary_search(k).expect("interned") as u32)
+                        .collect()
+                })
+            })
+            .collect()
+    };
+    let (r_ids, a_ids) = (intern(r_keys), intern(a_keys));
+    let (renames, held) = greedy_renames(&r_ids, &a_ids, all.len());
+    pairs.extend(renames.into_iter().map(|(r, a, kept)| (r, a, Some(kept))));
     (pairs, held)
 }
+
+/// Pairs removed with added files by their item keys: sorted key indices below `keys`, `None`
+/// for a file that is already paired. Returns `(removed, added, kept percent)` and the most
+/// candidate pairs held at once.
+///
+/// The result is the greedy pairing, best first by (kept percent, shared keys, removed,
+/// added), that skips files already paired: a removed file keeps at least
+/// [`RENAME_MIN_KEPT`] percent of its keys in the added one. Holding every candidate pair is
+/// quadratic, since test programs that each hold only `fn main` all share it. So each removed
+/// file keeps a list of its best candidates among the unpaired added files, at most
+/// [`RENAME_LIST`], and a heap holds the head of each list. A head whose added file has paired
+/// since moves to the next entry, and an exhausted list that was cut is computed again. The
+/// heap's next valid head is always the greedy's next pair.
+pub fn greedy_renames(
+    removed: &[Option<Vec<u32>>],
+    added: &[Option<Vec<u32>>],
+    keys: usize,
+) -> (Vec<(usize, usize, u8)>, u64) {
+    let mut postings: Vec<Vec<u32>> = vec![Vec::new(); keys];
+    for (a, ks) in added.iter().enumerate() {
+        for &k in ks.iter().flatten() {
+            postings[k as usize].push(a as u32);
+        }
+    }
+    let mut a_used: Vec<bool> = added.iter().map(Option::is_none).collect();
+    let mut shared = vec![0usize; added.len()];
+    let mut touched = Vec::new();
+    // The candidates of removed file `r` among the unpaired added files, best last, and
+    // whether the list was cut.
+    let mut list = |r: usize, own: &[u32], a_used: &[bool]| -> Candidates {
+        for &k in own {
+            for &a in &postings[k as usize] {
+                let a = a as usize;
+                if shared[a] == 0 {
+                    touched.push(a);
+                }
+                shared[a] += 1;
+            }
+        }
+        let mut c: Vec<Candidate> = Vec::new();
+        for a in touched.drain(..) {
+            let n = std::mem::take(&mut shared[a]);
+            let kept = n * 100 / own.len();
+            if kept >= RENAME_MIN_KEPT && !a_used[a] {
+                c.push((Reverse(kept), Reverse(n), r, a));
+            }
+        }
+        let cut = c.len() > RENAME_LIST;
+        if cut {
+            c.select_nth_unstable(RENAME_LIST);
+            c.truncate(RENAME_LIST);
+        }
+        c.sort_unstable_by(|x, y| y.cmp(x));
+        Candidates { best_last: c, cut }
+    };
+    let mut lists: Vec<Candidates> = Vec::with_capacity(removed.len());
+    let mut heap = BinaryHeap::new();
+    let mut held = 0u64;
+    for (r, own) in removed.iter().enumerate() {
+        let c = match own {
+            Some(own) if !own.is_empty() => list(r, own, &a_used),
+            _ => Candidates::default(),
+        };
+        held += c.best_last.len() as u64;
+        if let Some(&head) = c.best_last.last() {
+            heap.push(Reverse(head));
+        }
+        lists.push(c);
+    }
+    let mut most = held;
+    let mut pairs = Vec::new();
+    while let Some(Reverse((Reverse(kept), _, r, a))) = heap.pop() {
+        let c = &mut lists[r];
+        if !a_used[a] {
+            a_used[a] = true;
+            pairs.push((r, a, kept as u8));
+            held -= c.best_last.len() as u64;
+            *c = Candidates::default();
+            continue;
+        }
+        while c.best_last.last().is_some_and(|&(_, _, _, a)| a_used[a]) {
+            c.best_last.pop();
+            held -= 1;
+        }
+        if c.best_last.is_empty() && c.cut {
+            let own = removed[r].as_deref().expect("a listed removed file has keys");
+            *c = list(r, own, &a_used);
+            held += c.best_last.len() as u64;
+            most = most.max(held);
+        }
+        if let Some(&head) = c.best_last.last() {
+            heap.push(Reverse(head));
+        }
+    }
+    (pairs, most)
+}
+
+/// A candidate rename: (kept percent, shared keys, removed, added), ordered best first.
+type Candidate = (Reverse<usize>, Reverse<usize>, usize, usize);
+
+/// The candidates of one removed file, best last, and whether more were left out.
+#[derive(Default)]
+struct Candidates {
+    best_last: Vec<Candidate>,
+    cut: bool,
+}
+
+/// The most candidates that a removed file keeps at once while files are paired as renames.
+/// More are computed again when these are used up.
+const RENAME_LIST: usize = 64;
 
 type ItemKey<'a> = (&'a [String], Kind, &'a str);
 

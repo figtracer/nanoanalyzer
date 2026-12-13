@@ -1867,3 +1867,76 @@ fn a_number_and_a_dot_from_different_places_stay_apart() {
         assert_eq!(of_f, Vec::<String>::new(), "{transcriber}");
     }
 }
+
+/// The greedy pairing of all candidate pairs, sorted best first, as `item-diff` did before it
+/// kept short lists: the reference for `greedy_renames`.
+fn renames_by_sorting(
+    removed: &[Option<Vec<u32>>],
+    added: &[Option<Vec<u32>>],
+) -> Vec<(usize, usize, u8)> {
+    use std::cmp::Reverse;
+    let mut candidates = Vec::new();
+    for (r, own) in removed.iter().enumerate() {
+        let Some(own) = own else { continue };
+        for (a, theirs) in added.iter().enumerate() {
+            let Some(theirs) = theirs else { continue };
+            let n = own.iter().filter(|k| theirs.contains(k)).count();
+            if n == 0 {
+                continue;
+            }
+            let kept = n * 100 / own.len();
+            if kept >= 50 {
+                candidates.push((Reverse(kept), Reverse(n), r, a));
+            }
+        }
+    }
+    candidates.sort();
+    let (mut r_used, mut a_used) = (vec![false; removed.len()], vec![false; added.len()]);
+    let mut pairs = Vec::new();
+    for (Reverse(kept), _, r, a) in candidates {
+        if !r_used[r] && !a_used[a] {
+            r_used[r] = true;
+            a_used[a] = true;
+            pairs.push((r, a, kept as u8));
+        }
+    }
+    pairs
+}
+
+#[test]
+fn rename_pairing_equals_the_greedy_over_all_candidates() {
+    // A fixed linear congruential generator: the same cases on every run.
+    let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+    let mut next = |n: u64| {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) % n
+    };
+    for case in 0..3000 {
+        // Few keys and many files, so that lists are cut and computed again.
+        let keys = 1 + next(12) as u32;
+        let files = |count: u64, next: &mut dyn FnMut(u64) -> u64| -> Vec<Option<Vec<u32>>> {
+            (0..count)
+                .map(|_| {
+                    if next(8) == 0 {
+                        return None;
+                    }
+                    let mut ks: Vec<u32> =
+                        (0..1 + next(4)).map(|_| next(u64::from(keys)) as u32).collect();
+                    ks.sort_unstable();
+                    ks.dedup();
+                    Some(ks)
+                })
+                .collect()
+        };
+        let removed = files(next(150), &mut next);
+        let added = files(next(150), &mut next);
+        let (pairs, _) = query::greedy_renames(&removed, &added, keys as usize);
+        assert_eq!(
+            pairs,
+            renames_by_sorting(&removed, &added),
+            "case {case}: {removed:?} {added:?}"
+        );
+    }
+}
