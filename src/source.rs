@@ -136,6 +136,33 @@ impl GitSource {
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     }
 
+    /// The tree of the working tree: the tracked files as they are on disk, and the
+    /// untracked ones that are not ignored, as `git add -A` would stage them. The tree is
+    /// written to the object store through a copy of the index, as `git stash create` writes
+    /// one; the index and the refs of the repository do not change.
+    pub fn worktree_tree(&self) -> io::Result<ObjectId> {
+        let run = |cmd: &mut Command| -> io::Result<String> {
+            let out = cmd.output()?;
+            if !out.status.success() {
+                let err = String::from_utf8_lossy(&out.stderr);
+                return Err(io::Error::other(format!("git: {}", err.trim())));
+            }
+            Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+        };
+        let index = run(git(&self.repo).args(["rev-parse", "--path-format=absolute", "--git-path", "index"]))?;
+        let copy = std::env::temp_dir().join(format!("nanoanalyzer-index-{}", std::process::id()));
+        // A copy keeps the cached file times, so only changed files are hashed. A repository
+        // with no index yet starts from an empty one.
+        match std::fs::copy(&index, &copy) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        let tree = run(git(&self.repo).env("GIT_INDEX_FILE", &copy).args(["add", "-A"]))
+            .and_then(|_| run(git(&self.repo).env("GIT_INDEX_FILE", &copy).arg("write-tree")));
+        let _ = std::fs::remove_file(&copy);
+        tree
+    }
+
     /// The full name of a ref, such as `refs/heads/x` for `x`, or `None` for a revision that
     /// is not a ref.
     pub fn full_ref_name(&self, rev: &str) -> io::Result<Option<String>> {
