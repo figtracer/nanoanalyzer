@@ -1841,6 +1841,42 @@ fn rejected(matcher: &[Tt]) -> bool {
         .is_none()
 }
 
+/// Whether rustc rejects a transcriber when it reads the definition: a repetition without an
+/// operator, `?` with a separator, or a `$` before a token that is not a name or a `(`. That
+/// includes `$$` and `${..}`, which are unstable in rustc 1.98 and which [`transcribe`] does
+/// not know. A `$` at the end of its group is a token.
+fn transcriber_rejected(tts: &[Tt]) -> bool {
+    let mut i = 0;
+    while i < tts.len() {
+        let t = &tts[i];
+        i += 1;
+        match t {
+            Tt::Group { inner, .. } => {
+                if transcriber_rejected(inner) {
+                    return true;
+                }
+            }
+            Tt::Leaf { .. } if t.is("$") => match tts.get(i) {
+                None => {}
+                Some(Tt::Group {
+                    open: '(', inner, ..
+                }) => match repetition_tail(&tts[i + 1..]) {
+                    Some((sep, op, used))
+                        if !(sep.is_some() && op == '?') && !transcriber_rejected(inner) =>
+                    {
+                        i += 1 + used;
+                    }
+                    _ => return true,
+                },
+                Some(n) if word(n) || n.is("_") => i += 1,
+                Some(_) => return true,
+            },
+            Tt::Leaf { .. } => {}
+        }
+    }
+    false
+}
+
 /// A `macro_rules!` definition: each rule's matcher, or `None` if it does not parse or holds a
 /// token that the editions lex apart, and its transcriber.
 #[derive(Clone, Debug)]
@@ -1867,7 +1903,7 @@ impl MacroRules {
                 Tt::Group { inner, .. } => inner.clone(),
                 _ => return None,
             };
-            if rejected(matcher) {
+            if rejected(matcher) || transcriber_rejected(&transcriber) {
                 return None;
             }
             // The edition is unknown, so a matcher with a token that the editions lex apart
