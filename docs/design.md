@@ -253,8 +253,18 @@ the exact name sets of its subdirectories, so each node has a name record beside
   whose definition rustc rejects: an unknown or missing fragment specifier, a binding named
   twice, `?` with a separator, a repetition without an operator or one that matches no tokens,
   rules without a `;` between them, or a fragment followed by a token outside its follow set.
+  The same holds for a transcriber that rustc rejects: a repetition without an operator, `?`
+  with a separator, or a `$` before a token that is not a name or `(`. That includes `$$` and
+  `${..}`, which are unstable in rustc 1.98.
   The follow set of `pat` is taken from edition 2021, which does not allow `|`, since the
-  edition is unknown. A call names its macro as rustc reads names: `r#m` is `m`. Where the
+  edition is unknown. For the same reason a rule whose matcher holds a C string, a raw
+  lifetime or a `k#` name matches no call for certain: a call that reaches that rule is not
+  expanded. `$crate` in a matcher is one token, also before `:ident`, and no token of a call
+  is equal to it. An iteration of a repetition with a separator may match no tokens, as in
+  rustc: `$($($a:ident)*),*` reads `,,` as three iterations. A metavariable is named as rustc
+  reads names: `$r#x` is `$x`. If the metavariable names of a rule differ and one of them is
+  not ASCII, the macro is not expanded, since the names may be the same in normal form C.
+  A call names its macro as rustc reads names: `r#m` is `m`. Where the
   name of a definition differs from the call's and either one is not ASCII, the call is not
   expanded, since the names may be the same in normal form C. Calls inside an expansion (also
   of a macro that the expansion defines) or a function body are not expanded, and a
