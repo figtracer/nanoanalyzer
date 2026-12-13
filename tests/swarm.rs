@@ -396,3 +396,38 @@ fn one_semantic_collision_per_changed_item_and_pair() {
     let r = repo.swarm(&["sig", "callers"]);
     assert_eq!(collisions(&r), ["Semantic 0 1 parse v"]);
 }
+
+/// na-swarm-2: a file that one branch removes did not meet another branch's edit of its `use`
+/// lines, which git reports as a modify/delete conflict (reth PRs 25916 and 25002,
+/// `crates/storage/provider/src/writer/mod.rs`). The `use` edges of a removed file are counted,
+/// not listed.
+#[test]
+fn a_removed_file_meets_any_change_in_it() {
+    let repo = Repo::new(&[
+        ("src/lib.rs", LIB),
+        ("src/w.rs", "use std::fmt;\n\npub fn w() {}\n"),
+    ]);
+    repo.branch("remove", &[("src/w.rs", "")]);
+    repo.branch("edit", &[("src/w.rs", "use std::io;\n\npub fn w() {}\n")]);
+    let r = repo.swarm(&["remove", "edit"]);
+    let c = collisions(&r);
+    assert!(
+        c.iter().any(|c| c.starts_with("SameItem 0 1 src/w.rs ")),
+        "{c:?}"
+    );
+}
+
+/// na-swarm-2: two branches that add the same file with different items conflict in git
+/// (add/add), and shared no item id.
+#[test]
+fn two_branches_adding_one_file_collide() {
+    let repo = Repo::new(&[("src/lib.rs", LIB)]);
+    repo.branch("x", &[("src/new.rs", "pub fn x() {}\n")]);
+    repo.branch("y", &[("src/new.rs", "pub fn y() {}\n")]);
+    let r = repo.swarm(&["x", "y"]);
+    let c = collisions(&r);
+    assert!(
+        c.contains(&"SameItem 0 1 src/new.rs src/new.rs".to_string()),
+        "{c:?}"
+    );
+}
