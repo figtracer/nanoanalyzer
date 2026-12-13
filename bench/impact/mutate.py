@@ -13,7 +13,9 @@ A test is selected when `cargo nextest list -E <filter>` matches it, with the fi
 `tests` prints, or, for a documentation test, when a printed `cargo test --doc` command's
 filter is in its name. The suite is `cargo nextest run --workspace` and
 `cargo test --workspace --doc`. A nextest test counts only if its result repeats: it is run
-twice more on each side, and one that changes its result is flaky and left out.
+twice more on each side, and one that changes its result is flaky and left out. A missed
+test must also repeat its result twice when it runs by itself; one that fails only next to
+other tests is flaky too.
 
 Writes one JSON line per check to --out, and a summary to stdout. Exits 1 if a test is
 missed. Python 3 standard library only.
@@ -147,6 +149,18 @@ def steady(repo, env, results):
             break
         again, _, _ = nextest(repo, env, only(keep))
         keep = {t for t in keep if again.get(t) == results[t]}
+    return keep
+
+
+def alone(repo, env, results):
+    """The tests of `{name: passed}` that give that result in REPEATS runs of each test by
+    itself: a test that fails only next to others, such as one that shares a temporary
+    directory, is flaky."""
+    keep = set()
+    for t, want in results.items():
+        runs = (nextest(repo, env, only([t]))[0].get(t) for _ in range(REPEATS))
+        if all(r == want for r in runs):
+            keep.add(t)
     return keep
 
 
@@ -377,10 +391,16 @@ def main():
         failing = keep | {t for t in flipped if t in after["docs"]}
         sel = selection(a.bin, a.repo, a.store, [parent, commit])
         miss, selected = missed(sel, a.repo, env, libs, failing, after["docs"])
+        # A missed test counts only if its result repeats when it runs by itself.
+        real = alone(a.repo, env, {t: after["tests"][t] for t in miss if t in after["tests"]})
+        alone_flaky = [t for t in miss if t in after["tests"] and t not in real]
+        miss = [t for t in miss if t not in alone_flaky]
+        failing -= set(alone_flaky)
         docs_selected = sum(doc_selected(sel, libs, t) for t in after["docs"])
         count({
             "commit": commit, "check": "history", "failing": len(failing),
             "flaky": len(flipped) - len(failing), "missed": len(miss), "missed_tests": miss,
+            "flaky_alone": alone_flaky,
             "failing_tests": sorted(failing), "filter": sel["nextest"],
             "tests": total, "selected": len(selected) + docs_selected,
             "whole": [w["package"] for w in sel["whole"]], "all": sel["all"],
@@ -415,13 +435,17 @@ def main():
             # The selection is listed on the mutant's tree, where it was made.
             mutate(a.repo, path, line, name, kind)
             miss, selected = missed(sel, a.repo, env, libs, failing, mutant["docs"])
+            real = alone(a.repo, env, {t: False for t in miss if t in mutant["tests"]})
+            alone_flaky = [t for t in miss if t in mutant["tests"] and t not in real]
+            miss = [t for t in miss if t not in alone_flaky]
+            failing -= set(alone_flaky)
             was = base([commit], mutant["docs"])
             git(a.repo, "checkout", "-q", "--force", commit)
             count({
                 "commit": commit, "check": "mutant", "path": path, "fn": name, "line": line,
                 "mutant": what, "failing": len(failing), "flaky": len(broke) - len(failing),
                 "missed": len(miss), "missed_tests": miss, "failing_tests": sorted(failing),
-                "filter": sel["nextest"], "tests": total,
+                "flaky_alone": alone_flaky, "filter": sel["nextest"], "tests": total,
                 "selected": len(selected), "whole": [w["package"] for w in sel["whole"]],
                 "all": sel["all"], **was,
             }, "mutants")
