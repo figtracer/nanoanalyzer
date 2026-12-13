@@ -1480,3 +1480,30 @@ fn an_empty_vis_fragment_does_not_match_at_the_end_of_its_group() {
                ($($t:tt)*) => { pub struct Two; };\n}\nm!(x);\n";
     assert_eq!(generated(src), ["One"]);
 }
+
+#[test]
+fn a_call_uses_the_macro_that_rustc_resolves_by_name() {
+    // rustc reads `r#m` as the name `m`, so the second definition shadows the first: rustc
+    // 1.98 defines `Two` for each call below in editions 2015 to 2024.
+    for (first, second, call) in [("m", "r#m", "m"), ("r#m", "m", "r#m")] {
+        let src = format!(
+            "macro_rules! {first} {{ () => {{ pub struct One; }} }}\n\
+             macro_rules! {second} {{ () => {{ pub struct Two; }} }}\n{call}!();\n"
+        );
+        assert_eq!(generated(&src), ["Two"], "{first} {second} {call}");
+    }
+    // rustc compares names in Unicode normal form C: `e` with a combining acute accent is `é`,
+    // and the Kelvin sign is `K`. rustc 1.98 defines `Two`; the expander does not normalize
+    // names, so it does not expand the call.
+    for (first, second) in [("\u{e9}", "e\u{301}"), ("K", "\u{212a}")] {
+        let src = format!(
+            "macro_rules! {first} {{ () => {{ pub struct One; }} }}\n\
+             macro_rules! {second} {{ () => {{ pub struct Two; }} }}\n{first}!();\n"
+        );
+        assert_eq!(generated(&src), Vec::<String>::new(), "{first} {second}");
+    }
+    // A raw name alone, and a name that differs in ASCII, still resolve.
+    let src = "macro_rules! r#m { () => { pub struct One; } }\n\
+               macro_rules! n { () => { pub struct Two; } }\nr#m!();\n";
+    assert_eq!(generated(src), ["One"]);
+}
