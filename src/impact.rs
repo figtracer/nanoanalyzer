@@ -21,7 +21,7 @@ use std::io;
 
 use crate::{
     facts::{NONE, Recv},
-    layout::{self, DepTarget, Layout, TargetKind},
+    layout::{self, Crate, DepTarget, Layout, TargetKind},
     marks::{self, Class, Marks, Unit, UnitKind},
     outline::{Item, Kind, UseEdge},
     query::{self, Change, FileStatus, ItemDiff},
@@ -183,6 +183,21 @@ pub enum Widen {
 }
 
 impl Widen {
+    /// The kind of change, for the census of `--stats`.
+    pub fn cause(&self) -> &'static str {
+        match self {
+            Widen::Manifest(p) if p.ends_with("Cargo.lock") => "Cargo.lock",
+            Widen::Manifest(_) => "manifest",
+            Widen::Other(_) => "other file",
+            Widen::NoCrate(_) => "file in no crate",
+            Widen::TopLevel(..) => "file-level code",
+            Widen::Cfg(_) => "cfg item",
+            Widen::Builds(_) => "build script or procedural macro",
+            Widen::Startup(_) => "runs unnamed",
+            Widen::Foreign(_) => "macro of unwritten names",
+        }
+    }
+
     pub fn text(&self) -> String {
         match self {
             Widen::Manifest(p) => format!("{p} changed"),
@@ -1526,13 +1541,15 @@ pub struct Pick {
     pub place: String,
     /// The chain from the test to a change, or the reason.
     pub reason: String,
+    /// The kinds of step on the chain that are not exact: bits of [`CAUSES`].
+    pub why: u32,
 }
 
 /// A package of which everything runs.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Whole {
     pub package: String,
-    pub reason: String,
+    pub widen: Widen,
 }
 
 pub struct Selection {
@@ -1541,7 +1558,7 @@ pub struct Selection {
     pub picks: Vec<Pick>,
     pub whole: Vec<Whole>,
     /// Every package of the new revision is selected.
-    pub all: Option<String>,
+    pub all: Option<Widen>,
 }
 
 /// Foreign macros that declare only items whose names their tokens hold, and no tests.
@@ -1720,6 +1737,28 @@ impl Side {
         parts.join(" -> ")
     }
 
+    /// The kinds of step on the chain from `unit` to a change that are not exact: bits of
+    /// [`CAUSES`].
+    fn chain_why(&self, reached: &Reached, unit: u32) -> u32 {
+        let mut why = 0;
+        let mut at = unit;
+        for _ in 0..self.units() {
+            why |= match reached.step[at as usize] {
+                Step::Name(_, reason) => 1 << reason as u32,
+                Step::Implicit => 1 << IMPLICIT,
+                Step::Generated => 1 << GENERATED,
+                Step::Exported => 1 << EXPORTED,
+                Step::Seed if reached.level[at as usize] == Level::Possible => 1 << IMPORT,
+                Step::Seed | Step::Exact(_) | Step::Inside => 0,
+            };
+            match reached.next[at as usize] {
+                NONE => break,
+                next => at = next,
+            }
+        }
+        why
+    }
+
     /// Adds the picks of the units that one side's walk reached, and the widenings of the
     /// reached units that select packages.
     fn pick(
@@ -1782,16 +1821,10 @@ impl Side {
             }
             // The chain is text, built only for a unit that is picked.
             let mut reason: Option<String> = None;
+            let why = self.chain_why(reached, unit);
             for (krate, modules) in &crates {
                 let c = &layout.crates[*krate as usize];
-                let bin = match c.kind {
-                    TargetKind::Lib => Bin::Lib,
-                    TargetKind::Bin => Bin::Bin(c.target.clone()),
-                    TargetKind::Test => Bin::Test(c.target.clone()),
-                    TargetKind::Bench => Bin::Bench(c.target.clone()),
-                    TargetKind::Example => Bin::Example(c.target.clone()),
-                    TargetKind::Build => continue,
-                };
+                let Some(bin) = Bin::of(c) else { continue };
                 let mut push = |bin: Bin, what: What| {
                     let reason = reason.get_or_insert_with(|| {
                         let chain = self.chain_text(reached, unit);
@@ -1807,6 +1840,7 @@ impl Side {
                         certain: level == Level::Certain,
                         place: format!("{path}:{}", m.line(u.name_at)),
                         reason: reason.clone(),
+                        why,
                     })
                 };
                 let under = || {
@@ -1867,6 +1901,7 @@ impl Side {
                         "an integration test can run the binary: {}",
                         self.chain_text(reached, unit)
                     ),
+                    why: self.chain_why(reached, unit) | 1 << RUNS_BINARY,
                 });
             }
         }
@@ -1880,7 +1915,7 @@ impl Cone {
         let sides = &self.scoped.sides;
         let mut picks: Vec<Pick> = Vec::new();
         let mut whole: Vec<Whole> = Vec::new();
-        let mut all: Option<String> = None;
+        let mut all: Option<Widen> = None;
         let mut widened = self.scoped.widened.clone();
         // The new side first: of two equal picks, the one with its reason is kept.
         sides.new.pick(&self.new, true, &mut picks, &mut widened);
@@ -1891,14 +1926,14 @@ impl Cone {
             let layout = if *new_side { &sides.new } else { &sides.old }.layout();
             match reach {
                 Reach::All => {
-                    all.get_or_insert_with(|| widen.text());
+                    all.get_or_insert_with(|| widen.clone());
                 }
                 Reach::Dependents(p) => {
                     let hit = layout.dependents(&[*p]);
                     for (i, _) in hit.iter().enumerate().filter(|(_, h)| **h) {
                         whole.push(Whole {
                             package: layout.packages[i].name.clone(),
-                            reason: widen.text(),
+                            widen: widen.clone(),
                         });
                     }
                 }
@@ -1935,17 +1970,7 @@ impl Cone {
         picks.dedup_by(|b, a| (&a.package, &a.bin, &a.what) == (&b.package, &b.bin, &b.what));
         let mut kept: Vec<Pick> = Vec::new();
         for p in picks {
-            let covered = kept.iter().any(|k| {
-                (&k.package, &k.bin) == (&p.package, &p.bin)
-                    && match (&k.what, &p.what) {
-                        (What::All, _) => true,
-                        (What::Under(m), What::Under(n) | What::Test(n)) => {
-                            m.is_empty() || n == m || n.starts_with(&format!("{m}::"))
-                        }
-                        _ => false,
-                    }
-            });
-            if !covered {
+            if !kept.iter().any(|k| k.covers(&p.package, &p.bin, &p.what)) {
                 kept.push(p);
             }
         }
@@ -1962,7 +1987,33 @@ impl Cone {
     }
 }
 
+impl Pick {
+    /// Whether this pick runs every test that `what` selects in `package` and `bin`.
+    fn covers(&self, package: &str, bin: &Bin, what: &What) -> bool {
+        (self.package.as_str(), &self.bin) == (package, bin)
+            && match (&self.what, what) {
+                (What::All, _) => true,
+                (What::Under(m), What::Under(n) | What::Test(n)) => {
+                    m.is_empty() || n == m || n.starts_with(&format!("{m}::"))
+                }
+                _ => false,
+            }
+    }
+}
+
 impl Bin {
+    /// The target of a crate that `cargo test` runs; none for a build script.
+    fn of(c: &Crate) -> Option<Bin> {
+        Some(match c.kind {
+            TargetKind::Lib => Bin::Lib,
+            TargetKind::Bin => Bin::Bin(c.target.clone()),
+            TargetKind::Test => Bin::Test(c.target.clone()),
+            TargetKind::Bench => Bin::Bench(c.target.clone()),
+            TargetKind::Example => Bin::Example(c.target.clone()),
+            TargetKind::Build => return None,
+        })
+    }
+
     /// The flag of `cargo test` that selects the target.
     fn cargo_flag(&self) -> String {
         match self {
@@ -2087,6 +2138,124 @@ impl Selection {
             }
         }
         out
+    }
+}
+
+/// The causes of a possible selection, for the census of `--stats`: a name step for each
+/// [`Reason`], then the other steps that are not exact.
+pub const CAUSES: [&str; 27] = [
+    "name: qualified path",
+    "name: generic parameter or local",
+    "name: several definitions",
+    "name: macro in scope",
+    "name: macro arguments",
+    "name: unknown glob import",
+    "name: external glob import",
+    "name: name not found",
+    "name: module file not found",
+    "name: trait or derived item",
+    "name: type alias",
+    "name: self type",
+    "name: dependency not found",
+    "name: manifest not read",
+    "name: edition 2015",
+    "name: file in no crate",
+    "name: method call",
+    "name: restricted visibility",
+    "name: differs between crates",
+    "name: imports nest too deeply",
+    "name: named as a value, not called",
+    "name: operator",
+    "trait impl header",
+    "macro call tokens",
+    "exported name",
+    "import changed",
+    "integration test runs the binary",
+];
+const IMPLICIT: u32 = 22;
+const GENERATED: u32 = 23;
+const EXPORTED: u32 = 24;
+const IMPORT: u32 = 25;
+const RUNS_BINARY: u32 = 26;
+
+/// The test functions of the new revision's member packages, and why the selection runs
+/// them: for `--stats`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Census {
+    pub tests: u64,
+    pub selected: u64,
+    /// `(cause, tests)`, sorted by cause. A test counts once under each cause on its chain;
+    /// `exact` when every step resolves.
+    pub causes: Vec<(&'static str, u64)>,
+}
+
+impl Selection {
+    pub fn census(&self) -> Census {
+        let side = &self.cone.scoped.sides.new;
+        let layout = side.layout();
+        let mut census = Census::default();
+        let mut count = |cause: &'static str| match census.causes.iter_mut().find(|c| c.0 == cause)
+        {
+            Some(c) => c.1 += 1,
+            None => census.causes.push((cause, 1)),
+        };
+        let (mut tests, mut selected) = (0, 0);
+        for unit in 0..side.units() {
+            let u = side.unit(unit);
+            // A test function, or a macro call that may declare tests: one test each.
+            let test = match u.kind {
+                UnitKind::Fn => u.flags & marks::TEST != 0 && u.flags & marks::BENCH == 0,
+                UnitKind::MacroCall => side.macro_call(unit).tests,
+                _ => false,
+            };
+            if !test {
+                continue;
+            }
+            let (file, _) = side.place(unit);
+            let m = side.marks(file);
+            for (krate, mut name) in side.module_paths(file) {
+                let c = &layout.crates[krate as usize];
+                let package = &layout.packages[c.package as usize];
+                let Some(bin) = Bin::of(c).filter(|_| package.member) else {
+                    continue;
+                };
+                name.extend(side.inline_mods(unit));
+                let what = match u.kind {
+                    UnitKind::Fn => {
+                        name.push(m.name(u.name).to_string());
+                        What::Test(name.join("::"))
+                    }
+                    _ => What::Under(name.join("::")),
+                };
+                tests += 1;
+                let whole = self.whole.iter().find(|w| w.package == package.name);
+                let cause = self.all.as_ref().or(whole.map(|w| &w.widen));
+                if let Some(widen) = cause {
+                    selected += 1;
+                    count(widen.cause());
+                    continue;
+                }
+                let Some(p) = self
+                    .picks
+                    .iter()
+                    .find(|p| p.covers(&package.name, &bin, &what))
+                else {
+                    continue;
+                };
+                selected += 1;
+                if p.why == 0 {
+                    count("exact");
+                }
+                for (bit, cause) in CAUSES.iter().enumerate() {
+                    if p.why >> bit & 1 != 0 {
+                        count(cause);
+                    }
+                }
+            }
+        }
+        census.causes.sort_unstable();
+        (census.tests, census.selected) = (tests, selected);
+        census
     }
 }
 

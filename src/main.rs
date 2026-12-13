@@ -1543,6 +1543,7 @@ fn impact_stats(s: &Selection, ix: &Index<GitSource>, json: bool) -> String {
     let c = [old_reached.counters, new_reached.counters];
     let sum = |f: fn(&impact::Counters) -> u64| f(&c[0]) + f(&c[1]);
     let (f, m) = (ix.fact_stats, ix.mark_stats);
+    let census = s.census();
     let rows = [
         ("units", u64::from(old.units()) + u64::from(new.units())),
         ("seeds", (old_seeds.len() + new_seeds.len()) as u64),
@@ -1556,24 +1557,40 @@ fn impact_stats(s: &Selection, ix: &Index<GitSource>, json: bool) -> String {
         ("facts_reused", f.reused),
         ("marks_parsed", m.parsed),
         ("marks_reused", m.reused),
+        ("tests_known", census.tests),
+        ("tests_selected", census.selected),
     ];
     if json {
         let rows: Vec<String> = rows.iter().map(|(k, v)| format!("\"{k}\":{v}")).collect();
-        return format!("{{{}}}", rows.join(","));
+        let why: Vec<String> = census
+            .causes
+            .iter()
+            .map(|(k, v)| format!("{}:{v}", js(k)))
+            .collect();
+        return format!("{{{},\"why\":{{{}}}}}", rows.join(","), why.join(","));
     }
     let rows: Vec<String> = rows.iter().map(|(k, v)| format!("{k} {v}")).collect();
-    format!("impact: {}", rows.join(", ").replace('_', " "))
+    let why: Vec<String> = census
+        .causes
+        .iter()
+        .map(|(k, v)| format!("{k} {v}"))
+        .collect();
+    format!(
+        "impact: {}\nwhy: {}",
+        rows.join(", ").replace('_', " "),
+        why.join(", ")
+    )
 }
 
 fn write_widened_text(out: &mut impl Write, s: &Selection) -> io::Result<()> {
-    if let Some(reason) = &s.all {
-        writeln!(out, "every package:\n  {reason}")?;
+    if let Some(widen) = &s.all {
+        writeln!(out, "every package:\n  {}", widen.text())?;
     }
     if !s.whole.is_empty() {
         writeln!(out, "whole packages:")?;
     }
     for w in &s.whole {
-        writeln!(out, "  {}  {}", w.package, w.reason)?;
+        writeln!(out, "  {}  {}", w.package, w.widen.text())?;
     }
     Ok(())
 }
@@ -1649,13 +1666,13 @@ fn widened_json(s: &Selection) -> String {
             format!(
                 "{{\"package\":{},\"reason\":{}}}",
                 js(&w.package),
-                js(&w.reason)
+                js(&w.widen.text())
             )
         })
         .collect();
     format!(
         "\"all\":{},\"whole\":[{}]",
-        s.all.as_deref().map_or("null".into(), js),
+        s.all.as_ref().map_or("null".into(), |w| js(&w.text())),
         whole.join(",")
     )
 }
