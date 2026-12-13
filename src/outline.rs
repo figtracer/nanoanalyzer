@@ -458,6 +458,7 @@ fn build(text: &str) -> Outline {
         out: Outline::default(),
         local: false,
         macros: Vec::new(),
+        in_expansion: false,
         scopes: Vec::new(),
         next_scope: 0,
     };
@@ -632,6 +633,10 @@ struct Builder {
     /// tell a module from an impl or a trait of the same name, or two `#[cfg]` modules apart.
     scopes: Vec<u32>,
     next_scope: u32,
+    /// Walking the items of an expansion, whose own macro calls are not expanded: their items
+    /// would not be listed, and a macro that defines itself again and calls itself expands
+    /// without end.
+    in_expansion: bool,
 }
 
 impl Builder {
@@ -824,7 +829,7 @@ impl Builder {
     /// a body, whose items are not listed. A call that does not expand defines none.
     fn expand_call(&mut self, call: &ast::MacroCall, container: &[String]) {
         let Some(path) = call.path() else { return };
-        if path.qualifier().is_some() {
+        if self.in_expansion || path.qualifier().is_some() {
             return;
         }
         let Some(name) = path.segment().and_then(|s| s.name_ref()) else {
@@ -867,6 +872,7 @@ impl Builder {
             macros: Vec::new(),
             scopes: Vec::new(),
             next_scope: 0,
+            in_expansion: true,
         };
         sub.items(parse.tree().items(), &mut container.to_vec());
         let range = call.syntax().text_range();
