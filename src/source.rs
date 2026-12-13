@@ -156,20 +156,11 @@ impl GitSource {
             "index",
         ]))?;
         let copy = std::env::temp_dir().join(format!("nanoanalyzer-index-{}", std::process::id()));
-        // A copy keeps the cached file times, so only changed files are hashed. It keeps the
-        // index's own time too: git hashes again the files changed in the time tick of the
-        // index, which their times cannot tell from the cached ones. A repository with no
-        // index yet starts from an empty one.
+        // A copy keeps the cached file times, so only changed files are hashed. A repository
+        // with no index yet starts from an empty one.
         match std::fs::copy(&index, &copy) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-            Err(_) => {}
-            Ok(_) => {
-                let time = std::fs::metadata(&index)?.modified()?;
-                std::fs::OpenOptions::new()
-                    .write(true)
-                    .open(&copy)?
-                    .set_modified(time)?;
-            }
+            _ => {}
         }
         let tree = run(git(&self.repo)
             .env("GIT_INDEX_FILE", &copy)
