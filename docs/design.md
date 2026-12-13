@@ -120,11 +120,15 @@ the exact name sets of its subdirectories, so each node has a name record beside
   a file, `outline::parse` reads a bound on its nesting from the tokens (`src/nesting.rs`),
   and refuses the file if the bound is over `MAX_NESTING`, 4096. The bound counts delimited
   groups and the chains that nest without them: paths, binary operators, method calls,
-  prefix operators, `else if`, closures and generic arguments. The command then stops with
-  one line, such as `nanoanalyzer: src/deep.rs:2: code nests too deeply to parse (nesting
-  10009, limit 4096)`. A macro expansion over the limit does not expand, as one over the
-  matcher's step budget. The largest bound of the 123798 files of the cargo registry, reth and
-  stateless is 770 (`funty-2.0.0/src/lib.rs`); reth's is 126 and stateless's 74.
+  prefix operators, `else if`, closures and generic arguments. It counts the tokens of macro
+  token trees and attributes too, since the parser reads a token tree as code where it takes
+  no macro call, and it ends a chain only where the parser has ended every construct in it,
+  also after a syntax error (see `src/nesting.rs`). The command then stops with one line,
+  such as `nanoanalyzer: src/deep.rs:2: code nests too deeply to parse (nesting 10009, limit
+  4096)`. A macro expansion over the limit does not expand, as one over the matcher's step
+  budget. The largest bound of the 123798 files of the cargo registry, reth and stateless is
+  815 (`time-0.3.55/tests/integration/util.rs`); reth's is 128 and stateless's 74. No local
+  macro expansion in them is over the limit.
 - Each file is parsed on a thread with a 32 MB stack (`PARSE_STACK`). It holds parsing at the
   limit (up to 1.2 KB a level, 5 MB) and the macro matcher's step budget (about 28 MB in a
   test build, 12 MB in a release build). On Linux with glibc, all threads share one malloc
@@ -204,7 +208,7 @@ The contract for every command, on any input:
 | Input | No limit | `ulimit -v` 128 MB to 2 GB | `ulimit -s` 256 KB |
 | --- | --- | --- | --- |
 | Normal code (0.7 MB) | correct output | correct output | correct output |
-| Nesting 1000 deep (parentheses, blocks, `mod`s, paths, `else if`, `!`, `+`, method calls, generic arguments, macro calls) | correct output | correct output | correct output |
+| Nesting 1000 deep (parentheses, blocks, `mod`s, paths, `else if`, `!`, `+`, method calls, generic arguments, macro calls, token trees read as code, `#!`, `;` after an operator, open `<`) | correct output | correct output | correct output |
 | Nesting 10k, 100k or 1M deep, in the same shapes, or 1000 closures | one-line error | one-line error | one-line error |
 | A local macro call that uses the step budget, or whose expansion nests 1000 deep | correct output | correct output | correct output |
 | A macro call of 1M tokens or arguments (2 to 3 MB) | correct output | correct output, or one-line error | correct output |
