@@ -1,0 +1,103 @@
+name: proof
+on:
+  push:
+    branches: ['proof/**']
+permissions:
+  contents: read
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal -c rustfmt,clippy && rustc -vV && git --version && uname -a && nproc
+      - run: cargo fmt --all --check && cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+      - run: python3 bench/itemdiff/test_score.py
+      - run: python3 bench/compare/test_edges.py
+  edges:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: tokio, url: 'https://github.com/tokio-rs/tokio', sha: 33148bdf2273618f39f051b86594318b86b8965d, check: '--check', item: spawn}
+          - {name: serde, url: 'https://github.com/serde-rs/serde', sha: 0233d417233589e5429d6235cacdb93d738d543a, check: '--check', item: serialize}
+          - {name: ripgrep, url: 'https://github.com/BurntSushi/ripgrep', sha: 3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f, check: '--check', item: new}
+          - {name: axum, url: 'https://github.com/tokio-rs/axum', sha: 7b4c83c96fd596f61ca787d0b64cc79b542b5b59, check: '--check', item: route}
+          - {name: syn, url: 'https://github.com/dtolnay/syn', sha: e5a358030b0a125d0e9a60daf305a596ee37eeb5, check: '--check', item: parse}
+          - {name: stateless, url: 'https://github.com/paradigmxyz/stateless', sha: b7c14668085547113a2715979fc20300d26cdb3f, check: '', item: new}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal -c rust-analyzer,rust-src && rustup default stable && rustc -vV && rust-analyzer --version && uname -a && nproc && free -g
+      - run: cargo build --release --locked
+      - name: checkout ${{ matrix.name }}
+        run: |
+          git init -q "$RUNNER_TEMP/r" && cd "$RUNNER_TEMP/r"
+          git fetch -q --depth 1 "${{ matrix.url }}" "${{ matrix.sha }}" && git checkout -q FETCH_HEAD
+          git log -1 --format='%H %s'
+      - name: callers, cold and warm
+        env:
+          NANOANALYZER_STORE: ${{ runner.temp }}/store
+          NANOANALYZER_COUNTERS: '1'
+        run: |
+          for run in cold warm warm; do
+            echo "== $run"
+            /usr/bin/time -f '%e s wall, %M KB peak' target/release/nanoanalyzer -C "$RUNNER_TEMP/r" --stats callers HEAD "${{ matrix.item }}" 2>&1 >"$RUNNER_TEMP/callers.txt" | grep -E 'facts:|counters:|wall'
+          done
+          wc -l < "$RUNNER_TEMP/callers.txt"
+          du -sb "$RUNNER_TEMP"/store/*/*
+      - name: scip (all features)
+        run: |
+          cd "$RUNNER_TEMP/r"
+          echo '{"procMacro": {"enable": true}, "cargo": {"features": "all", "buildScripts": {"enable": true}}}' > "$RUNNER_TEMP/ra.json"
+          /usr/bin/time -v timeout 5400 rust-analyzer scip . --output "$RUNNER_TEMP/${{ matrix.name }}.scip" --config-path "$RUNNER_TEMP/ra.json" 2>&1 | tail -30
+          ls -l "$RUNNER_TEMP/${{ matrix.name }}.scip"
+          sha256sum "$RUNNER_TEMP/${{ matrix.name }}.scip"
+      - name: edges against SCIP
+        run: |
+          rc=0
+          python3 bench/compare/edges.py --repo "$RUNNER_TEMP/r" --scip "$RUNNER_TEMP/${{ matrix.name }}.scip" --name "${{ matrix.name }}" ${{ matrix.check }} --wrong "$RUNNER_TEMP/wrong.json" || rc=$?
+          python3 -c "import json,sys; [print('WRONG', json.dumps(w)) for w in json.load(open(sys.argv[1]))[:400]]" "$RUNNER_TEMP/wrong.json"
+          exit $rc
+      - name: callers against SCIP
+        if: matrix.check != ''
+        run: |
+          python3 bench/compare/callers.py --repo "$RUNNER_TEMP/r" --scip "$RUNNER_TEMP/${{ matrix.name }}.scip" --name ${{ matrix.name }} --check
+  large:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: reth, url: 'https://github.com/paradigmxyz/reth', sha: bf41f744783ef43ff1e1130a10ef4bce63e619f7, item: insert_block}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal && rustc -vV && uname -a && nproc
+      - run: cargo build --release --locked
+      - name: checkout ${{ matrix.name }}
+        run: |
+          git init -q "$RUNNER_TEMP/r" && cd "$RUNNER_TEMP/r"
+          git fetch -q --depth 1 "${{ matrix.url }}" "${{ matrix.sha }}" && git checkout -q FETCH_HEAD
+          git log -1 --format='%H %s'
+      - name: callers, cold and warm
+        env:
+          NANOANALYZER_STORE: ${{ runner.temp }}/store
+          NANOANALYZER_COUNTERS: '1'
+        run: |
+          for run in cold warm warm; do
+            echo "== $run"
+            /usr/bin/time -f '%e s wall, %M KB peak' target/release/nanoanalyzer -C "$RUNNER_TEMP/r" --stats callers HEAD "${{ matrix.item }}" 2>&1 >"$RUNNER_TEMP/callers.txt" | grep -E 'facts:|counters:|wall'
+          done
+          wc -l < "$RUNNER_TEMP/callers.txt"
+          du -sb "$RUNNER_TEMP"/store/*/*
+      - name: edges, every site
+        env:
+          NANOANALYZER_STORE: ${{ runner.temp }}/store
+        run: |
+          /usr/bin/time -f '%e s wall, %M KB peak' target/release/nanoanalyzer -C "$RUNNER_TEMP/r" edges HEAD > "$RUNNER_TEMP/edges.tsv"
+          wc -l < "$RUNNER_TEMP/edges.tsv"
+          cut -f4 "$RUNNER_TEMP/edges.tsv" | sort | uniq -c
+          awk -F'\t' '$4 == "unknown" {print $6}' "$RUNNER_TEMP/edges.tsv" | sort | uniq -c | sort -rn
