@@ -101,7 +101,7 @@ crates. syn's precision is low for both: most of its methods share a name.
 ## swarm
 
 `swarm` against `git merge-tree` on 928 pairs of reth PRs that were open at the same time
-(`bench/swarm`, Linux runner, run 49100913767):
+(`bench/swarm`, Linux runner, run 49102896271):
 
 | Measure | Result |
 | --- | --- |
@@ -110,8 +110,8 @@ crates. syn's precision is low for both: most of its methods share a name.
 | Conflicted `.rs` files that a collision names | 284 of 285 (99.6%) |
 | Flagged pairs that git merges cleanly | 465 of 637 (73%) |
 | Clean pairs flagged | 465 of 755 (62%) |
-| 40 branches, warm store | 0.40 s (median of 7); 0 blobs parsed; 896 nodes, 367 outlines, 169 blobs read |
-| 40 branches, empty store | 5.1 s; 1706 blobs parsed |
+| 40 branches, warm store | 0.39 s (median of 7); 0 blobs parsed; 896 nodes, 367 outlines, 169 blobs read |
+| 40 branches, empty store | 4.4 s; 1706 blobs parsed |
 
 A pair is flagged when it has a same-item collision, or a same-container one in an impl,
 trait, inline module or `use` group. By class:
@@ -122,7 +122,7 @@ trait, inline module or `use` group. By class:
 | same container | 489 | 129 (26%) | 75% |
 | same use group | 214 | 99 (46%) | 57% |
 | same file (not in the flag) | 242 | 83 (34%) | 48% |
-| signature use (heuristic, not in the flag) | 233 | 94 (40%) | 54% |
+| signature use (heuristic, not in the flag) | 254 | 99 (39%) | 57% |
 | flag: item, container, use group | 637 | 172 (27%) | 99.4% |
 | flag plus same file | 704 | 173 (25%) | 100% |
 
@@ -130,8 +130,7 @@ The missed pair adds test functions at the end of one file (`same file` only). M
 alarms are two edits of one item, or of one impl, that git merges because their lines are
 apart; they still change the same code, so a reviewer of the second branch should know.
 
-No other tool we know of compares N branches like this; the closest preview one branch
-against the working tree.
+No other tool we know of compares N branches against one base.
 
 Method: the PR that landed first is taken at its head, the other at its last commit before it
 merged main past the first. Both are replayed onto one base. Truth is `git merge-tree` of the
