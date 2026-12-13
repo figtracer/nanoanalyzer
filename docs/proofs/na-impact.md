@@ -9,14 +9,14 @@
 
 | Measure | Result |
 | --- | --- |
-| Failing tests that `tests` missed, run 49143555925 | 0 of 1265 (ripgrep 1192, axum 32, stateless 41), over 36 commits and 52 mutants |
+| Failing tests that `tests` missed, run 49143555925 | 0 of 2090 (ripgrep 1192, axum 857, stateless 41), over 44 commits and 66 mutants |
 | Flaky tests left out (fail or pass on one run only) | 151, nearly all ripgrep `ignore` walk tests |
 | Tests selected over history | ripgrep 95%, axum 100%, stateless 69% |
-| Tests selected on mutants | ripgrep 70%, axum 48%, stateless 33% |
+| Tests selected on mutants | ripgrep 70%, axum 49%, stateless 33% |
 | Time saved over history | ripgrep 11%; none on axum and stateless |
 | `tests` on reth, 10 PRs | 6.45 s cold, 4.78 s warm (median) |
 | swarm false alarms | 465 of 755 clean pairs before and after; recall 172 of 173 |
-| sem 0.30.1 on the same failing tests | listed 20 of 1265 |
+| sem 0.30.1 on the same failing tests | listed 27 of 2090 |
 
 Safety holds on these runs; precision is the weak side. Details and method are in
 [results](../results.md#impact-and-tests).
@@ -83,9 +83,9 @@ thread 'a_test_attribute_macro_may_add_tests_to_its_module' panicked at tests/im
 
 ## Open
 
-- axum's newest 8 commits (`mutate (axum, 0)`) did not finish in time for this report: a
-  `panic!` mutant in `handle_connection` makes the server tests wait, and the harness gives
-  nextest no timeout. A slow-timeout with terminate-after in the harness would bound it.
+- `mutate (axum, 0)` takes about 2.5 hours: a `panic!` mutant in `handle_connection` makes
+  the server tests wait, and the harness gives nextest no timeout. A slow-timeout with
+  terminate-after in the harness would bound it.
 - Precision. Common names make most units possible; `Cargo.lock` selects every package. A
   `Cargo.lock` diff mapped to the packages whose dependencies changed, and resolving more
   method calls, would cut both.
