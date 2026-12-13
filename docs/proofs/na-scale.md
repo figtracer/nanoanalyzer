@@ -98,11 +98,11 @@ back. Now one function parses, stores and returns the record and its outline.
 ## Parsing in several processes
 
 Not a defect: a cold derivation parsed one file at a time, so cold commands used one CPU, and
-`item-diff` over long ranges was slower than sem (bevy `v0.14.0..v0.15.0` cold 2.72 s against
+`item-diff` over long ranges was slower than the compared engine (bevy `v0.14.0..v0.15.0` cold 2.72 s against
 1.74 s, run 49093697393). 26d6dfb and b54d564 parse the files of a derivation, and the files
 that differ for `item-diff`, in one process per CPU (at most 8), over slices split up front and
 joined before use. reth `v1.0.0..HEAD` cold went from 3.57 s to 1.79 s; every cold row in
-`docs/results.md` is now faster than sem. Tests:
+`docs/results.md` is now faster than the compared engine. Tests:
 
 - `parsing_in_several_processes_gives_the_records_of_a_serial_parse` (index): the store is byte
   for byte that of a serial derivation, with the same counters.
