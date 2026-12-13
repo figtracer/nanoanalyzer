@@ -1588,3 +1588,28 @@ fn dollar_crate_in_a_matcher_is_a_token_and_binds_nothing() {
         assert_eq!(generated(&src), ["Two"], "({rule}) m!({call})");
     }
 }
+
+#[test]
+fn a_separated_repetition_takes_an_empty_first_iteration() {
+    // With a separator, an iteration may match no tokens: `$($($a:ident)*),*` reads `,,` as
+    // three empty iterations. rustc 1.98 takes the first rule for each call below in editions
+    // 2015 to 2024; the expander refused an empty first iteration and took the second rule.
+    for (rule, call, names) in [
+        ("$($($a:ident)*),*", ",,", vec!["One"]),
+        ("$($($a:ident)*),*", ", Three, Four Five", vec!["One", "Three", "Four", "Five"]),
+        ("$($($a:ident)*),+", "", vec!["One"]),
+        ("$($($a:ident)?);* .", "; Three ; .", vec!["One", "Three"]),
+        ("$(),*", ",,", vec!["One"]),
+    ] {
+        let src = format!(
+            "macro_rules! m {{\n    ({rule}) => {{ pub struct One; $($(pub struct $a;)*)* }};\n    \
+             ($($t:tt)*) => {{ pub struct Two; }};\n}}\nm!({call});\n"
+        );
+        let src = if rule == "$(),*" {
+            src.replace(" $($(pub struct $a;)*)*", "")
+        } else {
+            src
+        };
+        assert_eq!(generated(&src), names, "({rule}) m!({call})");
+    }
+}
