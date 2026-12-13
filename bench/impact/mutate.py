@@ -316,6 +316,7 @@ def main():
     ap.add_argument("--mutants", type=int, default=2, help="per commit")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--base-bin", help="an older binary whose selections are recorded too")
     a = ap.parse_args()
     env = dict(os.environ, RUSTFLAGS="--cap-lints=warn", CARGO_TERM_COLOR="never")
     rng = random.Random(a.seed)
@@ -331,6 +332,17 @@ def main():
         if row.get("missed_tests"):
             print("  MISSED:", row["missed_tests"], flush=True)
             print("  FILTER:", row["filter"][:2000], flush=True)
+
+    def base(args, docs, full=None):
+        """What --base-bin selects: `base_selected`, and with `full` `base_selected_secs`."""
+        if not a.base_bin:
+            return {}
+        sel = selection(a.base_bin, a.repo, a.store + "-base", args)
+        listed_tests = listed(a.repo, env, sel["nextest"])
+        row = {"base_selected": len(listed_tests) + sum(doc_selected(sel, libs, t) for t in docs)}
+        if full is not None:
+            row["base_selected_secs"] = round(selected_secs(sel, a.repo, env, full), 1)
+        return row
 
     def count(row, check):
         totals[check] += 1
@@ -369,6 +381,7 @@ def main():
             "suite_secs": round(after["secs"], 1),
             "selected_secs": round(selected_secs(sel, a.repo, env, after["secs"]), 1),
             "tests_secs": round(sel["secs"], 2),
+            **base([parent, commit], after["docs"], after["secs"]),
         }, "history")
         fns = changed_fns(a.bin, a.repo, a.store, parent, commit)
         rng.shuffle(fns)
@@ -397,6 +410,7 @@ def main():
             # The selection is listed on the mutant's tree, where it was made.
             mutate(a.repo, path, line, name, kind)
             miss, selected = missed(sel, a.repo, env, libs, failing, mutant["docs"])
+            was = base([commit], mutant["docs"])
             git(a.repo, "checkout", "-q", "--force", commit)
             count({
                 "commit": commit, "check": "mutant", "path": path, "fn": name, "line": line,
@@ -404,7 +418,7 @@ def main():
                 "missed": len(miss), "missed_tests": miss, "failing_tests": sorted(failing),
                 "filter": sel["nextest"], "tests": total,
                 "selected": len(selected), "whole": [w["package"] for w in sel["whole"]],
-                "all": sel["all"],
+                "all": sel["all"], **was,
             }, "mutants")
     print("TOTAL", json.dumps(totals))
     sys.exit(1 if totals["missed"] else 0)
