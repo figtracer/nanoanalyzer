@@ -275,7 +275,7 @@ fn parse_matcher(tts: &[Tt]) -> Option<Vec<Pat>> {
                         "pat_param" => Frag::PatParam,
                         _ => return None,
                     };
-                    out.push(Pat::Frag(name.clone(), frag));
+                    out.push(Pat::Frag(bare(name).to_string(), frag));
                     i += 4;
                 }
                 Some(Tt::Group {
@@ -1425,6 +1425,11 @@ fn word(t: &Tt) -> bool {
         if *kind == SyntaxKind::IDENT || kind.is_keyword(crate::outline::EDITION))
 }
 
+/// A name as rustc compares it: `r#x` is the name `x`.
+fn bare(name: &str) -> &str {
+    name.strip_prefix("r#").unwrap_or(name)
+}
+
 /// Writes the transcriber with the bindings substituted.
 fn transcribe(tts: &[Tt], b: &Binds, out: &mut String) -> Option<()> {
     let space = |out: &mut String, t: &Tt| {
@@ -1450,7 +1455,7 @@ fn transcribe(tts: &[Tt], b: &Binds, out: &mut String) -> Option<()> {
         }
         match tts.get(i + 1) {
             Some(var @ Tt::Leaf { text: name, .. }) => {
-                match (name.as_str(), b.get(name)) {
+                match (name.as_str(), b.get(bare(name))) {
                     ("crate", _) => emit(out, "crate"),
                     (_, Some(Bind::One(text))) => emit(out, text),
                     (_, Some(Bind::Many(_) | Bind::Seq(_))) => return None,
@@ -1513,7 +1518,9 @@ fn transcribe(tts: &[Tt], b: &Binds, out: &mut String) -> Option<()> {
 fn transcriber_names(tts: &[Tt], out: &mut Vec<String>) {
     for (i, t) in tts.iter().enumerate() {
         match t {
-            Tt::Leaf { text, .. } if i > 0 && tts[i - 1].is("$") => out.push(text.clone()),
+            Tt::Leaf { text, .. } if i > 0 && tts[i - 1].is("$") => {
+                out.push(bare(text).to_string());
+            }
             Tt::Group { inner, .. } => transcriber_names(inner, out),
             Tt::Leaf { .. } => {}
         }
@@ -1653,13 +1660,13 @@ fn shape(tts: &[Tt], names: &mut Vec<String>) -> Option<Vec<Shape>> {
                     }
                     let kind = tts.get(i + 2).and_then(Tt::text)?;
                     // `$x:r#ident` is read as `ident`.
-                    let kind = kind.strip_prefix("r#").unwrap_or(kind);
+                    let kind = bare(kind);
                     // "invalid fragment specifier"
                     if !FRAGMENTS.contains(&kind) {
                         return None;
                     }
                     // "duplicate matcher binding"
-                    let name = name.strip_prefix("r#").unwrap_or(name).to_string();
+                    let name = bare(name).to_string();
                     if names.contains(&name) {
                         return None;
                     }
@@ -1834,9 +1841,10 @@ fn check_follow(shapes: &[Shape], follow: &ElemSet) -> Option<ElemSet> {
 /// Whether rustc rejects a matcher when it reads the definition: an unknown or missing
 /// fragment specifier, a binding named twice, a repetition without an operator, `?` with a
 /// separator, a repetition that matches no tokens, or a fragment followed by a token outside
-/// its follow set. Such a macro has no rules: no call of it expands.
-fn rejected(matcher: &[Tt]) -> bool {
-    shape(matcher, &mut Vec::new())
+/// its follow set. Such a macro has no rules: no call of it expands. `names` gets the names
+/// that the matcher binds.
+fn rejected(matcher: &[Tt], names: &mut Vec<String>) -> bool {
+    shape(matcher, names)
         .and_then(|shapes| check_follow(&shapes, &ElemSet::empty()))
         .is_none()
 }
@@ -1903,7 +1911,16 @@ impl MacroRules {
                 Tt::Group { inner, .. } => inner.clone(),
                 _ => return None,
             };
-            if rejected(matcher) || transcriber_rejected(&transcriber) {
+            let mut names = Vec::new();
+            if rejected(matcher, &mut names) || transcriber_rejected(&transcriber) {
+                return None;
+            }
+            // rustc compares the names of metavariables in Unicode normal form C, which this
+            // module does not compute: two names that differ may be one name if either is not
+            // ASCII. The matcher then may bind a name twice, which rustc rejects, or the
+            // transcriber may use a binding under its other form.
+            transcriber_names(&transcriber, &mut names);
+            if names.iter().any(|n| !n.is_ascii()) && names.iter().any(|n| *n != names[0]) {
                 return None;
             }
             // The edition is unknown, so a matcher with a token that the editions lex apart
