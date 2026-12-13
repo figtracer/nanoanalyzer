@@ -440,6 +440,39 @@ fn impls_with_other_generic_arguments_pair_only_when_left_over() {
 }
 
 #[test]
+fn an_elided_lifetime_in_an_impl_header_is_a_signature_change() {
+    // clippy's `needless_lifetimes` fix, as in serde 8e1ae685: the impl and its items stay,
+    // so only the impl header changes. The lifetimes are outside `<>`, after `&` and `+`.
+    let before = "impl<'a> Expected for &'a str {\n    fn fmt(&self) {}\n}\n\
+                  impl<'a> Display for Expected + 'a {\n    fn fmt(&self) {}\n}\n\
+                  impl<'a, A> SeqAccess for &'a mut A {\n    fn next(&mut self) {}\n}\n";
+    let after = "impl Expected for &str {\n    fn fmt(&self) {}\n}\n\
+                 impl Display for Expected + '_ {\n    fn fmt(&self) {}\n}\n\
+                 impl<A> SeqAccess for &mut A {\n    fn next(&mut self) {}\n}\n";
+    assert_eq!(
+        changes(before, after),
+        [
+            "~impl Expected for &str s=true b=false a=false",
+            "~impl Display for Expected + '_ s=true b=false a=false",
+            "~impl SeqAccess for &mut A s=true b=false a=false",
+        ]
+    );
+    // A lifetime bound that is dropped, in a trait impl's container too.
+    assert_eq!(
+        changes(
+            "impl<'a> Display for dyn Expected + 'a {\n    fn fmt(&self) {}\n}\n",
+            "impl Display for dyn Expected {\n    fn fmt(&self) {}\n}\n"
+        ),
+        ["~impl Display for dyn Expected s=true b=false a=false"]
+    );
+    // A reference and its referent stay apart.
+    assert_eq!(
+        changes("impl Tr for &'a A {}\n", "impl Tr for A {}\n"),
+        ["-impl Tr for &'a A", "+impl Tr for A"]
+    );
+}
+
+#[test]
 fn an_item_moved_to_another_container_of_the_same_path_is_a_change() {
     // Two impls of one type, `#[cfg]` variants of a module or trait, and extern blocks give
     // their items the same container path. An item moved from one to the other changes its
