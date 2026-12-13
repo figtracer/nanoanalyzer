@@ -1696,8 +1696,9 @@ impl Cone {
         let mut whole: Vec<Whole> = Vec::new();
         let mut all: Option<String> = None;
         let mut widened = self.scoped.widened.clone();
-        sides.old.pick(&self.old, false, &mut picks, &mut widened);
+        // The new side first: of two equal picks, the one with its reason is kept.
         sides.new.pick(&self.new, true, &mut picks, &mut widened);
+        sides.old.pick(&self.old, false, &mut picks, &mut widened);
         widened.sort();
         widened.dedup();
         for (widen, reach, new_side) in &widened {
