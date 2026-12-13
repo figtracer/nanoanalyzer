@@ -146,8 +146,9 @@ the exact name sets of its subdirectories, so each node has a name record beside
   child runs `/proc/self/exe`, the same file even after a rebuild; elsewhere it runs the path
   of the current executable, so replacing the binary during a command is outside this
   contract. The child costs one process per command that parses, and on a cold `index` of
-  reth (1400 files) about 3% more CPU time. The library's `outline::parse` still parses in
-  the calling process.
+  reth (1400 files) 3 to 4% more CPU time and 4 to 5% more wall time; a command that parses
+  nothing starts no child. The library's `outline::parse` still parses in the calling
+  process.
 - In the child, each file is parsed on a thread with a 32 MB stack (`PARSE_STACK`). It holds
   parsing at the limit (up to 1.2 KB a level, 5 MB) and the macro matcher's step budget
   (about 28 MB in a test build, 12 MB in a release build). On Linux with glibc, all threads
