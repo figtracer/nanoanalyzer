@@ -123,8 +123,8 @@ pub struct Diffed {
 pub enum Class {
     /// Both branches change the same item.
     SameItem,
-    /// Both branches change items of the same container. Never for a pair that only shares
-    /// one item.
+    /// Both branches change items of the same container, and one of them an item that the
+    /// other does not touch. One per container and pair of branches.
     SameContainer,
     /// `a` changes or removes the signature of an item, and `b` adds or changes an item that
     /// names it. By name only: a heuristic.
@@ -424,14 +424,26 @@ impl Diffed {
             .collect();
         by_container.sort_unstable();
         for run in by_container.chunk_by(|x, y| x.0 == y.0) {
-            for (i, x) in run.iter().enumerate() {
-                for y in run[i + 1..].iter().filter(|y| y.1 != x.1 && y.2 != x.2) {
+            let branches: Vec<&[(u64, u16, u64, u32)]> = run.chunk_by(|x, y| x.1 == y.1).collect();
+            for (i, xs) in branches.iter().enumerate() {
+                for ys in &branches[i + 1..] {
+                    // An item of one branch that the other does not touch. Without one, the
+                    // two meet only on shared items: same-item collisions.
+                    let only = |a: &[(u64, u16, u64, u32)], b: &[(u64, u16, u64, u32)]| {
+                        a.iter()
+                            .find(|x| b.binary_search_by_key(&x.2, |y| y.2).is_err())
+                            .map(|x| x.3)
+                    };
+                    let (ox, oy) = (only(xs, ys), only(ys, xs));
+                    if ox.is_none() && oy.is_none() {
+                        continue;
+                    }
                     out.push(Collision {
                         class: Class::SameContainer,
-                        a: x.1,
-                        b: y.1,
-                        key_a: x.3,
-                        key_b: y.3,
+                        a: xs[0].1,
+                        b: ys[0].1,
+                        key_a: ox.unwrap_or(xs[0].3),
+                        key_b: oy.unwrap_or(ys[0].3),
                     });
                 }
             }
@@ -472,11 +484,16 @@ impl Diffed {
             }
         }
         out.sort_unstable();
-        // One collision per class, pair of branches and pair of items.
+        // One same-item collision per item and pair of branches, and one semantic collision
+        // per changed item and pair: the first item that names it.
         out.dedup_by(|x, y| {
+            let id = |k: u32| &self.keys[k as usize].id;
             (x.class, x.a, x.b) == (y.class, y.a, y.b)
-                && self.keys[x.key_a as usize].id == self.keys[y.key_a as usize].id
-                && self.keys[x.key_b as usize].id == self.keys[y.key_b as usize].id
+                && match x.class {
+                    Class::SameItem => id(x.key_a) == id(y.key_a),
+                    Class::SameContainer => false,
+                    Class::Semantic => x.key_a == y.key_a,
+                }
         });
         Joined {
             diffed: self,
