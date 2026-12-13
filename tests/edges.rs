@@ -695,6 +695,28 @@ fn callers_lists_a_function_that_is_named_as_a_value() {
 }
 
 #[test]
+fn callers_lists_an_operator_that_may_call_the_function() {
+    // syn: `self.generics == other.generics` calls `eq` of an impl of `PartialEq`.
+    let w = Repo::krate(&[(
+        "lib.rs",
+        "pub struct A(u8);\n\
+         impl PartialEq for A { fn eq(&self, o: &A) -> bool { self.0 == o.0 } }\n\
+         impl std::ops::Neg for A { type Output = A; fn neg(self) -> A { A(0) } }\n\
+         fn f(a: A, b: A) -> bool { let c = -a; c != b }\n",
+    )])
+    .world();
+    let unknown = |name| -> Vec<(u32, u32, &str)> {
+        let refs = edges::refs(&w, name, true);
+        let all = refs.unknown.iter();
+        all.map(|(at, r)| (at.line, at.col, r.as_str())).collect()
+    };
+    let reason = "operator";
+    assert_eq!(unknown("eq"), [(2, 60, reason)]);
+    assert_eq!(unknown("neg"), [(4, 35, reason)]);
+    assert_eq!(unknown("ne"), [(4, 41, reason)]);
+}
+
+#[test]
 fn macros_nested_past_the_bound_are_read_as_tokens() {
     let nest = |n: usize| format!("{}helper(){}", "vec![".repeat(n), "]".repeat(n));
     let text = format!(
