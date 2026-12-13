@@ -105,20 +105,28 @@ moved to another file, still meets the other branches' edits at its old place.
 
 ```text
 $ nanoanalyzer swarm main --refs 'refs/heads/agent/*'
-# 3 branches, 2 with collisions
-b0  1f0e2d3c4b  base 9a8b7c6d5e  1 items  refs/heads/agent/caller
-b1  7d6c5b4a39  base 9a8b7c6d5e  1 items  refs/heads/agent/sig
-b2  0a1b2c3d4e  base 9a8b7c6d5e  1 items  refs/heads/agent/docs
+# 4 branches, 4 with collisions
+b0  d795b6dc3c  base 4424d89bb2  2 items  refs/heads/agent/body
+b1  a47208ef89  base 4424d89bb2  1 items  refs/heads/agent/caller
+b2  efb79028d8  base 4424d89bb2  1 items  refs/heads/agent/impl
+b3  bc80a08993  base 4424d89bb2  1 items  refs/heads/agent/sig
 items changed by two or more branches:
+  ~b  .   .   ~s   fn parse  [61871dec89]  src/lib.rs:1
 collisions:
-  signature use   b1 b0  b1 changes fn parse; b0 names it in fn v  src/use.rs:3  (heuristic)
-merge order: b1 b0 b2
-rebase b0 onto b1  [semantic]
+  same item       b0 b3  fn parse  src/lib.rs:1
+  same container  b0 b2  src/lib.rs Foo: fn Foo::a, fn Foo::b
+  signature use   b3 b1  b3 changes fn parse; b1 names it in fn v  src/use.rs:3  (heuristic)
+merge order: b3 b0 b1 b2
+rebase b0 onto b3  [same_item]
+rebase b1 onto b3  [semantic]
+rebase b2 onto b0  [same_container]
 ```
 
 The item lines show one cell per branch: `.` for no change, else the op (`+`, `-`, `~`, `>`
 moved in, `<` moved out) and the first letters of the changed parts (`s`ignature, `b`ody,
-`a`ttrs), then the item, its short id, and its base-side path and line.
+`a`ttrs), then the item, its short id, and its base-side path and line. Here `body` edits
+`parse` and `Foo::a`, `sig` changes the signature of `parse`, `caller` adds a call of `parse`,
+and `impl` adds `Foo::b`.
 
 | Collision | Meaning | Exact? |
 | --- | --- | --- |
