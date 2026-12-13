@@ -8,6 +8,7 @@ pub mod codec;
 pub mod edges;
 pub mod expand;
 pub mod facts;
+pub mod impact;
 pub mod layout;
 pub mod marks;
 pub mod nesting;

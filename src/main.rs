@@ -9,6 +9,7 @@ use std::{
 
 use nanoanalyzer::{
     edges::{self, At, Occurrence, Refs},
+    impact::{self, Level, Selection, Side, What},
     outline::{Item, Kind, UseEdge},
     query::{self, Change, FileStatus, ItemDiff},
     resolve::{DefId, Outcome, World},
@@ -37,10 +38,17 @@ commands:
   item-diff <from> <to>               items added, removed or changed, by file
   swarm <base> [<ref>...] [--refs <pattern>]
                                       overlap of branches off a base, and a merge order
+  impact <from>..<to> | <from>        the items that can reach a changed item, each with its
+                                      first step there, certain or possible
+  tests <from>..<to> | <from>         the tests that can reach a changed item, with a nextest
+                                      filter and cargo commands; whole packages for what the
+                                      items do not show
 
 An <item> is a name or the end of a path: `run`, `Type::new`, `krate::module::run`.
---format json prints one JSON object for index, defs, refs, callers, callees, item-diff
-and swarm.
+impact and tests take `<from> <to>` too; with `<from>` alone they compare it with the working
+tree, and `<a>...<b>` starts at the merge base.
+--format json prints one JSON object for index, defs, refs, callers, callees, item-diff,
+swarm, impact and tests.
 The store is $NANOANALYZER_STORE, else ~/.nanoanalyzer/store.";
 
 /// The system allocator, except that when an allocation fails the process prints one error line
@@ -246,6 +254,7 @@ fn run(mut args: Vec<OsString>) -> io::Result<ExitCode> {
     };
     let arity_ok = match cmd {
         "swarm" => cmd_args.len() + ref_patterns.len() >= 2,
+        "impact" | "tests" => matches!(cmd_args.len(), 1 | 2),
         _ => arity != 0 && cmd_args.len() == arity,
     };
     if !arity_ok || (cmd != "swarm" && !ref_patterns.is_empty()) {
@@ -258,7 +267,15 @@ fn run(mut args: Vec<OsString>) -> io::Result<ExitCode> {
     }
     let json_ok = matches!(
         cmd,
-        "index" | "defs" | "refs" | "item-diff" | "swarm" | "callers" | "callees"
+        "index"
+            | "defs"
+            | "refs"
+            | "item-diff"
+            | "swarm"
+            | "callers"
+            | "callees"
+            | "impact"
+            | "tests"
     );
     if json && !json_ok {
         return Err(usage_err(&format!(
@@ -309,6 +326,49 @@ fn run(mut args: Vec<OsString>) -> io::Result<ExitCode> {
                 s.blobs_parsed, s.blobs_reused, s.nodes_built, s.nodes_reused
             );
         }
+        return Ok(ExitCode::SUCCESS);
+    }
+    if matches!(cmd, "impact" | "tests") {
+        // `a..b`, `a...b` (from the merge base), `a b`, or `a` against the working tree.
+        let (from, to) = match cmd_args {
+            [range] => match range.split_once("...") {
+                Some((a, b)) => {
+                    let (a, b) = (source.resolve_commit(a)?, source.resolve_commit(b)?);
+                    let base = source.merge_base(&a, &b)?.ok_or_else(|| {
+                        io::Error::new(io::ErrorKind::InvalidInput, "no common history")
+                    })?;
+                    (base, Some(b))
+                }
+                None => match range.split_once("..") {
+                    Some((a, b)) => (a.to_string(), Some(b.to_string())),
+                    None => (range.to_string(), None),
+                },
+            },
+            [from, to] => (from.to_string(), Some(to.to_string())),
+            _ => unreachable!("arity checked"),
+        };
+        let range = impact::Range {
+            from: source.resolve_tree(&from)?,
+            to: match &to {
+                Some(to) => source.resolve_tree(to)?,
+                None => source.worktree_tree()?,
+            },
+        };
+        let mut ix = Index::new(source, Store::open(&Store::default_root()?));
+        ix.parse_in_child(Worker::new());
+        let selection = range.load(&mut ix)?.scope().walk().select();
+        let mut out = io::stdout().lock();
+        let to = to.as_deref().unwrap_or("(working tree)");
+        match (cmd, json) {
+            ("impact", false) => write_impact_text(&mut out, &from, to, &selection)?,
+            ("impact", true) => write_impact_json(&mut out, &from, to, &selection, &ix)?,
+            (_, false) => write_tests_text(&mut out, &from, to, &selection)?,
+            (_, true) => write_tests_json(&mut out, &from, to, &selection, &ix)?,
+        }
+        if stats {
+            eprintln!("{}", impact_stats(&selection, &ix, false));
+        }
+        print_counters(&ix, None);
         return Ok(ExitCode::SUCCESS);
     }
     let tree = source.resolve_tree(&raw[1])?;
@@ -1416,6 +1476,297 @@ fn write_swarm_json(
         collisions.join(","),
         order.join(","),
         rebases.join(",")
+    )
+}
+
+/// A reached or changed unit of one side: `item  (kind, path:line)`.
+fn unit_text(side: &Side, unit: u32) -> String {
+    format!(
+        "{}  ({}, {}:{})",
+        side.unit_path(unit),
+        side.unit(unit).kind.as_str(),
+        side.path_of(unit),
+        side.unit_line(unit)
+    )
+}
+
+fn unit_json(side: &Side, unit: u32) -> String {
+    format!(
+        "\"item\":{},\"kind\":{},\"path\":{},\"line\":{}",
+        js(&side.unit_path(unit)),
+        js(side.unit(unit).kind.as_str()),
+        js(side.path_of(unit)),
+        side.unit_line(unit)
+    )
+}
+
+/// The sides of a selection with their seeds and what their walks reached: the old one,
+/// then the new one.
+fn impact_sides(s: &Selection) -> [(&Side, &[impact::Seed], &impact::Reached, &'static str); 2] {
+    let scoped = &s.cone.scoped;
+    [
+        (&scoped.sides.old, &scoped.old_seeds, &s.cone.old, "old"),
+        (&scoped.sides.new, &scoped.new_seeds, &s.cone.new, "new"),
+    ]
+}
+
+/// The units of one side that reach a change and are not changed themselves, the certain
+/// ones first, then by file and place.
+fn reached_units(reached: &impact::Reached, seeds: &[impact::Seed]) -> Vec<u32> {
+    let mut units: Vec<u32> = (0..reached.level.len() as u32)
+        .filter(|&u| reached.level[u as usize] != Level::No)
+        .filter(|u| seeds.binary_search_by_key(u, |s| s.unit).is_err())
+        .collect();
+    units.sort_by_key(|&u| (reached.level[u as usize] != Level::Certain, u));
+    units
+}
+
+/// The paths of the units that the new side's walk reached or that changed, sorted: an
+/// old-side unit with one of these is shown once, on the new side.
+fn new_paths(s: &Selection) -> Vec<String> {
+    let [_, (side, _, reached, _)] = impact_sides(s);
+    let mut paths: Vec<String> = (0..reached.level.len() as u32)
+        .filter(|&u| reached.level[u as usize] != Level::No)
+        .map(|u| side.unit_path(u))
+        .collect();
+    paths.sort_unstable();
+    paths.dedup();
+    paths
+}
+
+fn impact_stats(s: &Selection, ix: &Index<GitSource>, json: bool) -> String {
+    let [(old, old_seeds, old_reached, _), (new, new_seeds, new_reached, _)] = impact_sides(s);
+    let count = |r: &impact::Reached| r.level.iter().filter(|l| **l != Level::No).count();
+    let c = [old_reached.counters, new_reached.counters];
+    let sum = |f: fn(&impact::Counters) -> u64| f(&c[0]) + f(&c[1]);
+    let (f, m) = (ix.fact_stats, ix.mark_stats);
+    let rows = [
+        ("units", u64::from(old.units()) + u64::from(new.units())),
+        ("seeds", (old_seeds.len() + new_seeds.len()) as u64),
+        ("reached", (count(old_reached) + count(new_reached)) as u64),
+        ("names", sum(|c| c.names)),
+        ("tokens", sum(|c| c.tokens)),
+        ("sites", sum(|c| c.sites)),
+        ("edges", sum(|c| c.edges)),
+        ("facts_parsed", f.parsed),
+        ("facts_reused", f.reused),
+        ("marks_parsed", m.parsed),
+        ("marks_reused", m.reused),
+    ];
+    if json {
+        let rows: Vec<String> = rows.iter().map(|(k, v)| format!("\"{k}\":{v}")).collect();
+        return format!("{{{}}}", rows.join(","));
+    }
+    let rows: Vec<String> = rows.iter().map(|(k, v)| format!("{k} {v}")).collect();
+    format!("impact: {}", rows.join(", ").replace('_', " "))
+}
+
+fn write_widened_text(out: &mut impl Write, s: &Selection) -> io::Result<()> {
+    if let Some(reason) = &s.all {
+        writeln!(out, "every package:\n  {reason}")?;
+    }
+    if !s.whole.is_empty() {
+        writeln!(out, "whole packages:")?;
+    }
+    for w in &s.whole {
+        writeln!(out, "  {}  {}", w.package, w.reason)?;
+    }
+    Ok(())
+}
+
+fn write_impact_text(out: &mut impl Write, from: &str, to: &str, s: &Selection) -> io::Result<()> {
+    let sides = impact_sides(s);
+    let known = new_paths(s);
+    let seen = |side: &Side, unit: u32, tag: &str| {
+        tag == "old" && known.binary_search(&side.unit_path(unit)).is_ok()
+    };
+    let mut changed = Vec::new();
+    let mut lines = Vec::new();
+    let (mut certain, mut possible) = (0, 0);
+    for (side, seeds, reached, tag) in sides {
+        let before = if tag == "old" { "  (before the change)" } else { "" };
+        for seed in seeds.iter().filter(|x| !seen(side, x.unit, tag)) {
+            let why = seed.why.as_str();
+            changed.push(format!("  {}  {why}{before}", unit_text(side, seed.unit)));
+        }
+        for unit in reached_units(reached, seeds) {
+            if seen(side, unit, tag) {
+                continue;
+            }
+            let level = match reached.level[unit as usize] {
+                Level::Certain => {
+                    certain += 1;
+                    "certain "
+                }
+                _ => {
+                    possible += 1;
+                    "possible"
+                }
+            };
+            lines.push(format!("  {level}  {}{before}", unit_text(side, unit)));
+            let next = reached.next[unit as usize];
+            lines.push(format!(
+                "      -> {}  {}",
+                side.unit_path(next),
+                impact::step_text(side, unit, reached.step[unit as usize])
+            ));
+        }
+    }
+    writeln!(
+        out,
+        "# impact {from}..{to}: {} changed, {} reach a change ({certain} certain, {possible} possible)",
+        changed.len(),
+        certain + possible
+    )?;
+    if !changed.is_empty() {
+        writeln!(out, "changed:")?;
+    }
+    for line in changed {
+        writeln!(out, "{line}")?;
+    }
+    if !lines.is_empty() {
+        writeln!(out, "reach a change:")?;
+    }
+    for line in lines {
+        writeln!(out, "{line}")?;
+    }
+    write_widened_text(out, s)
+}
+
+fn widened_json(s: &Selection) -> String {
+    let whole: Vec<String> = s
+        .whole
+        .iter()
+        .map(|w| {
+            format!(
+                "{{\"package\":{},\"reason\":{}}}",
+                js(&w.package),
+                js(&w.reason)
+            )
+        })
+        .collect();
+    format!(
+        "\"all\":{},\"whole\":[{}]",
+        s.all.as_deref().map_or("null".into(), js),
+        whole.join(",")
+    )
+}
+
+fn write_impact_json(
+    out: &mut impl Write,
+    from: &str,
+    to: &str,
+    s: &Selection,
+    ix: &Index<GitSource>,
+) -> io::Result<()> {
+    let known = new_paths(s);
+    let (mut changed, mut reach) = (Vec::new(), Vec::new());
+    for (side, seeds, reached, tag) in impact_sides(s) {
+        let seen = |unit: u32| tag == "old" && known.binary_search(&side.unit_path(unit)).is_ok();
+        for seed in seeds.iter().filter(|x| !seen(x.unit)) {
+            changed.push(format!(
+                "{{{},\"why\":{},\"side\":\"{tag}\"}}",
+                unit_json(side, seed.unit),
+                js(seed.why.as_str())
+            ));
+        }
+        for unit in reached_units(reached, seeds).into_iter().filter(|&u| !seen(u)) {
+            let certain = reached.level[unit as usize] == Level::Certain;
+            reach.push(format!(
+                "{{{},\"certain\":{certain},\"side\":\"{tag}\",\"next\":{},\"step\":{}}}",
+                unit_json(side, unit),
+                js(&side.unit_path(reached.next[unit as usize])),
+                js(&impact::step_text(side, unit, reached.step[unit as usize]))
+            ));
+        }
+    }
+    writeln!(
+        out,
+        "{{\"version\":{JSON_VERSION},\"command\":\"impact\",\"from\":{},\"to\":{},\"changed\":[{}],\"reached\":[{}],{},\"stats\":{}}}",
+        js(from),
+        js(to),
+        changed.join(","),
+        reach.join(","),
+        widened_json(s),
+        impact_stats(s, ix, true)
+    )
+}
+
+/// How a pick selects: the word and the name.
+fn what_parts(what: &What) -> (&'static str, &str) {
+    match what {
+        What::All => ("all", ""),
+        What::Under(m) => ("under", m),
+        What::Test(n) => ("test", n),
+    }
+}
+
+fn write_tests_text(out: &mut impl Write, from: &str, to: &str, s: &Selection) -> io::Result<()> {
+    let certain = s.picks.iter().filter(|p| p.certain).count();
+    writeln!(
+        out,
+        "# tests {from}..{to}: {} selected ({certain} certain, {} possible), {} whole packages{}",
+        s.picks.len(),
+        s.picks.len() - certain,
+        s.whole.len(),
+        if s.all.is_some() { ", every package" } else { "" }
+    )?;
+    for group in s.picks.chunk_by(|a, b| (&a.package, &a.bin) == (&b.package, &b.bin)) {
+        writeln!(out, "{}  {}", group[0].package, group[0].bin.text())?;
+        for p in group {
+            let level = if p.certain { "certain " } else { "possible" };
+            let name = match what_parts(&p.what) {
+                ("all", _) => "(all)".to_string(),
+                ("under", "") => "(all)".to_string(),
+                ("under", m) => format!("{m}::*"),
+                (_, n) => n.to_string(),
+            };
+            writeln!(out, "  {level}  {name}  {}", p.place)?;
+            writeln!(out, "      {}", p.reason)?;
+        }
+    }
+    write_widened_text(out, s)?;
+    writeln!(out, "run:")?;
+    writeln!(out, "  cargo nextest run -E '{}'", s.nextest())?;
+    for c in s.cargo() {
+        writeln!(out, "  {c}")?;
+    }
+    Ok(())
+}
+
+fn write_tests_json(
+    out: &mut impl Write,
+    from: &str,
+    to: &str,
+    s: &Selection,
+    ix: &Index<GitSource>,
+) -> io::Result<()> {
+    let tests: Vec<String> = s
+        .picks
+        .iter()
+        .map(|p| {
+            let (select, name) = what_parts(&p.what);
+            format!(
+                "{{\"package\":{},\"target\":{},\"select\":\"{select}\",\"name\":{},\"certain\":{},\"place\":{},\"reason\":{}}}",
+                js(&p.package),
+                js(&p.bin.text()),
+                js(name),
+                p.certain,
+                js(&p.place),
+                js(&p.reason)
+            )
+        })
+        .collect();
+    writeln!(
+        out,
+        "{{\"version\":{JSON_VERSION},\"command\":\"tests\",\"from\":{},\"to\":{},\"tests\":[{}],{},\"nextest\":{},\"cargo\":{},\"stats\":{}}}",
+        js(from),
+        js(to),
+        tests.join(","),
+        widened_json(s),
+        js(&s.nextest()),
+        js_list(s.cargo()),
+        impact_stats(s, ix, true)
     )
 }
 
