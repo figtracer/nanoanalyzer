@@ -4,7 +4,7 @@
    "all": false,
    "changed": 2,
    "counters": {
-    "edges": 1746,
+    "edges": 1080,
     "names": 483,
     "sites": 1526,
     "tokens": 1950
@@ -35,7 +35,7 @@
    "all": true,
    "changed": 146,
    "counters": {
-    "edges": 2281,
+    "edges": 1852,
     "names": 677,
     "sites": 2439,
     "tokens": 2937
@@ -49,7 +49,7 @@
    "all": false,
    "changed": 4,
    "counters": {
-    "edges": 3366,
+    "edges": 2012,
     "names": 730,
     "sites": 2752,
     "tokens": 3478
@@ -75,7 +75,7 @@
    "all": false,
    "changed": 1,
    "counters": {
-    "edges": 860,
+    "edges": 710,
     "names": 410,
     "sites": 1222,
     "tokens": 1534
@@ -92,7 +92,7 @@
    "all": false,
    "changed": 1,
    "counters": {
-    "edges": 3376,
+    "edges": 2014,
     "names": 730,
     "sites": 2752,
     "tokens": 3482
@@ -118,7 +118,7 @@
    "all": false,
    "changed": 2,
    "counters": {
-    "edges": 1764,
+    "edges": 1098,
     "names": 485,
     "sites": 1556,
     "tokens": 1980
@@ -135,7 +135,7 @@
    "all": true,
    "changed": 4,
    "counters": {
-    "edges": 861,
+    "edges": 711,
     "names": 411,
     "sites": 1223,
     "tokens": 1535
@@ -149,7 +149,7 @@
    "all": true,
    "changed": 11,
    "counters": {
-    "edges": 1585,
+    "edges": 950,
     "names": 448,
     "sites": 1378,
     "tokens": 1800
@@ -163,7 +163,7 @@
    "all": true,
    "changed": 2,
    "counters": {
-    "edges": 861,
+    "edges": 711,
     "names": 411,
     "sites": 1223,
     "tokens": 1535
@@ -177,7 +177,7 @@
    "all": false,
    "changed": 1,
    "counters": {
-    "edges": 860,
+    "edges": 710,
     "names": 410,
     "sites": 1222,
     "tokens": 1534
@@ -194,7 +194,7 @@
    "all": false,
    "changed": 13,
    "counters": {
-    "edges": 5582,
+    "edges": 3212,
     "names": 706,
     "sites": 4189,
     "tokens": 4777
@@ -238,7 +238,7 @@
    "all": true,
    "changed": 5,
    "counters": {
-    "edges": 865,
+    "edges": 715,
     "names": 411,
     "sites": 1221,
     "tokens": 1533
@@ -252,7 +252,7 @@
    "all": false,
    "changed": 21,
    "counters": {
-    "edges": 8383,
+    "edges": 4388,
     "names": 1018,
     "sites": 5766,
     "tokens": 6741
@@ -307,7 +307,7 @@
    "all": false,
    "changed": 3,
    "counters": {
-    "edges": 2209,
+    "edges": 1700,
     "names": 673,
     "sites": 2551,
     "tokens": 3145
@@ -330,7 +330,7 @@
    "all": true,
    "changed": 66,
    "counters": {
-    "edges": 3585,
+    "edges": 2129,
     "names": 762,
     "sites": 2938,
     "tokens": 3706
@@ -344,7 +344,7 @@
    "all": true,
    "changed": 9,
    "counters": {
-    "edges": 34,
+    "edges": 25,
     "names": 4,
     "sites": 10,
     "tokens": 19
@@ -358,7 +358,7 @@
    "all": false,
    "changed": 6,
    "counters": {
-    "edges": 1588,
+    "edges": 967,
     "names": 449,
     "sites": 1386,
     "tokens": 1811
@@ -375,7 +375,7 @@
    "all": false,
    "changed": 1,
    "counters": {
-    "edges": 862,
+    "edges": 712,
     "names": 412,
     "sites": 1224,
     "tokens": 1536
@@ -392,7 +392,7 @@
    "all": false,
    "changed": 3,
    "counters": {
-    "edges": 1575,
+    "edges": 965,
     "names": 448,
     "sites": 1375,
     "tokens": 1798
@@ -409,7 +409,7 @@
    "all": false,
    "changed": 2,
    "counters": {
-    "edges": 2075,
+    "edges": 1578,
     "names": 615,
     "sites": 2398,
     "tokens": 2992
@@ -430,7 +430,7 @@
    "all": true,
    "changed": 4,
    "counters": {
-    "edges": 1578,
+    "edges": 944,
     "names": 448,
     "sites": 1370,
     "tokens": 1794
@@ -444,7 +444,7 @@
    "all": true,
    "changed": 273,
    "counters": {
-    "edges": 2470,
+    "edges": 1527,
     "names": 660,
     "sites": 2197,
     "tokens": 2768
@@ -458,7 +458,7 @@
    "all": true,
    "changed": 53,
    "counters": {
-    "edges": 2163,
+    "edges": 1673,
     "names": 659,
     "sites": 2462,
     "tokens": 3063
@@ -472,7 +472,7 @@
    "all": true,
    "changed": 3,
    "counters": {
-    "edges": 860,
+    "edges": 710,
     "names": 410,
     "sites": 1222,
     "tokens": 1534
@@ -486,7 +486,7 @@
    "all": true,
    "changed": 2,
    "counters": {
-    "edges": 860,
+    "edges": 710,
     "names": 410,
     "sites": 1216,
     "tokens": 1528
@@ -500,7 +500,7 @@
    "all": false,
    "changed": 27,
    "counters": {
-    "edges": 8636,
+    "edges": 4526,
     "names": 1031,
     "sites": 5937,
     "tokens": 6937
@@ -557,7 +557,7 @@
    "all": false,
    "changed": 5,
    "counters": {
-    "edges": 1035,
+    "edges": 783,
     "names": 307,
     "sites": 1181,
     "tokens": 1478
@@ -578,7 +578,7 @@
    "all": false,
    "changed": 6,
    "counters": {
-    "edges": 1588,
+    "edges": 967,
     "names": 449,
     "sites": 1386,
     "tokens": 1811
@@ -595,7 +595,7 @@
    "all": false,
    "changed": 1,
    "counters": {
-    "edges": 860,
+    "edges": 710,
     "names": 410,
     "sites": 1222,
     "tokens": 1534
