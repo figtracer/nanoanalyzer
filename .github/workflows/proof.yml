@@ -1,0 +1,66 @@
+name: proof
+on:
+  push:
+    branches: ['proof/**']
+permissions:
+  contents: read
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal -c rustfmt,clippy && rustc -vV && git --version && uname -a && ldd --version | head -1
+      - run: cargo fmt --all --check && cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+  repro:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {rev: '67719c9', test: the_return_type_of_a_closure_does_not_end_an_expr, want: fail}
+          - {rev: '256d7d0', test: a_qualified_path_after_a_mut_borrow_a_raw_borrow_or_a_label_does_not_end_an_expr, want: fail}
+          - {rev: '3970289', test: a_stmt_fragment_reads_let_types_and_items_as_rustc_does, want: fail}
+          - {rev: 'ba43af7', test: the_type_after_as_ends_at_an_operator_after_a_whole_type, want: fail}
+          - {rev: '48a4a5f', test: an_item_moved_to_another_container_of_the_same_path_is_a_change, want: fail}
+          - {rev: 'HEAD', test: the_return_type_of_a_closure_does_not_end_an_expr, want: pass}
+          - {rev: 'HEAD', test: a_qualified_path_after_a_mut_borrow_a_raw_borrow_or_a_label_does_not_end_an_expr, want: pass}
+          - {rev: 'HEAD', test: a_stmt_fragment_reads_let_types_and_items_as_rustc_does, want: pass}
+          - {rev: 'HEAD', test: the_type_after_as_ends_at_an_operator_after_a_whole_type, want: pass}
+          - {rev: 'HEAD', test: an_item_moved_to_another_container_of_the_same_path_is_a_change, want: pass}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - run: rustup toolchain install stable --profile minimal && rustc -vV
+      - name: ${{ matrix.test }} at ${{ matrix.rev }}
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/t" "${{ matrix.rev }}"
+          git -C "$RUNNER_TEMP/t" log -1 --format='%H %s'
+          cd "$RUNNER_TEMP/t"
+          set +e
+          cargo test --locked --test itemdiff ${{ matrix.test }} 2>&1 | grep -E 'panicked|left:|right:|^test |test result'
+          code=${PIPESTATUS[0]}
+          echo "cargo test exit $code"
+          case "${{ matrix.want }}" in
+            pass) test $code = 0 ;;
+            *) test $code != 0 ;;
+          esac
+  matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        env: [none, 128M, 256M, 512M, 1024M, 2048M, '-s']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal && rustc -vV
+      - name: matrix
+        env:
+          MATRIX_ENVS: ${{ matrix.env }}
+        run: |
+          timeout 3000 cargo test --release --locked --test matrix -- --ignored --nocapture 2>&1 | grep -E '^.+ / .+: |test result|panicked'
+          exit ${PIPESTATUS[0]}
