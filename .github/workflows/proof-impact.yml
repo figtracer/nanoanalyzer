@@ -1,4 +1,4 @@
-name: proof
+name: proof-impact
 
 # Runs the safety proof of `tests` (bench/impact/mutate.py) on real test suites. Push a
 # `proof/na-impact-*` branch to start it.
