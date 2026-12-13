@@ -1,0 +1,29 @@
+name: proof
+on:
+  push:
+    branches: ['proof/**']
+permissions:
+  contents: read
+jobs:
+  scale:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: reth, url: 'https://github.com/paradigmxyz/reth', clone: '', args: '--history 2000 --diff HEAD~100..HEAD --diff HEAD~1000..HEAD --diff v1.0.0..HEAD --ident new --ident BlockNumber'}
+          - {name: bevy, url: 'https://github.com/bevyengine/bevy', clone: '', args: '--history 500 --diff v0.14.0..v0.15.0 --diff v0.10.0..v0.15.0 --ident new --ident World'}
+          - {name: rust, url: 'https://github.com/rust-lang/rust', clone: '--filter=blob:none', args: '--rev 1.83.0 --history 50 --diff 1.66.0..1.70.0 --ident new --ident TyCtxt'}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal && rustc -vV && git --version && uname -a && nproc && free -m && cat /proc/cpuinfo | grep 'model name' | head -1
+      - run: cargo build --release --locked
+      - name: clone
+        run: git clone --quiet ${{ matrix.clone }} ${{ matrix.url }} "$RUNNER_TEMP/repo" && git -C "$RUNNER_TEMP/repo" log -1 --format='%H %cd'
+      - name: scale
+        run: |
+          mkdir -p "$RUNNER_TEMP/work"
+          python3 bench/scale/scale.py --bin target/release/nanoanalyzer --repo "$RUNNER_TEMP/repo" --name ${{ matrix.name }} --work "$RUNNER_TEMP/work" ${{ matrix.args }}
+          echo "--- largest per-commit store writes"
+          sort -t: -k1 "$RUNNER_TEMP/work/history-${{ matrix.name }}.jsonl" | python3 -c "import json,sys; rows=[json.loads(l) for l in sys.stdin]; rows.sort(key=lambda r:-r['store_write_bytes']); [print(json.dumps(r)) for r in rows[:5]]; import statistics as s; w=[r['store_write_bytes'] for r in rows[1:]]; print('median write bytes per commit', s.median(w), 'mean', sum(w)//len(w))"
