@@ -482,17 +482,28 @@ fn build(text: &str) -> Outline {
 pub fn ident_lines(bytes: &[u8], ident: &str) -> Vec<u32> {
     let text = String::from_utf8_lossy(bytes);
     let starts = line_starts(&text);
-    let lexed = ra_ap_parser::LexedStr::new(EDITION, &text);
     let mut lines = Vec::new();
-    for i in 0..lexed.len() {
-        if lexed.kind(i) == SyntaxKind::IDENT && lexed.text(i).trim_start_matches("r#") == ident {
-            let line = line_of(&starts, lexed.text_start(i) as u32);
+    for (offset, name) in ident_tokens(&text) {
+        if name == ident {
+            let line = line_of(&starts, offset);
             if lines.last() != Some(&line) {
                 lines.push(line);
             }
         }
     }
     lines
+}
+
+/// Each IDENT token of `text`, as `(byte offset, name without r#)`, in order.
+pub fn ident_tokens(text: &str) -> Vec<(u32, &str)> {
+    let lexed = ra_ap_parser::LexedStr::new(EDITION, text);
+    (0..lexed.len())
+        .filter(|&i| lexed.kind(i) == SyntaxKind::IDENT)
+        .map(|i| {
+            let name = &text[lexed.text_range(i)];
+            (lexed.text_start(i) as u32, name.trim_start_matches("r#"))
+        })
+        .collect()
 }
 
 /// How an identifier token is used, judged by the tokens before it.

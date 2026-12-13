@@ -1305,7 +1305,7 @@ fn pair_groups<'a, T, K: Ord>(
 /// Drops generic arguments and lifetimes, for a matching key: `Foo<T>` becomes `Foo`,
 /// `<Foo<T> as Tr<U>>` becomes `<Foo as Tr>`, and `&'a mut A` and `Tr + 'a` become `&mut A`
 /// and `Tr`, as after clippy's `needless_lifetimes` fix. Spaces are dropped too.
-fn strip_generics(s: &str) -> String {
+pub fn strip_generics(s: &str) -> String {
     // A segment wrapped in `<` and `>` keeps them, and loses the generics inside. A loop, not
     // recursion, so that the depth of the wrapping needs no stack.
     let mut s = s;

@@ -115,6 +115,43 @@ nodes and outlines instead of all of them. To build a directory's filters, deriv
 the exact name sets of its subdirectories, so each node has a name record beside it (sorted
 64-bit name hashes, stored by tree id). Only derivation reads the name records.
 
+## swarm
+
+`swarm` answers "which of these N branches step on each other, and in what order should they
+land" without a checkout or a merge. Each branch costs one `item-diff` from its merge base,
+which reads only the changed files' outlines from the store.
+
+The command is a chain of states, each a type in `src/swarm.rs`: `Refs` (arguments),
+`Resolved` (head and merge base of each branch), `Diffed` (rows), `Joined` (collisions) and
+`Report` (merge order and rebases). Only `Resolved -> Diffed` reads the store.
+
+Each change becomes a fixed-size row `Touch { item: u64, branch: u16, container: u64, key:
+u32 }`. `item` and `container` are the first 8 bytes of the BLAKE3 hash of the long ids;
+`key` indexes the display data. Rows sort by `(item, branch)`. A run of equal `item` with two
+branches is a same-item collision; the same rows sorted by `(container, branch, item)` give
+the same-container ones. For the signature-use class, each item that a branch adds or changes
+lists the identifier tokens in its span as `Mention { name: u64, branch, key }` rows, sorted
+by name; each signature change looks up its name with a binary search. There are no hash
+maps: every join is a scan or a search of a sorted slice.
+
+The merge order is a topological sort of "lands before" edges: a signature change before the
+branch that collides with it. Ready branches go by tier (signature changers that collide,
+then other colliding branches, then disjoint ones) and then by the order given. A cycle is
+broken by the same rule.
+
+Limits of `swarm`:
+
+- Collisions are by item, not by line. Git conflicts when two edits touch adjacent lines,
+  whatever the items, and merges two edits of one long item that are far apart. The
+  same-file class covers the first case at the cost of false alarms; see
+  [results](results.md#swarm).
+- Ids come from file paths, as in `defs`, not from the module tree. `#[path]` modules and
+  `#[cfg]` variants of an item share an id.
+- The signature-use class matches names. It misses uses through a renamed import or a method
+  call on a value whose type it does not name, and it flags uses of another item with the
+  same name.
+- The diff of each branch is computed on each run; nothing is stored per branch.
+
 ## Limits
 
 - A file or directory name that is not UTF-8 is shown with `\xNN` for each byte that is not

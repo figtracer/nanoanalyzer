@@ -98,9 +98,19 @@ impl GitSource {
     /// replace objects, as `git log` does, so a revision across `git replace --graft` resolves.
     /// It only picks an id; the content of that id is still read without replacements.
     pub fn resolve_tree(&self, rev: impl AsRef<OsStr>) -> io::Result<ObjectId> {
-        let rev = rev.as_ref();
-        let mut spec = rev.to_os_string();
+        let mut spec = rev.as_ref().to_os_string();
         spec.push("^{tree}");
+        self.rev_parse(rev.as_ref(), &spec)
+    }
+
+    /// Resolves a revision to a commit id, as [`GitSource::resolve_tree`] resolves a tree.
+    pub fn resolve_commit(&self, rev: impl AsRef<OsStr>) -> io::Result<ObjectId> {
+        let mut spec = rev.as_ref().to_os_string();
+        spec.push("^{commit}");
+        self.rev_parse(rev.as_ref(), &spec)
+    }
+
+    fn rev_parse(&self, rev: &OsStr, spec: &OsStr) -> io::Result<ObjectId> {
         let out = Command::new("git")
             .arg("-C")
             .arg(&self.repo)
@@ -114,6 +124,51 @@ impl GitSource {
             ));
         }
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    }
+
+    /// The best common ancestor of two commits, as `git merge-base` picks it, or `None` if
+    /// they have no common history.
+    pub fn merge_base(&self, a: &str, b: &str) -> io::Result<Option<ObjectId>> {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&self.repo)
+            .args(["merge-base", "--end-of-options", a, b])
+            .output()?;
+        match out.status.code() {
+            Some(0) => Ok(Some(
+                String::from_utf8_lossy(&out.stdout).trim().to_string(),
+            )),
+            Some(1) => Ok(None),
+            _ => Err(io::Error::other(format!(
+                "git merge-base {a} {b}: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ))),
+        }
+    }
+
+    /// The full names of the refs that match a `git for-each-ref` pattern, such as
+    /// `refs/heads/agent/*`, sorted.
+    pub fn refs_matching(&self, pattern: &str) -> io::Result<Vec<String>> {
+        let out = git(&self.repo)
+            .args([
+                "for-each-ref",
+                "--format=%(refname)",
+                "--end-of-options",
+                pattern,
+            ])
+            .output()?;
+        if !out.status.success() {
+            return Err(io::Error::other(format!(
+                "git for-each-ref {pattern}: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            )));
+        }
+        let mut refs: Vec<String> = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(str::to_string)
+            .collect();
+        refs.sort();
+        Ok(refs)
     }
 
     fn object(&mut self, id: &str, want: &str) -> io::Result<Vec<u8>> {

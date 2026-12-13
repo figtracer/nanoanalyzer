@@ -12,6 +12,7 @@ use nanoanalyzer::{
     query::{self, Change, FileStatus, ItemDiff},
     source::{GitSource, name_text},
     store::Store,
+    swarm::{self, Class, Key, Report, Scope},
     symtree::{Index, Reads, Stats, hex},
     worker::{self, Worker},
 };
@@ -26,8 +27,10 @@ commands:
   defs <rev> <name> [--from <path>]   definitions of a name, ranked (heuristic)
   refs <rev> <ident>                  files and lines that mention an identifier (syntactic)
   item-diff <from> <to>               items added, removed or changed, by file
+  swarm <base> [<ref>...] [--refs <pattern>]
+                                      overlap of branches off a base, and a merge order
 
---format json prints one JSON object for index, defs, refs and item-diff.
+--format json prints one JSON object for index, defs, refs, item-diff and swarm.
 The store is $NANOANALYZER_STORE, else ~/.nanoanalyzer/store.";
 
 /// The system allocator, except that when an allocation fails the process prints one error line
@@ -166,6 +169,7 @@ fn run(mut args: Vec<OsString>) -> io::Result<ExitCode> {
     let mut json = false;
     let mut limit = 100usize;
     let mut from_file = None;
+    let mut ref_patterns = Vec::new();
     // Each positional argument as text, and as given, for revisions.
     let mut rest = Vec::new();
     let mut raw = Vec::new();
@@ -196,6 +200,9 @@ fn run(mut args: Vec<OsString>) -> io::Result<ExitCode> {
                     value().ok_or_else(|| usage_err("--from needs a path"))?,
                 ))
             }
+            "--refs" => ref_patterns.push(text(
+                value().ok_or_else(|| usage_err("--refs needs a pattern"))?,
+            )),
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return Ok(ExitCode::SUCCESS);
@@ -216,17 +223,65 @@ fn run(mut args: Vec<OsString>) -> io::Result<ExitCode> {
         "outline" | "symbols" | "defs" | "refs" | "item-diff" => 2,
         _ => 0,
     };
-    if arity == 0 || cmd_args.len() != arity {
+    let arity_ok = match cmd {
+        "swarm" => cmd_args.len() + ref_patterns.len() >= 2,
+        _ => arity != 0 && cmd_args.len() == arity,
+    };
+    if !arity_ok || (cmd != "swarm" && !ref_patterns.is_empty()) {
         eprintln!("{USAGE}");
         return Ok(ExitCode::from(2));
     }
-    if json && !matches!(cmd, "index" | "defs" | "refs" | "item-diff") {
+    if json && !matches!(cmd, "index" | "defs" | "refs" | "item-diff" | "swarm") {
         return Err(usage_err(&format!(
             "--format json is not supported for {cmd}"
         )));
     }
 
     let source = GitSource::open(&repo)?;
+    if cmd == "swarm" {
+        let mut refs: Vec<String> = cmd_args[1..].iter().map(|s| s.to_string()).collect();
+        for p in &ref_patterns {
+            refs.extend(source.refs_matching(p)?);
+        }
+        if refs.is_empty() {
+            return Err(usage_err("swarm: no refs match"));
+        }
+        let resolved = swarm::Refs {
+            base: cmd_args[0].to_string(),
+            refs: refs.clone(),
+        }
+        .resolve(&source)?;
+        let mut ix = Index::new(source, Store::open(&Store::default_root()?));
+        ix.parse_in_child(Worker::new());
+        let trees = GitSource::open(&repo)?;
+        let report = resolved
+            .diff(&mut ix, |commit| trees.resolve_tree(commit))?
+            .join()
+            .report();
+        let mut out = io::stdout().lock();
+        if json {
+            write_swarm_json(&mut out, cmd_args[0], &refs, &report, &ix.stats)?;
+        } else {
+            write_swarm_text(&mut out, &report)?;
+        }
+        if stats {
+            let d = &report.joined.diffed;
+            eprintln!(
+                "swarm: nodes read {}, outlines read {}, blobs read {}; rows {}, mentions {}",
+                d.nodes_read,
+                d.outlines_read,
+                d.blobs_read,
+                d.rows.len(),
+                d.mentions.len()
+            );
+            let s = ix.stats;
+            eprintln!(
+                "derive: blobs parsed {}, reused {}; nodes built {}, reused {}",
+                s.blobs_parsed, s.blobs_reused, s.nodes_built, s.nodes_reused
+            );
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
     let tree = source.resolve_tree(&raw[1])?;
     let mut ix = Index::new(source, Store::open(&Store::default_root()?));
     ix.parse_in_child(Worker::new());
@@ -600,6 +655,278 @@ fn write_item_diff_json(
         diff.files.len(),
         diff.moved(),
         stats_json(stats, Some(diff))
+    )
+}
+
+/// `+`, `-`, `~`, `>` (moved in) or `<` (moved out), from [`Key::what`].
+fn swarm_op(what: u8) -> &'static str {
+    match (
+        what & swarm::ADDED != 0,
+        what & swarm::REMOVED != 0,
+        what & swarm::MOVED != 0,
+    ) {
+        (true, _, true) => ">",
+        (_, true, true) => "<",
+        (true, _, _) => "+",
+        (_, true, _) => "-",
+        _ => "~",
+    }
+}
+
+/// The parts of a changed item that differ, from [`Key::what`].
+fn swarm_parts(what: u8) -> Vec<&'static str> {
+    [
+        (swarm::SIGNATURE, "signature"),
+        (swarm::BODY, "body"),
+        (swarm::ATTRS, "attrs"),
+    ]
+    .into_iter()
+    .filter_map(|(bit, s)| (what & bit != 0).then_some(s))
+    .collect()
+}
+
+/// Kind and name: `fn a::f`, `impl Foo`, `use a::B`, `toplevel name!`.
+fn swarm_label(k: &Key) -> String {
+    match k.kind {
+        "impl" => k.name.clone(),
+        kind => format!("{kind} {}", k.name),
+    }
+}
+
+fn class_str(c: Class) -> &'static str {
+    match c {
+        Class::SameItem => "same_item",
+        Class::SameContainer => "same_container",
+        Class::Semantic => "semantic",
+    }
+}
+
+fn class_list(bits: u8) -> Vec<&'static str> {
+    [Class::SameItem, Class::SameContainer, Class::Semantic]
+        .into_iter()
+        .filter(|&c| bits & (1 << c as u8) != 0)
+        .map(class_str)
+        .collect()
+}
+
+fn write_swarm_text(out: &mut impl Write, r: &Report) -> io::Result<()> {
+    let d = &r.joined.diffed;
+    let colliding: std::collections::BTreeSet<u16> = r
+        .joined
+        .collisions
+        .iter()
+        .flat_map(|c| [c.a, c.b])
+        .collect();
+    writeln!(
+        out,
+        "# {} branches, {} with collisions",
+        d.branches.len(),
+        colliding.len()
+    )?;
+    let mut items = vec![0usize; d.branches.len()];
+    for t in &d.rows {
+        items[usize::from(t.branch)] += 1;
+    }
+    for (i, b) in d.branches.iter().enumerate() {
+        writeln!(
+            out,
+            "b{i}  {}  base {}  {} items  {}",
+            &b.head[..10.min(b.head.len())],
+            &b.merge_base[..10.min(b.merge_base.len())],
+            items[i],
+            b.name
+        )?;
+    }
+    writeln!(out, "items changed by two or more branches:")?;
+    for run in d.rows.chunk_by(|x, y| x.item == y.item) {
+        if run.iter().all(|t| t.branch == run[0].branch) {
+            continue;
+        }
+        let mut cells = vec![".".to_string(); d.branches.len()];
+        for t in run {
+            let k = &d.keys[t.key as usize];
+            let parts: String = swarm_parts(k.what).iter().map(|p| &p[..1]).collect();
+            cells[usize::from(t.branch)] = format!("{}{parts}", swarm_op(k.what));
+        }
+        let k = &d.keys[run[0].key as usize];
+        let cells: Vec<String> = cells.iter().map(|c| format!("{c:<4}")).collect();
+        writeln!(
+            out,
+            "  {} {}  [{}]  {}:{}",
+            cells.join(""),
+            swarm_label(k),
+            k.short_id(),
+            k.path,
+            k.line
+        )?;
+    }
+    writeln!(out, "collisions:")?;
+    for c in &r.joined.collisions {
+        let (ka, kb) = (&d.keys[c.key_a as usize], &d.keys[c.key_b as usize]);
+        match c.class {
+            Class::SameItem => writeln!(
+                out,
+                "  same item       b{} b{}  {}  {}:{}",
+                c.a,
+                c.b,
+                swarm_label(ka),
+                ka.path,
+                ka.line
+            )?,
+            Class::SameContainer => writeln!(
+                out,
+                "  same {}  b{} b{}  {}: {}, {}",
+                match ka.scope {
+                    Scope::File => "file     ",
+                    Scope::Item => "container",
+                    Scope::Use => "use group",
+                },
+                c.a,
+                c.b,
+                ka.container,
+                swarm_label(ka),
+                swarm_label(kb)
+            )?,
+            Class::Semantic => writeln!(
+                out,
+                "  signature use   b{} b{}  b{} changes {}; b{} names it in {}  {}:{}  (heuristic)",
+                c.a,
+                c.b,
+                c.a,
+                swarm_label(ka),
+                c.b,
+                swarm_label(kb),
+                kb.path,
+                kb.line
+            )?,
+        }
+    }
+    let order: Vec<String> = r.order.iter().map(|b| format!("b{b}")).collect();
+    writeln!(out, "merge order: {}", order.join(" "))?;
+    for rb in &r.rebases {
+        writeln!(
+            out,
+            "rebase b{} onto b{}  [{}]",
+            rb.branch,
+            rb.onto,
+            class_list(rb.classes).join(", ")
+        )?;
+    }
+    Ok(())
+}
+
+fn write_swarm_json(
+    out: &mut impl Write,
+    base: &str,
+    refs: &[String],
+    r: &Report,
+    stats: &Stats,
+) -> io::Result<()> {
+    let d = &r.joined.diffed;
+    let branches: Vec<String> = d
+        .branches
+        .iter()
+        .enumerate()
+        .map(|(i, b)| {
+            format!(
+                "{{\"branch\":{i},\"name\":{},\"head\":\"{}\",\"merge_base\":\"{}\",\"items\":{}}}",
+                js(&b.name),
+                b.head,
+                b.merge_base,
+                d.rows.iter().filter(|t| usize::from(t.branch) == i).count()
+            )
+        })
+        .collect();
+    let items: Vec<String> = d
+        .rows
+        .chunk_by(|x, y| x.item == y.item)
+        .map(|run| {
+            let k = &d.keys[run[0].key as usize];
+            let cells: Vec<String> = run
+                .iter()
+                .map(|t| {
+                    let c = &d.keys[t.key as usize];
+                    format!(
+                        "{{\"branch\":{},\"op\":\"{}\",\"changed\":{},\"path\":{},\"line\":{},\"digest\":\"{}\"}}",
+                        t.branch,
+                        swarm_op(c.what),
+                        js_list(swarm_parts(c.what)),
+                        js(&c.path),
+                        c.line,
+                        hex(&c.digest)
+                    )
+                })
+                .collect();
+            format!(
+                "{{\"id\":\"{}\",\"long_id\":{},\"kind\":\"{}\",\"name\":{},\"container\":{},\"scope\":\"{}\",\"branches\":[{}]}}",
+                k.short_id(),
+                js(&k.id),
+                k.kind,
+                js(&k.name),
+                js(&k.container),
+                match k.scope {
+                    Scope::File => "file",
+                    Scope::Item => "item",
+                    Scope::Use => "use",
+                },
+                cells.join(",")
+            )
+        })
+        .collect();
+    let collisions: Vec<String> = r
+        .joined
+        .collisions
+        .iter()
+        .map(|c| {
+            let (ka, kb) = (&d.keys[c.key_a as usize], &d.keys[c.key_b as usize]);
+            format!(
+                "{{\"class\":\"{}\",\"heuristic\":{},\"a\":{},\"b\":{},\"item_a\":\"{}\",\"item_b\":\"{}\",\"path_a\":{},\"line_a\":{},\"path_b\":{},\"line_b\":{}}}",
+                class_str(c.class),
+                c.class == Class::Semantic,
+                c.a,
+                c.b,
+                ka.short_id(),
+                kb.short_id(),
+                js(&ka.path),
+                ka.line,
+                js(&kb.path),
+                kb.line
+            )
+        })
+        .collect();
+    let rebases: Vec<String> = r
+        .rebases
+        .iter()
+        .map(|rb| {
+            format!(
+                "{{\"branch\":{},\"onto\":{},\"classes\":{}}}",
+                rb.branch,
+                rb.onto,
+                js_list(class_list(rb.classes))
+            )
+        })
+        .collect();
+    let order: Vec<String> = r.order.iter().map(u16::to_string).collect();
+    let mut st = stats_json(stats, None);
+    st.pop();
+    st.push_str(&format!(
+        ",\"nodes_read\":{},\"outlines_read\":{},\"blobs_read\":{},\"rows\":{},\"mentions\":{}}}",
+        d.nodes_read,
+        d.outlines_read,
+        d.blobs_read,
+        d.rows.len(),
+        d.mentions.len()
+    ));
+    writeln!(
+        out,
+        "{{\"version\":{JSON_VERSION},\"command\":\"swarm\",\"base\":{},\"refs\":{},\"branches\":[{}],\"items\":[{}],\"collisions\":[{}],\"merge_order\":[{}],\"rebases\":[{}],\"stats\":{st}}}",
+        js(base),
+        js_list(refs),
+        branches.join(","),
+        items.join(","),
+        collisions.join(","),
+        order.join(","),
+        rebases.join(",")
     )
 }
 

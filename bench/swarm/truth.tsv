@@ -1,0 +1,2 @@
+# pr_a	pr_b	path	conflict types	marker lines
+27060	27064	crates/transaction-pool/src/pool/txpool.rs	content	654-660,777-789,1107-1115
