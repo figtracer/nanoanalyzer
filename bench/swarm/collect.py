@@ -35,24 +35,28 @@ def main():
     ap.add_argument("--disjoint", type=int, default=60)
     args = ap.parse_args()
     repo = args.reth
+    # Position of each commit on main's first-parent chain, oldest first. Main is a line of
+    # squash commits, so a commit holds a squash commit when its merge base with main is at
+    # or after it.
+    _, line = git(repo, "rev-list", "--first-parent", "--reverse", args.main)
+    pos = {c: i for i, c in enumerate(line.split())}
+    files = {}
+
+    def state(head):
+        """The merge base with main, its position, and the `.rs` files changed since."""
+        if head not in files:
+            _, mb = git(repo, "merge-base", args.main, head)
+            _, out = git(repo, "diff", "--name-only", mb.strip(), head, "--", "*.rs")
+            files[head] = (mb.strip(), pos[mb.strip()], set(out.split()))
+        return files[head]
+
     prs = []
     for number, created, merged, head, landed in benchlib.read_tsv(os.path.join(HERE, "prs.tsv")):
         # The PR's own commits on its first-parent chain, newest first.
         _, chain = git(repo, "rev-list", "--first-parent", head, f"^{args.main}")
-        if chain.split():
-            prs.append((int(number), created, merged, chain.split(), landed))
+        if chain.split() and landed in pos:
+            prs.append((int(number), created, merged, chain.split(), pos[landed]))
     prs.sort(key=lambda p: p[2])
-    files = {}
-
-    def rs_files(head):
-        if head not in files:
-            _, mb = git(repo, "merge-base", args.main, head)
-            _, out = git(repo, "diff", "--name-only", mb.strip(), head, "--", "*.rs")
-            files[head] = (mb.strip(), set(out.split()))
-        return files[head]
-
-    def ancestor(a, b):
-        return git(repo, "merge-base", "--is-ancestor", a, b, ok=(0, 1))[0] == 0
 
     shared, disjoint = [], []
     for i, a in enumerate(prs):
@@ -60,22 +64,20 @@ def main():
             if b[1] >= a[2]:
                 continue
             # `a` landed first. `b` before it merged main past `a`'s squash commit.
-            state = next((c for c in b[3] if not ancestor(a[4], c)), None)
-            if state is None:
+            hb = next((c for c in b[3] if state(c)[1] < a[4]), None)
+            if hb is None:
                 continue
-            fa, fb = rs_files(a[3][0])[1], rs_files(state)[1]
+            fa, fb = state(a[3][0])[2], state(hb)[2]
             if fa and fb:
-                (shared if fa & fb else disjoint).append((a, a[3][0], b, state))
+                (shared if fa & fb else disjoint).append((a, a[3][0], b, hb))
     random.Random(7).shuffle(disjoint)
     rows = []
     for (a, ha, b, hb), kind in [(p, "shared") for p in shared] + [(p, "disjoint") for p in disjoint]:
         if kind == "disjoint" and sum(r[-1] == "disjoint" for r in rows) >= args.disjoint:
             break
-        ma, mb = rs_files(ha)[0], rs_files(hb)[0]
-        base = mb if ancestor(ma, mb) else ma
-        if not ancestor(ma, base) or not ancestor(mb, base):
-            continue
-        if any(ancestor(p[4], base) for p in (a, b)):
+        # The later merge base; neither squash commit is in it.
+        base = max(state(ha)[:2], state(hb)[:2], key=lambda m: m[1])[0]
+        if pos[base] >= min(a[4], b[4]):
             continue
         ra = rebase(repo, base, ha, f"pr {a[0]}")
         rb = rebase(repo, base, hb, f"pr {b[0]}")
