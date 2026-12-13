@@ -23,8 +23,9 @@ index does not define (another crate). Two rules follow from what SCIP records:
 usage: edges.py --repo DIR --scip FILE [--bin PATH] [--name NAME] [--out FILE]
        edges.py --repo DIR --scip FILE --name NAME --check | --save
 
-`--check` compares with `edges-baseline.json`: precision must be at least 99.5%, and recall
-must not fall more than 0.5 points below the baseline. The clone must be checked out at the
+`--check` compares with `edges-baseline.json`: precision must be at least 99.5%, recall must
+not fall more than 0.5 points below the baseline, and no more `external` sites than in the
+baseline may be items of the repository. The clone must be checked out at the
 revision that the index was built from. Python 3 standard library only.
 """
 
@@ -127,6 +128,9 @@ def score(truth, rows):
         elif outcome == "external":
             c["external"] += 1
             c["external_item"] += bool(items)
+            if items:
+                wrong.append(dict(at="%s:%d:%d" % at, kind=kind, name=name, got="external",
+                                  want=sorted(items)[0]))
     # Recall over the references of the index.
     for at, syms in truth.at.items():
         items = [s for s in syms if truth.item(s)]
@@ -156,7 +160,7 @@ def main():
     ap.add_argument("--bin", default=benchlib.DEFAULT_BIN)
     ap.add_argument("--name", help="the repository's key in the baseline")
     ap.add_argument("--out")
-    ap.add_argument("--wrong", help="write the wrong sites to this file")
+    ap.add_argument("--wrong", help="write the sites that disagree with the index to this file")
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--save", action="store_true")
     args = ap.parse_args()
@@ -196,6 +200,8 @@ def main():
     failed = []
     if out["precision"] < MIN_PRECISION:
         failed.append(f"precision {out['precision']} is under {MIN_PRECISION}")
+    if out["external_item"] > want.get("external_item", 0):
+        failed.append(f"{out['external_item']} external sites are items of the repository")
     for k in ("recall", "fn_recall"):
         if out[k] < want[k] - RECALL_SLACK:
             failed.append(f"{k} {out[k]} is under the baseline {want[k]}")
