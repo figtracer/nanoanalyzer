@@ -413,3 +413,22 @@ fn a_package_with_an_empty_workspace_table_is_not_a_member() {
     let lines = cargo_lines(&repo);
     assert!(lines.iter().all(|l| !l.contains("guest")), "{lines:?}");
 }
+
+#[test]
+fn a_test_attribute_macro_may_add_tests_to_its_module() {
+    let lib = "
+pub fn a() -> u32 { 1 }
+#[cfg(test)]
+mod tests {
+    #[crate::test]
+    fn uses_a() { assert_eq!(super::a(), 1); }
+    #[tokio::test]
+    async fn plain() { assert_eq!(super::a(), 1); }
+}
+";
+    let repo = Repo::new(&[("Cargo.toml", MANIFEST), ("src/lib.rs", lib)]);
+    repo.commit(&[("src/lib.rs", &lib.replace("{ 1 }", "{ 2 }"))]);
+    let lines = cargo_lines(&repo);
+    // `#[crate::test]` may emit `uses_a_with_nest_service` next to `uses_a`.
+    assert!(lines.iter().any(|l| l.contains("'tests::'")), "{lines:?}");
+}
