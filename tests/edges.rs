@@ -1631,3 +1631,14 @@ fn a_clone_of_a_type_that_is_not_clone_is_one_of_its_deref_target() {
     );
     assert_eq!(calls(&w, "m"), ["unknown: method call"; 2]);
 }
+
+#[test]
+fn a_macro_statement_with_attributes_is_one_of_the_block() {
+    // rustc: `#[cfg(all())] mk!();` declares `fn lone` in the block of `f`.
+    let w = typed(
+        "macro_rules! mk { () => { fn lone() {} }; }\n\
+         mod m { pub fn lone() {} }\nuse m::lone;\n\
+         fn f() { lone(); #[cfg(all())] mk!(); }\n",
+    );
+    assert_eq!(calls(&w, "lone"), ["unknown: macro in scope", "k::m::lone"]);
+}
