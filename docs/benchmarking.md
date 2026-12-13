@@ -8,6 +8,7 @@ change when the scores move on purpose.
 | --- | --- | --- |
 | `bench/itemdiff/score.py` | `item-diff` on 35 commits of reth and stateless: precision, recall, op and change-type accuracy, diff cost | `bench/itemdiff/truth/<repo>-<sha>.tsv`, reviewed by hand |
 | `bench/queries/score.py` | `defs` hit@1 and hit@any, `refs` precision and recall, on 80 identifiers | `bench/queries/truth/<repo>.json`, frozen rust-analyzer answers |
+| `bench/swarm/score.py` | `swarm` on 928 pairs of reth PRs that were open at the same time: share of `git merge-tree` `.rs` conflicts flagged, false alarms | `bench/swarm/truth.tsv`, from `git merge-tree` (`bench/swarm/truth.py --check` rebuilds it) |
 | `bench/queries/holdout/score.py` | `defs` hit@1 and hit@any on 45 use sites kept apart from the tuning sample | `bench/queries/holdout/<repo>.tsv`, resolved by hand |
 | `bench/compare/score.py` | `item-diff` on 220 commits of 5 held-out repositories, reth and stateless: precision, recall, op, change types, cosmetic edits | `bench/compare/truth.json.gz`, from the syn oracle in `bench/compare/oracle/` (`oracle.py`) |
 | `bench/compare/queries.py` | `defs` recall, precision and hit@1, `refs` of one function, on a held-out repository; no baseline | a rust-analyzer SCIP index built on Actions |
@@ -187,3 +188,27 @@ a new holdout with another seed.
   commit and per repository.
 - Run heavy work on a cloud machine, not on a development laptop: rust-analyzer, truth
   regeneration, timing sweeps, and anything above about 15 minutes of CPU.
+
+## swarm truth
+
+`bench/swarm/collect.py` built `pairs.tsv` once from `prs.tsv`, the 1566 reth PRs merged from
+June to November 2026. Two PRs pair when they were open at the same time and both change
+`.rs` files. The PR that landed first is taken at its head; the other at the last commit
+before it merged main past the first one, since after that merge its head already holds the
+first PR. Both are replayed onto the later of their merge bases with `git merge-tree` and
+`git commit-tree` with fixed dates, so the replayed commits have the same ids everywhere.
+`truth.py` merges each pair with `git merge-tree --write-tree --merge-base=<base>` and lists
+the conflicted `.rs` files. It needs a clone of reth with the PR heads:
+
+```sh
+git clone --bare https://github.com/paradigmxyz/reth.git reth.git
+git -C reth.git fetch origin $(cut -f1,2 bench/swarm/pairs.tsv | grep -v '^#' | tr '\t' '\n' \
+    | sort -u | sed 's|.*|+refs/pull/&/head:refs/pr/&|')
+python3 bench/swarm/truth.py --reth reth.git --check
+python3 bench/swarm/score.py --reth reth.git --check
+python3 bench/swarm/speed.py --reth reth.git
+```
+
+`score.py --check` compares the counts and the classes flagged for each pair with
+`baseline.json`. The run takes about 4 minutes of CPU. `speed.py` times 40 branches against
+one main commit, cold and then warm.
