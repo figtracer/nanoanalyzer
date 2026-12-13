@@ -29,7 +29,9 @@ See [JSON output](#json-output). Other commands reject it.
 On an error, a command prints one line that starts with `nanoanalyzer: ` to stderr and exits
 with status 1. A `.rs` file that nests deeper than the parser can take stops every command
 that derives it, for example `nanoanalyzer: src/deep.rs:2: code nests too deeply to parse
-(nesting 10009, limit 4096)`. The limit is far above real code; see
+(nesting 10009, limit 4096)`, and so does a file that crashes the parser, which runs in a
+child process (`nanoanalyzer: src/x.rs: the parser overflowed its stack`), and directories
+that nest deeper than 2048 levels. The limits are far above real code; see
 [design](design.md#limits).
 
 ## Examples

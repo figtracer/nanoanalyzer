@@ -129,18 +129,44 @@ the exact name sets of its subdirectories, so each node has a name record beside
   budget. The largest bound of the 123798 files of the cargo registry, reth and stateless is
   815 (`time-0.3.55/tests/integration/util.rs`); reth's is 128 and stateless's 74. No local
   macro expansion in them is over the limit.
-- Each file is parsed on a thread with a 32 MB stack (`PARSE_STACK`). It holds parsing at the
-  limit (up to 1.2 KB a level, 5 MB) and the macro matcher's step budget (about 28 MB in a
-  test build, 12 MB in a release build). On Linux with glibc, all threads share one malloc
-  arena, since glibc reserves 64 MB of address space for each arena and under `ulimit -v`
-  that left no room for the heap. `ra_ap_syntax` frees trees on a thread of its own with the
-  default 2 MB stack. Freeing takes 80 bytes a level of the tree, and a tree is at most about
-  3 levels for each unit of the bound, so that stack holds the deepest tree that the limit
-  admits. Test builds optimize the parser and rowan (`Cargo.toml`), since unoptimized they
-  take 480 bytes a level. Setting `RUST_MIN_STACK` below 2 MB is outside this contract.
+- The bound is read from tokens, so it follows the parser's recursion, and its error recovery,
+  only as far as that was checked; rounds 6 and 7 found shapes that it missed. So the CLI
+  parses in a child process (`src/worker.rs`): the same binary, run with the hidden argument
+  `__parse-worker`, started at the first file a command parses and kept for the rest of it.
+  It gets the text of each file on stdin and answers with the encoded outline on stdout. A
+  stack overflow, or any other crash, in the parser or in a macro expansion then ends the
+  child, not the command. The file goes to a fresh child once, since `ra_ap_syntax` frees
+  trees a while after parsing and a child may die freeing the tree of a file whose outline it
+  has already sent. If a fresh child dies on it too, the command stops with one line, such as
+  `nanoanalyzer: src/x.rs: the parser overflowed its stack`. Whether such a file fails can
+  depend on timing, when only freeing its tree overflows, but an outline that the child sends
+  is always complete. The child gives byte-identical records: on all 123798 files above, the
+  outline of the child and of `outline::parse` in the same process are equal. There is no
+  deadline: a deadline would make the result depend on the load of the machine. On Linux the
+  child runs `/proc/self/exe`, the same file even after a rebuild; elsewhere it runs the path
+  of the current executable, so replacing the binary during a command is outside this
+  contract. The child costs one process per command that parses, and on a cold `index` of
+  reth (1400 files) about 3% more CPU time. The library's `outline::parse` still parses in
+  the calling process.
+- In the child, each file is parsed on a thread with a 32 MB stack (`PARSE_STACK`). It holds
+  parsing at the limit (up to 1.2 KB a level, 5 MB) and the macro matcher's step budget
+  (about 28 MB in a test build, 12 MB in a release build). On Linux with glibc, all threads
+  share one malloc arena, since glibc reserves 64 MB of address space for each arena and under
+  `ulimit -v` that left no room for the heap. `ra_ap_syntax` frees trees on a thread of its own
+  with the default 2 MB stack. Freeing takes 80 bytes a level of the tree, and a tree is at
+  most about 3 levels for each unit of the bound, so that stack holds the deepest tree that the
+  limit admits. Test builds optimize the parser and rowan (`Cargo.toml`), since unoptimized
+  they take 480 bytes a level.
+- Deriving and querying recurse once per directory level. Directories that nest deeper than
+  2048 levels, git's own `core.maxTreeDepth`, stop the command with `nanoanalyzer:
+  directories nest deeper than 2048 levels`. Each command runs on a thread with a 32 MB stack
+  (`COMMAND_STACK`), whatever `ulimit -s` gives the main thread: 2048 levels fit in 2 MB in a
+  release build and in 8 MB in a test build.
 - A failed allocation prints `nanoanalyzer: out of memory (allocating N bytes)` and exits
-  with status 1, where Rust would abort. A parse thread that cannot start prints `cannot start
-  a thread to parse` and exits with status 1.
+  with status 1, where Rust would abort; in the child, the command stops with that line after
+  the file's path. A parse thread that cannot start prints `cannot start a thread to parse`,
+  a command thread `cannot start the command thread` and a child that cannot start `cannot
+  start the parse process`, each with status 1.
 - Each item holds its whole container path, so memory and the outline record grow with the
   square of the nesting of modules, impls and bodies: 4500 nested `mod` blocks, a 45 KB file,
   take 0.9 GB of memory and a 39 MB record to index.
@@ -213,12 +239,17 @@ The contract for every command, on any input:
 | A local macro call that uses the step budget, or whose expansion nests 1000 deep | correct output | correct output | correct output |
 | A macro call of 1M tokens or arguments (2 to 3 MB) | correct output | correct output, or one-line error | correct output |
 | A 32 MB file, or an or-pattern of 100k alternatives | correct output | correct output, or one-line error | correct output |
+| A file whose parse crashes the parser (as a shape that the nesting bound missed) | one-line error | one-line error | one-line error |
+| A file 2048 directories deep | correct output | correct output | correct output |
+| A file 20000 directories deep | one-line error | one-line error | one-line error |
 
 A one-line error is one line on stderr that starts with `nanoanalyzer: `, and exit status 1.
 Under `ulimit -v`, an input that needs more memory than the limit gives `out of memory`. No
 cell may abort, crash, panic or hang; each takes less than 60 s in a release build.
 `tests/matrix.rs` checks every cell (`cargo test --release --locked --test matrix --
---ignored`). macOS does not enforce `ulimit -v`, so that column runs on Linux only.
+--ignored`), except the crashing parser: no input is known to crash it, so the tests of
+`tests/index.rs` forge the bound with a hook of test builds (`NANOANALYZER_TEST_FORGE_NESTING`).
+macOS does not enforce `ulimit -v`, so that column runs on Linux only.
 
 ## Milestones
 
