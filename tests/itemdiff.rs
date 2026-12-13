@@ -1428,3 +1428,19 @@ fn a_left_arrow_in_a_call_is_one_token_tree() {
         assert_eq!(generated(&src), ["One"], "({rule}) m!({call})");
     }
 }
+
+#[test]
+fn a_macro_use_module_extends_the_scope_of_its_macros() {
+    // `#[macro_use]` on a module keeps the macros defined in it in scope after it, so they
+    // shadow an earlier macro of the same name. rustc 1.98 defines `B` and `C` here.
+    let src = "macro_rules! m { () => { pub struct A; } }\n\
+               #[macro_use]\nmod inner { macro_rules! m { () => { pub struct B; } } }\n\
+               m!();\n\
+               pub mod a {\n    #[macro_use]\n    mod b { macro_rules! k { () => { pub struct C; } } }\n    \
+               k!();\n}\n";
+    assert_eq!(generated(src), ["B", "a::C"]);
+    // A module in another file may define a macro of the same name: with `macro_rules! j { ..
+    // pub struct E; }` in `x.rs`, rustc defines `E`. The call is not expanded.
+    let src = "macro_rules! j { () => { pub struct D; } }\n#[macro_use]\nmod x;\nj!();\n";
+    assert_eq!(generated(src), Vec::<String>::new());
+}
