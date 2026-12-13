@@ -59,6 +59,29 @@ pub fn find(files: &[File], path: &str) -> Option<usize> {
     files.binary_search_by(|f| f.path.as_str().cmp(path)).ok()
 }
 
+/// What cargo builds a crate as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum TargetKind {
+    Lib,
+    Bin,
+    Test,
+    Example,
+    Bench,
+    /// The build script.
+    Build,
+}
+
+/// A package: one manifest with a `[package]` table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Package {
+    /// The name as the manifest writes it, which `cargo -p` takes.
+    pub name: String,
+    /// The directory of the manifest, empty for the root of the tree.
+    pub dir: String,
+    /// The library is a procedural macro.
+    pub proc_macro: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Crate {
     /// The name that other crates use: the library name, with `_` for `-`.
@@ -66,6 +89,11 @@ pub struct Crate {
     /// The path of the root file.
     pub root: String,
     pub lib: bool,
+    /// Its package: an index into [`Layout::packages`].
+    pub package: u32,
+    pub kind: TargetKind,
+    /// The name of the target, which `cargo --test` or `--bin` takes.
+    pub target: String,
     /// Edition 2015, whose paths resolve by other rules: nothing in the crate is resolved.
     pub legacy: bool,
     /// The manifest could not be read in full: the crate's dependencies are unknown.
@@ -94,6 +122,8 @@ pub struct Dep {
 pub struct Layout {
     pub crates: Vec<Crate>,
     pub deps: Vec<Dep>,
+    /// In the order of the manifests, which is the order of their crates.
+    pub packages: Vec<Package>,
 }
 
 impl Layout {
@@ -103,6 +133,43 @@ impl Layout {
             .binary_search_by(|d| (d.krate, d.name.as_str()).cmp(&(krate, name)))
             .ok()
             .map(|i| self.deps[i].target)
+    }
+
+    /// For each package, whether it is one of `seeds` or depends on one, through any
+    /// dependency table and any number of steps.
+    pub fn dependents(&self, seeds: &[u32]) -> Vec<bool> {
+        let mut hit = vec![false; self.packages.len()];
+        let mut todo: Vec<u32> = seeds.to_vec();
+        // `(package of the library, package that depends on it)`, sorted.
+        let mut users: Vec<(u32, u32)> = self
+            .deps
+            .iter()
+            .filter_map(|d| match d.target {
+                DepTarget::Crate(lib) => Some((
+                    self.crates[lib as usize].package,
+                    self.crates[d.krate as usize].package,
+                )),
+                _ => None,
+            })
+            .collect();
+        users.sort_unstable();
+        users.dedup();
+        while let Some(p) = todo.pop() {
+            if std::mem::replace(&mut hit[p as usize], true) {
+                continue;
+            }
+            let from = users.partition_point(|u| u.0 < p);
+            todo.extend(users[from..].iter().take_while(|u| u.0 == p).map(|u| u.1));
+        }
+        hit
+    }
+
+    /// The package whose directory holds `path`: the innermost one.
+    pub fn package_of(&self, path: &str) -> Option<u32> {
+        let inside = |dir: &str| dir.is_empty() || path.starts_with(&format!("{dir}/"));
+        let found = self.packages.iter().enumerate();
+        let found = found.filter(|(_, p)| inside(&p.dir));
+        found.max_by_key(|(_, p)| p.dir.len()).map(|(i, _)| i as u32)
     }
 
     /// Reads the manifests among `files` and lays out the crates.
@@ -136,10 +203,17 @@ struct DepEntry {
 /// The directories whose files cargo takes as targets, and the manifest key that turns each
 /// off.
 const AUTO_DIRS: [&str; 4] = ["src/bin", "tests", "examples", "benches"];
+const AUTO_KINDS: [TargetKind; 4] = [
+    TargetKind::Bin,
+    TargetKind::Test,
+    TargetKind::Example,
+    TargetKind::Bench,
+];
 const AUTO_KEYS: [&str; 4] = ["autobins", "autotests", "autoexamples", "autobenches"];
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Target {
+    kind: TargetKind,
     name: Option<String>,
     path: Option<String>,
 }
@@ -165,6 +239,7 @@ struct Manifest {
     workspace_edition: Edition,
     is_workspace: bool,
     lib: Target,
+    proc_macro: bool,
     targets: Vec<Target>,
     /// Whether cargo finds targets by itself in each of [`AUTO_DIRS`]: `autobins` and so on.
     auto: [bool; 4],
@@ -183,7 +258,12 @@ impl Manifest {
             edition: Edition::Unset,
             workspace_edition: Edition::Unset,
             is_workspace: false,
-            lib: Target::default(),
+            lib: Target {
+                kind: TargetKind::Lib,
+                name: None,
+                path: None,
+            },
+            proc_macro: false,
             targets: Vec::new(),
             auto: [true; 4],
             deps: Vec::new(),
@@ -218,6 +298,9 @@ impl Manifest {
                 }
                 (["lib"], ["name"]) => m.lib.name = value.str(),
                 (["lib"], ["path"]) => m.lib.path = value.str(),
+                (["lib"], ["proc-macro" | "proc_macro"]) => {
+                    m.proc_macro = matches!(value, toml::Value::Bool(true))
+                }
                 _ => m.absorb(&table, &key, value),
             }
         }
@@ -236,17 +319,26 @@ impl Manifest {
             ["workspace", "dependencies", ..] => (&mut self.workspace_deps, 2),
             ["patch", _, ..] => (&mut self.patches, 2),
             [t, ..] if is_dep_table(t) => (&mut self.deps, 1),
-            [t] if is_target_array(t) => {
-                if let (["path"], Some(p)) = (key, value.str()) {
-                    self.targets.push(Target {
+            [t] if target_array(t).is_some() => {
+                let kind = target_array(t).expect("checked");
+                match (key, self.targets.last_mut()) {
+                    // The header of an element.
+                    ([], _) => self.targets.push(Target {
+                        kind,
                         name: None,
-                        path: Some(p),
-                    });
+                        path: None,
+                    }),
+                    (["path"], Some(t)) => t.path = value.str(),
+                    (["name"], Some(t)) => t.name = value.str(),
+                    _ => {}
                 }
                 return;
             }
             _ => return,
         };
+        if key.is_empty() {
+            return;
+        }
         // `[dependencies.foo]` with `path = ".."`, or `foo = { path = ".." }`, or `foo.path`.
         let (name, field): (&str, &[&str]) = match (table.get(base), key) {
             (Some(name), field) => (name, field),
@@ -295,8 +387,14 @@ fn is_dep_table(t: &str) -> bool {
     )
 }
 
-fn is_target_array(t: &str) -> bool {
-    matches!(t, "bin" | "test" | "example" | "bench")
+fn target_array(t: &str) -> Option<TargetKind> {
+    Some(match t {
+        "bin" => TargetKind::Bin,
+        "test" => TargetKind::Test,
+        "example" => TargetKind::Example,
+        "bench" => TargetKind::Bench,
+        _ => return None,
+    })
 }
 
 /// `dir` and a relative path, with `.` and `..` resolved. `None` if it leaves the tree.
@@ -374,12 +472,16 @@ fn lay_out(manifests: &[(String, Manifest)], files: &[File]) -> Layout {
         let opaque = m.opaque || matches!(edition, Edition::Workspace);
         let first = layout.crates.len();
         let mut mine: Vec<Crate> = Vec::new();
-        let mut add = |name: &str, root: String, lib: bool| {
+        let at = layout.packages.len() as u32;
+        let mut add = |name: &str, root: String, kind: TargetKind, target: &str| {
             if has(&root) && !mine.iter().any(|c| c.root == root) {
                 mine.push(Crate {
                     name: crate_name(name),
                     root,
-                    lib,
+                    lib: kind == TargetKind::Lib,
+                    package: at,
+                    kind,
+                    target: target.to_string(),
                     legacy,
                     opaque,
                 });
@@ -388,18 +490,17 @@ fn lay_out(manifests: &[(String, Manifest)], files: &[File]) -> Layout {
         let lib_name = m.lib.name.as_deref().unwrap_or(package);
         let lib_path = m.lib.path.as_deref().unwrap_or("src/lib.rs");
         if let Some(root) = resolve_path(dir, lib_path) {
-            add(lib_name, root, true);
+            add(lib_name, root, TargetKind::Lib, lib_name);
         }
         for t in &m.targets {
             if let Some(root) = t.path.as_deref().and_then(|p| resolve_path(dir, p)) {
-                add(t.name.as_deref().unwrap_or(package), root, false);
+                add(package, root, t.kind, t.name.as_deref().unwrap_or(package));
             }
         }
-        for fixed in ["src/main.rs", "build.rs"] {
-            add(package, join(dir, fixed), false);
-        }
-        let found = AUTO_DIRS.iter().zip(m.auto).filter(|(_, on)| *on);
-        for (auto, _) in found {
+        add(package, join(dir, "src/main.rs"), TargetKind::Bin, package);
+        add(package, join(dir, "build.rs"), TargetKind::Build, "build");
+        let found = AUTO_DIRS.iter().zip(AUTO_KINDS).zip(m.auto);
+        for ((auto, kind), _) in found.filter(|(_, on)| *on) {
             let auto = join(dir, auto);
             let from = files.partition_point(|f| f.path.as_str() < auto.as_str());
             for f in files[from..]
@@ -407,12 +508,17 @@ fn lay_out(manifests: &[(String, Manifest)], files: &[File]) -> Layout {
                 .take_while(|f| f.path.starts_with(&auto))
             {
                 if let Some(stem) = target_stem(&f.path, &auto) {
-                    add(stem, f.path.clone(), false);
+                    add(stem, f.path.clone(), kind, stem);
                 }
             }
         }
         let has_lib = mine.first().is_some_and(|c| c.lib);
         layout.crates.extend(mine);
+        layout.packages.push(Package {
+            name: package.clone(),
+            dir: dir.clone(),
+            proc_macro: m.proc_macro,
+        });
         packages.push((i, first..layout.crates.len(), has_lib));
     }
     // The library of the package whose manifest is in `dir`.
@@ -559,6 +665,10 @@ mod toml {
                 table = p.key()?;
                 if !p.eat("]") || (array && !p.eat("]")) {
                     return None;
+                }
+                // The header of an array element is an entry with no key.
+                if array {
+                    out.push((table.clone(), Vec::new(), Value::Other));
                 }
             } else {
                 let key = p.key()?;
