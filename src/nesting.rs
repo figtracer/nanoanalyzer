@@ -57,6 +57,15 @@ pub const MAX_NESTING: u32 = 4096;
 
 /// The nesting bound of `text`, and the byte offset of the deepest token found.
 pub fn nesting(text: &str) -> (u32, usize) {
+    // Test hook, in test builds only: `NANOANALYZER_TEST_FORGE_NESTING=N` makes every bound N,
+    // as if the scan missed a shape. Tests use it to check what a missed shape does.
+    #[cfg(debug_assertions)]
+    if let Some(n) = std::env::var("NANOANALYZER_TEST_FORGE_NESTING")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        return (n, 0);
+    }
     let lexed = LexedStr::new(Edition::Edition2024, text);
     let mut s = Scan {
         stack: vec![Group::new(Kind::Root, 0)],

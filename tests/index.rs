@@ -1443,6 +1443,73 @@ fn a_deep_macro_expansion_is_freed_without_overflowing_the_stack() {
     );
 }
 
+/// Runs `index HEAD` on a repository whose `src/x.rs` holds `text`, with every nesting bound
+/// forged to 1 (`NANOANALYZER_TEST_FORGE_NESTING`, a hook of test builds), as if the scan of
+/// `src/nesting.rs` missed the shape. Returns how the command ended if it did not stop with one
+/// line that names the file and says that the parser overflowed its stack.
+fn missed_shape(name: &str, text: &str) -> Option<String> {
+    let repo = Repo::new();
+    repo.write("src/a.rs", "pub fn a() {}\n");
+    repo.write("src/x.rs", text);
+    repo.commit();
+    let store = TempDir::new().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_nanoanalyzer"))
+        .arg("-C")
+        .arg(repo.path())
+        .args(["index", "HEAD"])
+        .env("NANOANALYZER_STORE", store.path())
+        .env("NANOANALYZER_TEST_FORGE_NESTING", "1")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let clean = out.status.code() == Some(1)
+        && out.stdout.is_empty()
+        && stderr == "nanoanalyzer: src/x.rs: the parser overflowed its stack\n";
+    (!clean).then(|| format!("{name}: {:?}: {stderr}", out.status))
+}
+
+/// The nesting bound is read from tokens, and it must follow the recursion of the parser,
+/// including its error recovery. Rounds 6 and 7 found shapes that it missed, and each one
+/// overflowed the stack of the parse thread and aborted the command (SIGABRT), which also lost
+/// every other file of an `index` run. This forges the bound of deep code to 1, as for a shape
+/// that the scan misses, and requires a one-line error instead of an abort.
+#[test]
+fn a_shape_that_the_nesting_bound_misses_fails_with_one_line() {
+    let n = 1_000_000;
+    let failed: Vec<String> = [
+        (
+            "parentheses",
+            format!("fn f() {{ {}1{} }}\n", "(".repeat(n), ")".repeat(n)),
+        ),
+        (
+            "blocks",
+            format!("fn f() {}{}\n", "{".repeat(n), "}".repeat(n)),
+        ),
+        (
+            "prefix operators",
+            format!("fn f() {{ {}1 }}\n", "!".repeat(n)),
+        ),
+    ]
+    .iter()
+    .filter_map(|(name, text)| missed_shape(name, text))
+    .collect();
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// The same for a macro expansion: the call's token tree parses on the parse thread, but its
+/// expansion, a body that nests as deeply, takes more stack per level, and overflowed.
+#[test]
+fn a_macro_expansion_that_the_nesting_bound_misses_fails_with_one_line() {
+    let n = 100_000;
+    let text = format!(
+        "macro_rules! m {{ ($($t:tt)*) => {{ pub fn g() {{ $($t)* }} }}; }}\nm!({}1{});\n",
+        "(".repeat(n),
+        ")".repeat(n)
+    );
+    let failed = missed_shape("expansion", &text);
+    assert!(failed.is_none(), "{failed:#?}");
+}
+
 /// Under an address-space limit (`ulimit -v`), a thread with a 1 GB stack may not start. Each
 /// command ran on such a thread, and the thread on which `ra_ap_syntax` frees trees took
 /// another 1 GB first, so every command failed below about 2.1 GB. The deep macro expansion is
