@@ -1388,3 +1388,26 @@ fn an_impl_for_some_arguments_of_a_type_does_not_speak_for_the_others() {
     assert_eq!(calls(&w, "all"), ["k::G::all"]);
     assert_eq!(calls(&w, "some"), ["k::G::some"]);
 }
+
+#[test]
+fn a_method_of_the_standard_library_may_come_before_one_of_the_repository() {
+    // rustc: `a.into()` on a value is `Into::into(self)` of the blanket impl, not
+    // `A::into(&self)`; `a.count()` is `Iterator::count(self)`, which the impl of `Iterator`
+    // gives; `max` and `clone` may be those of a derive.
+    let w = typed(
+        "impl A {\n  pub fn into(&self) -> u8 { 0 }\n  pub fn max(&self, o: u8) {}\n\
+           pub fn clone(&mut self) {}\n  pub fn count(&self) {}\n  pub fn nth(&self, n: usize) {}\n\
+           pub fn eq(&self, o: &A) -> bool { true }\n}\n\
+         impl Iterator for A { type Item = u8; fn next(&mut self) -> Option<u8> { None } }\n\
+         pub trait Q { fn try_into(&self); }\nimpl Q for B { fn try_into(&self) {} }\n\
+         fn f(mut a: A, b: B) {\n  a.into(); a.max(1); a.clone(); a.count(); a.nth(0);\n\
+           a.eq(&a); a.next(); b.try_into(); a.go();\n}\n",
+    );
+    for name in ["into", "max", "clone", "count", "nth", "try_into"] {
+        assert_eq!(calls(&w, name), ["unknown: method call"], "{name}");
+    }
+    // `PartialEq::eq` and `Iterator::next` take `self` as these do: the same step.
+    assert_eq!(calls(&w, "eq"), ["k::A::eq"]);
+    assert_eq!(calls(&w, "next"), ["k::A::next"]);
+    assert_eq!(calls(&w, "go"), ["k::A::go"]);
+}
