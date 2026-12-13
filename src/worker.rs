@@ -13,7 +13,7 @@
 //! a refused file. There is no deadline: a slow parse is slow in either process, and a deadline
 //! would make the result depend on the load of the machine.
 //!
-//! The child runs [`outline::parse_text`] and returns [`Outline::encode`] of its result, so its
+//! The child runs [`outline::parse_text`] and returns `Outline::encode` of its result, so its
 //! records are byte-identical to those of [`outline::parse`].
 //!
 //! Protocol: the parent writes the text of each file as an 8-byte little-endian length and the
@@ -29,10 +29,56 @@ use std::{
     time::Duration,
 };
 
-use crate::outline::{self, Outline, Refused};
+use crate::{
+    facts,
+    outline::{self, Refused},
+    store::Space,
+};
 
 /// The hidden argument that makes the binary a parse process, which [`serve`] runs.
 pub const WORKER_ARG: &str = "__parse-worker";
+
+/// The hidden argument of a child process that answers with facts records instead.
+pub const FACTS_WORKER_ARG: &str = "__facts-worker";
+
+/// What a parse process derives from each file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Job {
+    Outline,
+    Facts,
+}
+
+impl Job {
+    /// The job that a hidden argument names.
+    pub fn of_arg(arg: &std::ffi::OsStr) -> Option<Job> {
+        [Job::Outline, Job::Facts]
+            .into_iter()
+            .find(|j| arg == j.arg())
+    }
+
+    fn arg(self) -> &'static str {
+        match self {
+            Job::Outline => WORKER_ARG,
+            Job::Facts => FACTS_WORKER_ARG,
+        }
+    }
+
+    /// Where the job's records are stored.
+    pub fn space(self) -> Space {
+        match self {
+            Job::Outline => Space::Outline,
+            Job::Facts => Space::Facts,
+        }
+    }
+
+    /// The encoded record of a file's text.
+    fn record(self, text: &str) -> io::Result<Vec<u8>> {
+        Ok(match self {
+            Job::Outline => outline::parse_text(text)?.encode(),
+            Job::Facts => facts::parse_text(text)?.encode(),
+        })
+    }
+}
 
 /// The most bytes of the child's stderr kept to explain its death.
 const STDERR_KEPT: usize = 64 << 10;
@@ -45,6 +91,7 @@ const PARENT_POLL: Duration = Duration::from_millis(100);
 
 /// Parses files in a child process; see the [module docs](self).
 pub struct Worker {
+    job: Job,
     running: Option<Running>,
     /// Child processes started so far.
     started: u64,
@@ -68,7 +115,13 @@ impl Default for Worker {
 impl Worker {
     /// A worker that starts its child process when it first parses.
     pub fn new() -> Worker {
+        Worker::of(Job::Outline)
+    }
+
+    /// A worker for `job`.
+    pub fn of(job: Job) -> Worker {
         Worker {
+            job,
             running: None,
             started: 0,
         }
@@ -81,7 +134,7 @@ impl Worker {
     pub fn start(&mut self) -> io::Result<()> {
         if self.running.is_none() {
             self.started += 1;
-            self.running = Some(Running::start()?);
+            self.running = Some(Running::start(self.job)?);
         }
         Ok(())
     }
@@ -91,16 +144,16 @@ impl Worker {
         self.started
     }
 
-    /// The encoded outline of a file: [`outline::parse`] and [`Outline::encode`], with the
-    /// same records and errors, except that a parser that dies fails with one line.
-    pub fn outline(&mut self, bytes: &[u8]) -> io::Result<Vec<u8>> {
+    /// The encoded record of a file: for outlines, [`outline::parse`] and `Outline::encode`,
+    /// with the same records and errors, except that a parser that dies fails with one line.
+    pub fn record(&mut self, bytes: &[u8]) -> io::Result<Vec<u8>> {
         let text = outline::checked_text(bytes)?;
         loop {
             let running = match &mut self.running {
                 Some(r) => r,
                 None => {
                     self.started += 1;
-                    self.running.insert(Running::start()?)
+                    self.running.insert(Running::start(self.job)?)
                 }
             };
             let fresh = running.files == 0;
@@ -136,11 +189,11 @@ fn program() -> io::Result<PathBuf> {
 }
 
 impl Running {
-    fn start() -> io::Result<Running> {
+    fn start(job: Job) -> io::Result<Running> {
         let fail =
             |e: io::Error| io::Error::new(e.kind(), format!("cannot start the parse process: {e}"));
         let mut child = Command::new(program().map_err(fail)?)
-            .arg(WORKER_ARG)
+            .arg(job.arg())
             .env(PARENT_ENV, std::process::id().to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -302,7 +355,7 @@ fn read_body(r: &mut impl Read, len: [u8; 8]) -> io::Result<Vec<u8>> {
 
 /// The parse process: reads files from stdin and writes their outlines to stdout, until stdin
 /// ends. See the [module docs](self).
-pub fn serve() -> io::Result<()> {
+pub fn serve(job: Job) -> io::Result<()> {
     exit_with_parent();
     let mut input = io::stdin().lock();
     let mut out = BufWriter::new(io::stdout().lock());
@@ -315,8 +368,8 @@ pub fn serve() -> io::Result<()> {
         }
         let text = read_body(&mut input, len)?;
         let text = String::from_utf8(text).map_err(|_| io::ErrorKind::InvalidData)?;
-        let (status, body) = match outline::parse_text(&text) {
-            Ok(outline) => (0u8, Outline::encode(&outline)),
+        let (status, body) = match job.record(&text) {
+            Ok(record) => (0u8, record),
             Err(e) => (1u8, e.to_string().into_bytes()),
         };
         out.write_all(&[status])?;

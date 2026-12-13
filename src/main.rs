@@ -8,12 +8,14 @@ use std::{
 };
 
 use nanoanalyzer::{
+    edges::{self, At, Occurrence, Refs},
     outline::{Item, Kind, UseEdge},
     query::{self, Change, FileStatus, ItemDiff},
+    resolve::{DefId, Outcome, World},
     source::{GitSource, name_text},
     store::Store,
     swarm::{self, Class, Key, Report, Scope},
-    symtree::{Index, Reads, Stats, hex},
+    symtree::{FactStats, Index, Reads, Stats, hex},
     worker::{self, Worker},
 };
 
@@ -25,12 +27,20 @@ commands:
   outline <rev> <path>                items of one file
   symbols <rev> <query> [--limit N]   items whose name matches (substring, then fuzzy)
   defs <rev> <name> [--from <path>]   definitions of a name, ranked (heuristic)
+  defs <rev> <name> --at <path>:<line>[:<col>]
+                                      the definition that the name resolves to there (exact)
   refs <rev> <ident>                  files and lines that mention an identifier (syntactic)
+  refs <rev> <item> --resolved        references resolved to each definition (exact)
+  callers <rev> <item>                calls resolved to an item (exact, or listed as unknown)
+  callees <rev> <item>                calls inside an item, each resolved, external or unknown
+  edges <rev>                         every path and method-call site with its resolution
   item-diff <from> <to>               items added, removed or changed, by file
   swarm <base> [<ref>...] [--refs <pattern>]
                                       overlap of branches off a base, and a merge order
 
---format json prints one JSON object for index, defs, refs, item-diff and swarm.
+An <item> is a name or the end of a path: `run`, `Type::new`, `krate::module::run`.
+--format json prints one JSON object for index, defs, refs, callers, callees, item-diff
+and swarm.
 The store is $NANOANALYZER_STORE, else ~/.nanoanalyzer/store.";
 
 /// The system allocator, except that when an allocation fails the process prints one error line
@@ -115,7 +125,9 @@ fn main() -> ExitCode {
         unsafe { mallopt(M_ARENA_MAX, 1) };
     }
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    if args.len() == 1 && args[0] == worker::WORKER_ARG {
+    if let [arg] = args.as_slice()
+        && let Some(job) = worker::Job::of_arg(arg)
+    {
         // The parse process (see `worker`). `ra_ap_syntax` frees parse trees on a thread of its
         // own, which it starts when it frees the first one, and it panics if the thread cannot
         // start. Start it now, while the address space is still free, rather than after a large
@@ -124,7 +136,7 @@ fn main() -> ExitCode {
             "",
             nanoanalyzer::outline::EDITION,
         ));
-        return match worker::serve() {
+        return match worker::serve(job) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("nanoanalyzer: parse process: {e}");
@@ -169,6 +181,8 @@ fn run(mut args: Vec<OsString>) -> io::Result<ExitCode> {
     let mut json = false;
     let mut limit = 100usize;
     let mut from_file = None;
+    let mut at = None;
+    let mut resolved = false;
     let mut ref_patterns = Vec::new();
     // Each positional argument as text, and as given, for revisions.
     let mut rest = Vec::new();
@@ -200,6 +214,13 @@ fn run(mut args: Vec<OsString>) -> io::Result<ExitCode> {
                     value().ok_or_else(|| usage_err("--from needs a path"))?,
                 ))
             }
+            "--at" => {
+                at =
+                    Some(text(value().ok_or_else(|| {
+                        usage_err("--at needs <path>:<line>[:<col>]")
+                    })?))
+            }
+            "--resolved" => resolved = true,
             "--refs" => ref_patterns.push(text(
                 value().ok_or_else(|| usage_err("--refs needs a pattern"))?,
             )),
@@ -219,8 +240,8 @@ fn run(mut args: Vec<OsString>) -> io::Result<ExitCode> {
         return Ok(ExitCode::from(2));
     };
     let arity = match cmd {
-        "index" => 1,
-        "outline" | "symbols" | "defs" | "refs" | "item-diff" => 2,
+        "index" | "edges" => 1,
+        "outline" | "symbols" | "defs" | "refs" | "item-diff" | "callers" | "callees" => 2,
         _ => 0,
     };
     let arity_ok = match cmd {
@@ -231,7 +252,15 @@ fn run(mut args: Vec<OsString>) -> io::Result<ExitCode> {
         eprintln!("{USAGE}");
         return Ok(ExitCode::from(2));
     }
-    if json && !matches!(cmd, "index" | "defs" | "refs" | "item-diff" | "swarm") {
+    if (at.is_some() && cmd != "defs") || (resolved && cmd != "refs") {
+        eprintln!("{USAGE}");
+        return Ok(ExitCode::from(2));
+    }
+    let json_ok = matches!(
+        cmd,
+        "index" | "defs" | "refs" | "item-diff" | "swarm" | "callers" | "callees"
+    );
+    if json && !json_ok {
         return Err(usage_err(&format!(
             "--format json is not supported for {cmd}"
         )));
@@ -287,12 +316,33 @@ fn run(mut args: Vec<OsString>) -> io::Result<ExitCode> {
     ix.parse_in_child(Worker::new());
     // `item-diff` reads the git trees of its two revisions and parses only the files that
     // differ, so it derives no symbol tree.
+    // The edge queries read facts, which need no symbol tree either.
+    let by_edges = matches!(cmd, "callers" | "callees" | "edges") || at.is_some() || resolved;
     let root = match cmd {
         "item-diff" => None,
+        _ if by_edges => None,
         _ => Some(ix.derive(&tree)?),
     };
     let mut out = io::stdout().lock();
     let mut rename_candidates = None;
+    if by_edges {
+        let world = World::build(&mut ix, &tree)?;
+        let query = EdgeQuery {
+            cmd,
+            rev: cmd_args[0],
+            arg: cmd_args.get(1).copied().unwrap_or_default(),
+            at: at.as_deref(),
+            json,
+            facts: ix.fact_stats,
+        };
+        query.run(&world, &mut out)?;
+        if stats {
+            let f = ix.fact_stats;
+            eprintln!("facts: parsed {}, reused {}", f.parsed, f.reused);
+        }
+        print_counters(&ix, None);
+        return Ok(ExitCode::SUCCESS);
+    }
 
     match cmd {
         "index" if json => writeln!(
@@ -452,6 +502,12 @@ fn run(mut args: Vec<OsString>) -> io::Result<ExitCode> {
             s.blobs_parsed, s.blobs_reused, s.nodes_built, s.nodes_reused
         );
     }
+    print_counters(&ix, rename_candidates);
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Prints the I/O counters to stderr if [`COUNTERS_ENV`] is set.
+fn print_counters(ix: &Index<GitSource>, rename_candidates: Option<u64>) {
     if std::env::var_os(COUNTERS_ENV).is_some_and(|v| !v.is_empty()) {
         let io = ix.store.io();
         let (objects, object_bytes) = ix.source.objects_read();
@@ -471,7 +527,6 @@ fn run(mut args: Vec<OsString>) -> io::Result<ExitCode> {
             eprintln!("counters: rename candidates held {n}");
         }
     }
-    Ok(ExitCode::SUCCESS)
 }
 
 /// With this variable set and not empty, a command that succeeds prints its I/O counters to
@@ -481,6 +536,406 @@ const COUNTERS_ENV: &str = "NANOANALYZER_COUNTERS";
 /// Version of the JSON output schema. A change that removes or renames a field, or changes a
 /// value's meaning, increments it.
 const JSON_VERSION: u32 = 2;
+
+/// An edge query: `callers`, `callees`, `edges`, `refs --resolved` or `defs --at`.
+struct EdgeQuery<'a> {
+    cmd: &'a str,
+    rev: &'a str,
+    arg: &'a str,
+    at: Option<&'a str>,
+    json: bool,
+    facts: FactStats,
+}
+
+impl EdgeQuery<'_> {
+    fn run(&self, world: &World, out: &mut impl Write) -> io::Result<()> {
+        match self.cmd {
+            "edges" => self.edges(world, out),
+            "callees" => self.callees(world, out),
+            "defs" => self.def_at(world, out),
+            _ => self.refs(world, out),
+        }
+    }
+
+    fn head(&self) -> String {
+        format!(
+            "{{\"version\":{JSON_VERSION},\"command\":\"{}\",\"rev\":{},\"item\":{}",
+            self.cmd,
+            js(self.rev),
+            js(self.arg)
+        )
+    }
+
+    fn tail(&self) -> String {
+        format!(
+            ",\"stats\":{{\"facts_parsed\":{},\"facts_reused\":{}}}}}",
+            self.facts.parsed, self.facts.reused
+        )
+    }
+
+    fn no_item(&self) -> io::Error {
+        let msg = format!("no item `{}` at {}", self.arg, self.rev);
+        io::Error::new(io::ErrorKind::NotFound, msg)
+    }
+
+    /// `callers` and `refs --resolved`.
+    fn refs(&self, world: &World, out: &mut impl Write) -> io::Result<()> {
+        let calls = self.cmd == "callers";
+        let Refs {
+            targets,
+            unknown,
+            external,
+        } = edges::refs(world, self.arg, calls);
+        if targets.is_empty() {
+            return Err(self.no_item());
+        }
+        let (what, list) = if calls {
+            ("calls", "callers")
+        } else {
+            ("references", "refs")
+        };
+        if self.json {
+            let targets: Vec<String> = targets
+                .iter()
+                .map(|(id, refs)| {
+                    let refs: Vec<String> = refs
+                        .iter()
+                        .map(|(at, via)| {
+                            let from = owner_path(world, at).map_or("null".into(), |p| js(&p));
+                            format!(
+                                "{{{},\"from\":{from},\"via\":\"{}\"}}",
+                                at_json(world, at),
+                                via.as_str()
+                            )
+                        })
+                        .collect();
+                    format!(
+                        "{{{},\"{list}\":[{}]}}",
+                        def_json(world, *id),
+                        refs.join(",")
+                    )
+                })
+                .collect();
+            let unknown: Vec<String> = unknown
+                .iter()
+                .map(|(at, r)| format!("{{{},\"reason\":{}}}", at_json(world, at), js(r.as_str())))
+                .collect();
+            return writeln!(
+                out,
+                "{},\"exact\":true,\"targets\":[{}],\"unknown\":[{}],\"external\":{external}{}",
+                self.head(),
+                targets.join(","),
+                unknown.join(","),
+                self.tail()
+            );
+        }
+        writeln!(
+            out,
+            "# exact: {what} resolved through mod, use, pub use and declared receiver types"
+        )?;
+        for (id, refs) in &targets {
+            writeln!(out, "{}", def_text(world, *id))?;
+            for (at, via) in refs {
+                let from = owner_path(world, at).unwrap_or_default();
+                let via = match via {
+                    edges::Via::Dispatch => "  [dispatch]",
+                    _ => "",
+                };
+                writeln!(out, "  {}  {from}{via}", at_text(world, at))?;
+            }
+        }
+        if !unknown.is_empty() {
+            writeln!(
+                out,
+                "# unknown: {} {what} of that name have no exact answer",
+                unknown.len()
+            )?;
+            for (at, r) in &unknown {
+                writeln!(out, "  {}  {}", at_text(world, at), r.as_str())?;
+            }
+        }
+        Ok(())
+    }
+
+    fn callees(&self, world: &World, out: &mut impl Write) -> io::Result<()> {
+        let targets = edges::callees(world, self.arg);
+        if targets.is_empty() {
+            return Err(self.no_item());
+        }
+        if self.json {
+            let targets: Vec<String> = targets
+                .iter()
+                .map(|(id, calls)| {
+                    let path = &world.files()[id.file as usize].path;
+                    let calls: Vec<String> = calls
+                        .iter()
+                        .map(|c| {
+                            format!(
+                                "{{\"path\":{},\"line\":{},\"col\":{},\"text\":{},{}}}",
+                                js(path),
+                                c.line,
+                                c.col + 1,
+                                js(&c.text),
+                                outcome_json(world, c.outcome)
+                            )
+                        })
+                        .collect();
+                    format!(
+                        "{{{},\"callees\":[{}]}}",
+                        def_json(world, *id),
+                        calls.join(",")
+                    )
+                })
+                .collect();
+            return writeln!(
+                out,
+                "{},\"exact\":true,\"targets\":[{}]{}",
+                self.head(),
+                targets.join(","),
+                self.tail()
+            );
+        }
+        writeln!(
+            out,
+            "# exact: each call is resolved, external, or unknown with the reason"
+        )?;
+        for (id, calls) in &targets {
+            writeln!(out, "{}", def_text(world, *id))?;
+            for c in calls {
+                writeln!(
+                    out,
+                    "  {}:{}  {}  {}",
+                    c.line,
+                    c.col + 1,
+                    c.text,
+                    outcome_text(world, c.outcome)
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `defs <name> --at <path>:<line>[:<col>]`.
+    fn def_at(&self, world: &World, out: &mut impl Write) -> io::Result<()> {
+        let at = self.at.expect("defs runs here with --at");
+        let bad = || usage_err("--at needs <path>:<line>[:<col>]");
+        let mut parts = at.rsplitn(3, ':');
+        let (a, b, c) = (parts.next(), parts.next(), parts.next());
+        let number = |s: Option<&str>| s.and_then(|s| s.parse::<u32>().ok());
+        // `path:line:col` if the last two parts are numbers, else `path:line`.
+        let (path, line, col) = match (c, number(b), number(a)) {
+            (Some(path), Some(line), Some(col)) => (path.to_string(), line, Some(col)),
+            (c, _, Some(line)) => {
+                let path = c.into_iter().chain(b).collect::<Vec<_>>().join(":");
+                (path, line, None)
+            }
+            _ => return Err(bad()),
+        };
+        let files = world.files();
+        let file = files
+            .binary_search_by(|f| f.path.as_str().cmp(&path))
+            .map_err(|_| {
+                let msg = format!("no .rs file `{path}` at {}", self.rev);
+                io::Error::new(io::ErrorKind::NotFound, msg)
+            })?;
+        let name = self.arg.strip_prefix("r#").unwrap_or(self.arg);
+        let col = col.map(|c| c.saturating_sub(1));
+        let hits = edges::at(world, file as u32, line, col, Some(name));
+        if self.json {
+            let hits: Vec<String> = hits
+                .iter()
+                .map(|o| {
+                    format!(
+                        "{{{},\"kind\":\"{}\",{}}}",
+                        at_json(world, &occ_at(o)),
+                        o.kind.as_str(),
+                        outcome_json(world, o.outcome)
+                    )
+                })
+                .collect();
+            return writeln!(
+                out,
+                "{{\"version\":{JSON_VERSION},\"command\":\"defs\",\"rev\":{},\"name\":{},\"at\":{},\"exact\":true,\"hits\":[{}]{}",
+                js(self.rev),
+                js(self.arg),
+                js(at),
+                hits.join(","),
+                self.tail()
+            );
+        }
+        writeln!(out, "# exact: what `{name}` names at {path}:{line}")?;
+        for o in &hits {
+            writeln!(
+                out,
+                "{}  {}",
+                at_text(world, &occ_at(o)),
+                outcome_text(world, o.outcome)
+            )?;
+        }
+        Ok(())
+    }
+
+    /// One line per occurrence, tab-separated: place, kind, name, outcome, target place,
+    /// target path or reason.
+    fn edges(&self, world: &World, out: &mut impl Write) -> io::Result<()> {
+        let mut result = Ok(());
+        edges::occurrences(world, edges::all_files(world), None, |o| {
+            if result.is_err() {
+                return;
+            }
+            let name = world.facts(o.file).name(o.seg.name);
+            let (outcome, place, detail) = match o.outcome {
+                Outcome::Resolved(id) | Outcome::Dispatch(id) => {
+                    let d = world.def(id);
+                    // A module in a file of its own is defined by that file.
+                    let place = match world.module_file(id) {
+                        Some(file) => format!("{}:1:1", world.files()[file as usize].path),
+                        None => format!(
+                            "{}:{}:{}",
+                            world.files()[id.file as usize].path,
+                            d.line,
+                            d.col + 1
+                        ),
+                    };
+                    let outcome = match o.outcome {
+                        Outcome::Dispatch(_) => "dispatch",
+                        _ => "resolved",
+                    };
+                    (outcome, place, def_path(world, id))
+                }
+                Outcome::Root(k) => {
+                    let name = world.laid.loaded.layout.crates[k as usize].name.clone();
+                    ("root", String::new(), name)
+                }
+                Outcome::External => ("external", String::new(), String::new()),
+                Outcome::Unknown(r) => ("unknown", String::new(), r.as_str().to_string()),
+            };
+            result = writeln!(
+                out,
+                "{}\t{}\t{name}\t{outcome}\t{place}\t{detail}",
+                at_text(world, &occ_at(&o)),
+                o.kind.as_str()
+            );
+        });
+        result
+    }
+}
+
+fn occ_at(o: &Occurrence) -> At {
+    At {
+        file: o.file,
+        line: o.seg.line,
+        col: o.seg.col,
+        owner: o.owner,
+    }
+}
+
+/// `path:line:col`, with a 1-based column.
+fn at_text(world: &World, at: &At) -> String {
+    let path = &world.files()[at.file as usize].path;
+    format!("{path}:{}:{}", at.line, at.col + 1)
+}
+
+fn at_json(world: &World, at: &At) -> String {
+    format!(
+        "\"path\":{},\"line\":{},\"col\":{}",
+        js(&world.files()[at.file as usize].path),
+        at.line,
+        at.col + 1
+    )
+}
+
+/// The path of the definition around a place.
+fn owner_path(world: &World, at: &At) -> Option<String> {
+    (at.owner != u32::MAX).then(|| {
+        world.path_of(DefId {
+            file: at.file,
+            def: at.owner,
+        })
+    })
+}
+
+/// `krate::module::Type::name`, with ` (impl Trait)` for an item of a trait impl.
+fn def_path(world: &World, id: DefId) -> String {
+    match world.impl_trait(id) {
+        Some(t) => format!("{} (impl {t})", world.path_of(id)),
+        None => world.path_of(id),
+    }
+}
+
+/// `krate::module::name  (kind, path:line)`.
+fn def_text(world: &World, id: DefId) -> String {
+    let d = world.def(id);
+    format!(
+        "{}  ({}, {}:{})",
+        def_path(world, id),
+        d.kind.as_str(),
+        world.files()[id.file as usize].path,
+        d.line
+    )
+}
+
+/// The members of a definition, without braces.
+fn def_json(world: &World, id: DefId) -> String {
+    let d = world.def(id);
+    format!(
+        "\"item\":{},\"trait\":{},\"kind\":\"{}\",\"path\":{},\"line\":{},\"col\":{}",
+        js(&world.path_of(id)),
+        world.impl_trait(id).map_or("null".into(), js),
+        d.kind.as_str(),
+        js(&world.files()[id.file as usize].path),
+        d.line,
+        d.col + 1
+    )
+}
+
+fn outcome_text(world: &World, outcome: Outcome) -> String {
+    match outcome {
+        Outcome::Resolved(id) => format!("-> {}", def_text(world, id)),
+        Outcome::Dispatch(id) => {
+            let impls = world.dispatch(id).len();
+            format!("-> {}  [dispatch: {impls} impls]", def_text(world, id))
+        }
+        Outcome::Root(k) => format!(
+            "-> crate {}",
+            world.laid.loaded.layout.crates[k as usize].name
+        ),
+        Outcome::External => "external".to_string(),
+        Outcome::Unknown(r) => format!("unknown: {}", r.as_str()),
+    }
+}
+
+/// The `outcome` member of a site and what goes with it, without braces.
+fn outcome_json(world: &World, outcome: Outcome) -> String {
+    match outcome {
+        Outcome::Resolved(id) => {
+            format!(
+                "\"outcome\":\"resolved\",\"target\":{{{}}}",
+                def_json(world, id)
+            )
+        }
+        Outcome::Dispatch(id) => {
+            let impls: Vec<String> = world
+                .dispatch(id)
+                .into_iter()
+                .map(|i| format!("{{{}}}", def_json(world, i)))
+                .collect();
+            format!(
+                "\"outcome\":\"dispatch\",\"target\":{{{}}},\"impls\":[{}]",
+                def_json(world, id),
+                impls.join(",")
+            )
+        }
+        Outcome::Root(k) => format!(
+            "\"outcome\":\"crate\",\"crate\":{}",
+            js(&world.laid.loaded.layout.crates[k as usize].name)
+        ),
+        Outcome::External => "\"outcome\":\"external\"".to_string(),
+        Outcome::Unknown(r) => {
+            format!("\"outcome\":\"unknown\",\"reason\":{}", js(r.as_str()))
+        }
+    }
+}
 
 fn write_item_diff_text(out: &mut impl Write, diff: &ItemDiff) -> io::Result<()> {
     for f in &diff.files {

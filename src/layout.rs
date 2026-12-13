@@ -1,0 +1,878 @@
+//! Crate layout of a revision, read from git objects: the `Cargo.toml` manifests of the tree
+//! give the crates, their root files and their dependencies inside the repository. No build,
+//! no checkout, no `cargo metadata`.
+//!
+//! Each target of a package is one crate: the library, each binary, test, example and bench,
+//! and the build script. A dependency with a `path` (its own, or the workspace's for
+//! `workspace = true`) names the library of the package in that directory. So does a
+//! dependency that a `[patch]` table of the workspace root replaces with a path, if its version
+//! requirement is a plain one that the package's version meets. Every other dependency is
+//! external. A manifest that this reader cannot read makes its crates
+//! [`Crate::opaque`]: their dependency names resolve to nothing.
+
+use std::io;
+
+use crate::{
+    source::{EntryKind, ObjectId, ObjectSource},
+    symtree::{deeper, join},
+};
+
+/// A `.rs` file or a `Cargo.toml` of the tree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct File {
+    pub path: String,
+    pub blob: ObjectId,
+}
+
+/// The `.rs` files and the manifests under `tree`, sorted by path.
+pub fn files<S: ObjectSource>(source: &mut S, tree: &str) -> io::Result<Vec<File>> {
+    let mut out = Vec::new();
+    walk(source, tree, "", 0, &mut out)?;
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(out)
+}
+
+fn walk<S: ObjectSource>(
+    source: &mut S,
+    tree: &str,
+    prefix: &str,
+    depth: usize,
+    out: &mut Vec<File>,
+) -> io::Result<()> {
+    for e in source.tree(tree)? {
+        let path = join(prefix, &e.name);
+        match e.kind {
+            EntryKind::Tree => walk(source, &e.id, &path, deeper(depth)?, out)?,
+            EntryKind::Blob if e.name.ends_with(".rs") || e.name == MANIFEST => {
+                out.push(File { path, blob: e.id })
+            }
+            EntryKind::Blob => {}
+        }
+    }
+    Ok(())
+}
+
+const MANIFEST: &str = "Cargo.toml";
+
+/// The index of the file at `path` in a list that [`files`] gave.
+pub fn find(files: &[File], path: &str) -> Option<usize> {
+    files.binary_search_by(|f| f.path.as_str().cmp(path)).ok()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Crate {
+    /// The name that other crates use: the library name, with `_` for `-`.
+    pub name: String,
+    /// The path of the root file.
+    pub root: String,
+    pub lib: bool,
+    /// Edition 2015, whose paths resolve by other rules: nothing in the crate is resolved.
+    pub legacy: bool,
+    /// The manifest could not be read in full: the crate's dependencies are unknown.
+    pub opaque: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DepTarget {
+    /// The library crate with this index.
+    Crate(u32),
+    /// A crate outside the repository.
+    External,
+    /// A path dependency whose library was not found.
+    Unknown,
+}
+
+/// A name in the extern prelude of a crate. `deps` is sorted by `(krate, name)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Dep {
+    pub krate: u32,
+    pub name: String,
+    pub target: DepTarget,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Layout {
+    pub crates: Vec<Crate>,
+    pub deps: Vec<Dep>,
+}
+
+impl Layout {
+    /// What `name` is in the extern prelude of `krate`, if it is there.
+    pub fn dep(&self, krate: u32, name: &str) -> Option<DepTarget> {
+        self.deps
+            .binary_search_by(|d| (d.krate, d.name.as_str()).cmp(&(krate, name)))
+            .ok()
+            .map(|i| self.deps[i].target)
+    }
+
+    /// Reads the manifests among `files` and lays out the crates.
+    pub fn read<S: ObjectSource>(source: &mut S, files: &[File]) -> io::Result<Layout> {
+        let mut manifests = Vec::new();
+        for f in files.iter().filter(|f| is_manifest(&f.path)) {
+            let text = source.blob(&f.blob)?;
+            let dir = f.path.strip_suffix(MANIFEST).expect("a manifest");
+            let dir = dir.trim_end_matches('/').to_string();
+            manifests.push((dir, Manifest::parse(&String::from_utf8_lossy(&text))));
+        }
+        Ok(lay_out(&manifests, files))
+    }
+}
+
+fn is_manifest(path: &str) -> bool {
+    path == MANIFEST || path.ends_with("/Cargo.toml")
+}
+
+/// A dependency entry of a manifest.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct DepEntry {
+    key: String,
+    package: Option<String>,
+    path: Option<String>,
+    version: Option<String>,
+    workspace: bool,
+}
+
+/// A target with an explicit `path`, or the `[lib]` table.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Target {
+    name: Option<String>,
+    path: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Edition {
+    /// No `edition` key: 2015.
+    Unset,
+    Workspace,
+    Legacy,
+    Modern,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Manifest {
+    package: Option<String>,
+    /// The package's version, or `None` if it is the workspace's or not a plain string.
+    version: Option<String>,
+    workspace_version: Option<String>,
+    /// The entries of the `[patch]` tables.
+    patches: Vec<DepEntry>,
+    edition: Edition,
+    workspace_edition: Edition,
+    is_workspace: bool,
+    lib: Target,
+    targets: Vec<Target>,
+    deps: Vec<DepEntry>,
+    workspace_deps: Vec<DepEntry>,
+    opaque: bool,
+}
+
+impl Manifest {
+    fn parse(text: &str) -> Manifest {
+        let mut m = Manifest {
+            package: None,
+            version: None,
+            workspace_version: None,
+            patches: Vec::new(),
+            edition: Edition::Unset,
+            workspace_edition: Edition::Unset,
+            is_workspace: false,
+            lib: Target::default(),
+            targets: Vec::new(),
+            deps: Vec::new(),
+            workspace_deps: Vec::new(),
+            opaque: false,
+        };
+        let Some(entries) = toml::parse(text) else {
+            m.opaque = true;
+            return m;
+        };
+        for (table, key, value) in &entries {
+            let table: Vec<&str> = table.iter().map(String::as_str).collect();
+            let key: Vec<&str> = key.iter().map(String::as_str).collect();
+            let edition = |v: &toml::Value| match v {
+                toml::Value::Str(s) if s == "2015" => Edition::Legacy,
+                toml::Value::Str(_) => Edition::Modern,
+                _ => Edition::Workspace,
+            };
+            m.is_workspace |= table.first() == Some(&"workspace");
+            match (table.as_slice(), key.as_slice()) {
+                (["package"], ["name"]) => m.package = value.str(),
+                (["package"], ["version"]) => m.version = value.str(),
+                (["workspace", "package"], ["version"]) => m.workspace_version = value.str(),
+                (["package"], ["edition"]) => m.edition = edition(value),
+                (["package"], ["edition", "workspace"]) => m.edition = Edition::Workspace,
+                // `package.workspace` points at another workspace root.
+                (["package"], ["workspace"]) => m.opaque = true,
+                (["workspace", "package"], ["edition"]) => m.workspace_edition = edition(value),
+                (["lib"], ["name"]) => m.lib.name = value.str(),
+                (["lib"], ["path"]) => m.lib.path = value.str(),
+                _ => m.absorb(&table, &key, value),
+            }
+        }
+        m
+    }
+
+    /// Takes an entry of a target array or a dependency table.
+    fn absorb(&mut self, table: &[&str], key: &[&str], value: &toml::Value) {
+        // `[target.'cfg(..)'.dependencies]` is a dependency table too.
+        let table = match table {
+            ["target", _, rest @ ..] => rest,
+            t => t,
+        };
+        // The dependency list, and how many parts of the table path name it.
+        let (deps, base) = match table {
+            ["workspace", "dependencies", ..] => (&mut self.workspace_deps, 2),
+            ["patch", _, ..] => (&mut self.patches, 2),
+            [t, ..] if is_dep_table(t) => (&mut self.deps, 1),
+            [t] if is_target_array(t) => {
+                if let (["path"], Some(p)) = (key, value.str()) {
+                    self.targets.push(Target {
+                        name: None,
+                        path: Some(p),
+                    });
+                }
+                return;
+            }
+            _ => return,
+        };
+        // `[dependencies.foo]` with `path = ".."`, or `foo = { path = ".." }`, or `foo.path`.
+        let (name, field): (&str, &[&str]) = match (table.get(base), key) {
+            (Some(name), field) => (name, field),
+            (None, [name, field @ ..]) => (name, field),
+            _ => return,
+        };
+        let i = match deps.iter().position(|d| d.key == name) {
+            Some(i) => i,
+            None => {
+                deps.push(DepEntry {
+                    key: name.to_string(),
+                    ..DepEntry::default()
+                });
+                deps.len() - 1
+            }
+        };
+        let dep = &mut deps[i];
+        let mut set = |field: &[&str], value: &toml::Value| match field {
+            // `foo = "1.2"` is the version requirement.
+            [] | ["version"] => dep.version = value.str(),
+            ["path"] => dep.path = value.str(),
+            ["package"] => dep.package = value.str(),
+            ["workspace"] => dep.workspace = matches!(value, toml::Value::Bool(true)),
+            _ => {}
+        };
+        match value {
+            toml::Value::Table(fields) if field.is_empty() => {
+                for (k, v) in fields {
+                    let k: Vec<&str> = k.iter().map(String::as_str).collect();
+                    set(&k, v);
+                }
+            }
+            v => set(field, v),
+        }
+    }
+}
+
+fn is_dep_table(t: &str) -> bool {
+    matches!(
+        t,
+        "dependencies"
+            | "dev-dependencies"
+            | "build-dependencies"
+            | "dev_dependencies"
+            | "build_dependencies"
+    )
+}
+
+fn is_target_array(t: &str) -> bool {
+    matches!(t, "bin" | "test" | "example" | "bench")
+}
+
+/// `dir` and a relative path, with `.` and `..` resolved. `None` if it leaves the tree.
+pub fn resolve_path(dir: &str, rel: &str) -> Option<String> {
+    let mut parts: Vec<&str> = dir.split('/').filter(|p| !p.is_empty()).collect();
+    for p in rel.split('/') {
+        match p {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            p => parts.push(p),
+        }
+    }
+    Some(parts.join("/"))
+}
+
+/// Whether a version meets a requirement, for a plain requirement such as `1`, `1.2` or
+/// `^0.4.1`. `None` for any other requirement, and for a pre-release version.
+fn req_matches(req: &str, version: &str) -> Option<bool> {
+    let numbers = |s: &str| -> Option<Vec<u64>> { s.split('.').map(|p| p.parse().ok()).collect() };
+    let req = numbers(req.strip_prefix('^').unwrap_or(req).trim())?;
+    let v = numbers(version.split('+').next()?)?;
+    if v.len() != 3 || req.is_empty() || req.len() > 3 {
+        return None;
+    }
+    // The first part of the requirement that is not zero must be equal; the parts after it
+    // are a lower bound.
+    let fixed = req
+        .iter()
+        .position(|&n| n != 0)
+        .map_or(req.len(), |i| i + 1);
+    let same = req[..fixed] == v[..fixed];
+    Some(same && v[fixed..req.len()] >= req[fixed..])
+}
+
+fn crate_name(name: &str) -> String {
+    name.replace('-', "_")
+}
+
+/// The stem of the file `path` directly under `dir/`, or of `dir/<stem>/main.rs`.
+fn target_stem<'a>(path: &'a str, dir: &str) -> Option<&'a str> {
+    let rest = path.strip_prefix(dir)?.strip_prefix('/')?;
+    match rest.split_once('/') {
+        None => rest.strip_suffix(".rs"),
+        Some((stem, "main.rs")) => Some(stem),
+        Some(_) => None,
+    }
+}
+
+fn lay_out(manifests: &[(String, Manifest)], files: &[File]) -> Layout {
+    let has = |path: &str| find(files, path).is_some();
+    // The nearest manifest with a `[workspace]` table, at or above `dir`.
+    let workspace = |dir: &str| {
+        manifests
+            .iter()
+            .filter(|(d, m)| {
+                m.is_workspace && (d.is_empty() || dir == d || dir.starts_with(&format!("{d}/")))
+            })
+            .max_by_key(|(d, _)| d.len())
+            .map(|(d, m)| (d.as_str(), m))
+    };
+    let mut layout = Layout::default();
+    // For each package, the range of its crates, the first being the library if it has one.
+    let mut packages: Vec<(usize, std::ops::Range<usize>, bool)> = Vec::new();
+    for (i, (dir, m)) in manifests.iter().enumerate() {
+        let Some(package) = &m.package else { continue };
+        let edition = match m.edition {
+            Edition::Workspace => {
+                workspace(dir).map_or(Edition::Unset, |(_, w)| w.workspace_edition)
+            }
+            e => e,
+        };
+        let legacy = !matches!(edition, Edition::Modern);
+        let opaque = m.opaque || matches!(edition, Edition::Workspace);
+        let first = layout.crates.len();
+        let mut mine: Vec<Crate> = Vec::new();
+        let mut add = |name: &str, root: String, lib: bool| {
+            if has(&root) && !mine.iter().any(|c| c.root == root) {
+                mine.push(Crate {
+                    name: crate_name(name),
+                    root,
+                    lib,
+                    legacy,
+                    opaque,
+                });
+            }
+        };
+        let lib_name = m.lib.name.as_deref().unwrap_or(package);
+        let lib_path = m.lib.path.as_deref().unwrap_or("src/lib.rs");
+        if let Some(root) = resolve_path(dir, lib_path) {
+            add(lib_name, root, true);
+        }
+        for t in &m.targets {
+            if let Some(root) = t.path.as_deref().and_then(|p| resolve_path(dir, p)) {
+                add(t.name.as_deref().unwrap_or(package), root, false);
+            }
+        }
+        for fixed in ["src/main.rs", "build.rs"] {
+            add(package, join(dir, fixed), false);
+        }
+        for auto in ["src/bin", "tests", "examples", "benches"] {
+            let auto = join(dir, auto);
+            let from = files.partition_point(|f| f.path.as_str() < auto.as_str());
+            for f in files[from..]
+                .iter()
+                .take_while(|f| f.path.starts_with(&auto))
+            {
+                if let Some(stem) = target_stem(&f.path, &auto) {
+                    add(stem, f.path.clone(), false);
+                }
+            }
+        }
+        let has_lib = mine.first().is_some_and(|c| c.lib);
+        layout.crates.extend(mine);
+        packages.push((i, first..layout.crates.len(), has_lib));
+    }
+    // The library of the package whose manifest is in `dir`.
+    let lib_of = |dir: &str| {
+        packages
+            .iter()
+            .find(|(i, _, has_lib)| manifests[*i].0 == dir && *has_lib)
+            .map(|(_, range, _)| range.start as u32)
+    };
+    // The version of the package whose manifest is in `dir`.
+    let version_of = |dir: &str| {
+        let (dir, m) = manifests
+            .iter()
+            .find(|(d, m)| d == dir && m.package.is_some())?;
+        m.version
+            .clone()
+            .or_else(|| workspace(dir).and_then(|(_, w)| w.workspace_version.clone()))
+    };
+    for (i, range, has_lib) in &packages {
+        let (dir, m) = &manifests[*i];
+        let ws = workspace(dir);
+        let mut rows: Vec<(String, DepTarget)> = Vec::new();
+        for d in &m.deps {
+            // A `workspace = true` entry takes its source from the workspace's table.
+            let (from, source) = match (d.workspace, ws) {
+                (false, _) => (dir.as_str(), Some(d)),
+                (true, Some((wdir, w))) => (wdir, w.workspace_deps.iter().find(|e| e.key == d.key)),
+                (true, None) => (dir.as_str(), None),
+            };
+            let Some(source) = source else {
+                rows.push((crate_name(&d.key), DepTarget::Unknown));
+                continue;
+            };
+            let at = |from: &str, p: &str| {
+                resolve_path(from, p)
+                    .and_then(|dir| lib_of(&dir))
+                    .map_or(DepTarget::Unknown, DepTarget::Crate)
+            };
+            // A registry dependency may be patched to a path at the workspace root.
+            let package = source.package.as_deref().or(d.package.as_deref());
+            let package = package.unwrap_or(&d.key);
+            let (root, patches) = match ws {
+                Some((wdir, w)) => (wdir, &w.patches),
+                None => (dir.as_str(), &m.patches),
+            };
+            let patch = patches
+                .iter()
+                .find(|p| p.package.as_deref().unwrap_or(&p.key) == package);
+            let target = match (&source.path, patch.and_then(|p| p.path.as_deref())) {
+                (Some(p), _) => at(from, p),
+                (None, Some(p)) => {
+                    let version = resolve_path(root, p).and_then(|dir| version_of(&dir));
+                    match (source.version.as_deref(), version) {
+                        (Some(req), Some(v)) => match req_matches(req, &v) {
+                            Some(true) => at(root, p),
+                            Some(false) => DepTarget::External,
+                            None => DepTarget::Unknown,
+                        },
+                        (Some(_), None) => DepTarget::Unknown,
+                        // No requirement: a git dependency, which a registry patch leaves.
+                        (None, _) => DepTarget::External,
+                    }
+                }
+                (None, None) => DepTarget::External,
+            };
+            // A renamed dependency goes by its key; another by the name of its library.
+            let renamed = d.package.is_some() || source.package.is_some();
+            let name = match target {
+                DepTarget::Crate(c) if !renamed => layout.crates[c as usize].name.clone(),
+                _ => crate_name(&d.key),
+            };
+            rows.push((name, target));
+        }
+        for c in range.clone() {
+            // Every other target of a package depends on its library.
+            if *has_lib && c != range.start {
+                let lib = &layout.crates[range.start];
+                layout.deps.push(Dep {
+                    krate: c as u32,
+                    name: lib.name.clone(),
+                    target: DepTarget::Crate(range.start as u32),
+                });
+            }
+            for (name, target) in &rows {
+                layout.deps.push(Dep {
+                    krate: c as u32,
+                    name: name.clone(),
+                    target: *target,
+                });
+            }
+        }
+    }
+    // One row per name. Two entries that disagree, as a dependency and a dev-dependency of
+    // one name with different sources, leave the name unknown.
+    layout
+        .deps
+        .sort_by(|a, b| (a.krate, &a.name).cmp(&(b.krate, &b.name)));
+    layout.deps.dedup_by(|b, a| {
+        let same = a.krate == b.krate && a.name == b.name;
+        if same && a.target != b.target {
+            a.target = DepTarget::Unknown;
+        }
+        same
+    });
+    layout
+}
+
+/// A reader for the TOML that manifests use. It gives up on anything else.
+mod toml {
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub enum Value {
+        Str(String),
+        Bool(bool),
+        /// An inline table: each key path with its value.
+        Table(Vec<(Vec<String>, Value)>),
+        /// A number, a date or an array.
+        Other,
+    }
+
+    impl Value {
+        pub fn str(&self) -> Option<String> {
+            match self {
+                Value::Str(s) => Some(s.clone()),
+                _ => None,
+            }
+        }
+    }
+
+    /// One `key = value` line: the table it is in, its key path and its value.
+    pub type Entry = (Vec<String>, Vec<String>, Value);
+
+    /// The entries of a document, in order, or `None` if the reader does not know its syntax.
+    pub fn parse(text: &str) -> Option<Vec<Entry>> {
+        let mut p = Parser { rest: text };
+        let mut table = Vec::new();
+        let mut out = Vec::new();
+        loop {
+            p.skip(true);
+            if p.rest.is_empty() {
+                return Some(out);
+            }
+            if p.eat("[") {
+                let array = p.eat("[");
+                table = p.key()?;
+                if !p.eat("]") || (array && !p.eat("]")) {
+                    return None;
+                }
+            } else {
+                let key = p.key()?;
+                if !p.eat("=") {
+                    return None;
+                }
+                out.push((table.clone(), key, p.value()?));
+            }
+            // Only a comment may follow on the line.
+            p.skip(false);
+            if !(p.rest.is_empty() || p.rest.starts_with('\n') || p.rest.starts_with("\r\n")) {
+                return None;
+            }
+        }
+    }
+
+    struct Parser<'a> {
+        rest: &'a str,
+    }
+
+    impl Parser<'_> {
+        /// Skips blanks and comments, and with `lines`, line ends.
+        fn skip(&mut self, lines: bool) {
+            loop {
+                let blank = |c: char| c == ' ' || c == '\t' || (lines && (c == '\n' || c == '\r'));
+                self.rest = self.rest.trim_start_matches(blank);
+                match self.rest.strip_prefix('#') {
+                    Some(comment) => {
+                        self.rest = &comment[comment.find('\n').unwrap_or(comment.len())..]
+                    }
+                    None => return,
+                }
+            }
+        }
+
+        fn eat(&mut self, token: &str) -> bool {
+            self.skip(false);
+            match self.rest.strip_prefix(token) {
+                Some(rest) => {
+                    self.rest = rest;
+                    true
+                }
+                None => false,
+            }
+        }
+
+        /// A dotted key.
+        fn key(&mut self) -> Option<Vec<String>> {
+            let mut parts = Vec::new();
+            loop {
+                self.skip(false);
+                if self.rest.starts_with(['"', '\'']) {
+                    parts.push(self.string()?);
+                } else {
+                    let bare = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+                    let n = self.rest.find(|c| !bare(c)).unwrap_or(self.rest.len());
+                    if n == 0 {
+                        return None;
+                    }
+                    parts.push(self.rest[..n].to_string());
+                    self.rest = &self.rest[n..];
+                }
+                if !self.eat(".") {
+                    return Some(parts);
+                }
+            }
+        }
+
+        /// A single-line string. A multi-line string is not read.
+        fn string(&mut self) -> Option<String> {
+            let quote = self.rest.chars().next()?;
+            if self.rest.starts_with("\"\"\"") || self.rest.starts_with("'''") {
+                return None;
+            }
+            let body = &self.rest[1..];
+            let mut out = String::new();
+            let mut chars = body.char_indices();
+            while let Some((i, c)) = chars.next() {
+                match c {
+                    c if c == quote => {
+                        self.rest = &body[i + 1..];
+                        return Some(out);
+                    }
+                    '\n' => return None,
+                    '\\' if quote == '"' => match chars.next()?.1 {
+                        '"' => out.push('"'),
+                        '\\' => out.push('\\'),
+                        '/' => out.push('/'),
+                        // Other escapes do not occur in the names and paths that are read.
+                        _ => return None,
+                    },
+                    c => out.push(c),
+                }
+            }
+            None
+        }
+
+        fn value(&mut self) -> Option<Value> {
+            self.skip(false);
+            match self.rest.chars().next()? {
+                // A multi-line string: no key that is read holds one.
+                '"' | '\'' if self.rest.starts_with("\"\"\"") || self.rest.starts_with("'''") => {
+                    let quote = &self.rest[..3];
+                    let end = self.rest[3..].find(quote)?;
+                    self.rest = self.rest[end + 6..].trim_start_matches(['"', '\'']);
+                    Some(Value::Other)
+                }
+                '"' | '\'' => self.string().map(Value::Str),
+                '{' => {
+                    self.eat("{");
+                    let mut fields = Vec::new();
+                    // TOML 1.1 allows line ends and a trailing comma in an inline table.
+                    loop {
+                        self.skip(true);
+                        if self.eat("}") {
+                            return Some(Value::Table(fields));
+                        }
+                        let key = self.key()?;
+                        if !self.eat("=") {
+                            return None;
+                        }
+                        fields.push((key, self.value()?));
+                        self.skip(true);
+                        if !self.eat(",") && !self.rest.starts_with('}') {
+                            return None;
+                        }
+                    }
+                }
+                '[' => {
+                    self.eat("[");
+                    loop {
+                        self.skip(true);
+                        if self.eat("]") {
+                            return Some(Value::Other);
+                        }
+                        self.value()?;
+                        self.skip(true);
+                        if !self.eat(",") && !self.rest.starts_with(']') {
+                            return None;
+                        }
+                    }
+                }
+                _ => {
+                    let end = |c: char| matches!(c, ',' | ']' | '}' | '#' | '\n' | '\r');
+                    let n = self.rest.find(end).unwrap_or(self.rest.len());
+                    let word = self.rest[..n].trim_end();
+                    self.rest = &self.rest[word.len()..];
+                    match word {
+                        "" => None,
+                        "true" => Some(Value::Bool(true)),
+                        "false" => Some(Value::Bool(false)),
+                        _ => Some(Value::Other),
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn layout(manifests: &[(&str, &str)], rs: &[&str]) -> Layout {
+        let mut files: Vec<File> = rs
+            .iter()
+            .map(|p| File {
+                path: p.to_string(),
+                blob: String::new(),
+            })
+            .collect();
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        let manifests: Vec<(String, Manifest)> = manifests
+            .iter()
+            .map(|(dir, text)| (dir.to_string(), Manifest::parse(text)))
+            .collect();
+        lay_out(&manifests, &files)
+    }
+
+    #[test]
+    fn targets_and_path_dependencies() {
+        let l = layout(
+            &[
+                (
+                    "",
+                    "[workspace]\nmembers = [\n  \"a\", # one\n  \"b\",\n]\n\
+                     [workspace.package]\nedition = \"2021\"\n\
+                     [workspace.dependencies]\nb-lib = { path = \"b\" }\nserde = \"1\"\n",
+                ),
+                (
+                    "a",
+                    "[package]\nname = \"a\"\nedition.workspace = true\n\
+                     [dependencies]\nb-lib.workspace = true\nserde = { workspace = true }\n\
+                     renamed = { path = \"../b\", package = \"b-lib\" }\n\
+                     [target.'cfg(unix)'.dev-dependencies.gone]\npath = \"../gone\"\n",
+                ),
+                (
+                    "b",
+                    "[package]\nname = \"b-lib\"\nedition = \"2021\"\n[lib]\nname = \"bee\"\n\
+                     path = \"lib.rs\"\n[[bin]]\nname = \"tool\"\npath = \"tool/main.rs\"\n",
+                ),
+            ],
+            &[
+                "a/src/lib.rs",
+                "a/src/main.rs",
+                "a/src/bin/x.rs",
+                "a/tests/t.rs",
+                "a/tests/dir/main.rs",
+                "a/tests/dir/helper.rs",
+                "a/build.rs",
+                "b/lib.rs",
+                "b/tool/main.rs",
+            ],
+        );
+        let roots: Vec<(&str, &str)> = l
+            .crates
+            .iter()
+            .map(|c| (c.name.as_str(), c.root.as_str()))
+            .collect();
+        assert_eq!(
+            roots,
+            [
+                ("a", "a/src/lib.rs"),
+                ("a", "a/src/main.rs"),
+                ("a", "a/build.rs"),
+                ("x", "a/src/bin/x.rs"),
+                ("dir", "a/tests/dir/main.rs"),
+                ("t", "a/tests/t.rs"),
+                ("bee", "b/lib.rs"),
+                ("b_lib", "b/tool/main.rs"),
+            ]
+        );
+        assert!(l.crates.iter().all(|c| !c.legacy && !c.opaque));
+        // The library of `a`: `bee` by its library name, `renamed` by its key.
+        assert_eq!(l.dep(0, "bee"), Some(DepTarget::Crate(6)));
+        assert_eq!(l.dep(0, "renamed"), Some(DepTarget::Crate(6)));
+        assert_eq!(l.dep(0, "serde"), Some(DepTarget::External));
+        assert_eq!(l.dep(0, "gone"), Some(DepTarget::Unknown));
+        assert_eq!(l.dep(0, "b_lib"), None);
+        assert_eq!(l.dep(0, "a"), None);
+        // A binary and a test depend on their package's library.
+        assert_eq!(l.dep(1, "a"), Some(DepTarget::Crate(0)));
+        assert_eq!(l.dep(5, "a"), Some(DepTarget::Crate(0)));
+        assert_eq!(l.dep(7, "bee"), Some(DepTarget::Crate(6)));
+    }
+
+    #[test]
+    fn edition_2015_and_unread_manifests() {
+        let l = layout(
+            &[
+                ("old", "[package]\nname = \"old\"\n"),
+                (
+                    "odd",
+                    "[package]\nname = \"odd\"\nedition = \"2021\"\ndescription = \"\"\"\nx\"\"\"\n\
+                     [dependencies]\nold = { path = \"../old\" }\n",
+                ),
+                (
+                    "bad",
+                    "[package]\nname = \"bad\"\nedition = \"2021\"\nx = \"\\u0041\"\n",
+                ),
+            ],
+            &["old/src/lib.rs", "odd/src/lib.rs", "bad/src/lib.rs"],
+        );
+        let named = |name: &str| l.crates.iter().position(|c| c.name == name);
+        let old = named("old").expect("old");
+        assert!(l.crates[old].legacy && !l.crates[old].opaque);
+        // A multi-line string is skipped.
+        let odd = named("odd").expect("odd") as u32;
+        assert_eq!(l.dep(odd, "old"), Some(DepTarget::Crate(old as u32)));
+        // An escape that the reader does not know stops it: no crate comes from that manifest.
+        assert_eq!(named("bad"), None);
+    }
+
+    #[test]
+    fn patched_registry_dependencies() {
+        let l = layout(
+            &[
+                (
+                    "",
+                    "[workspace]\nmembers = [\"a\", \"b\", \"c\"]\n\
+                     [patch.crates-io]\nb = { path = \"b\" }\nc = { path = \"c\" }\n",
+                ),
+                (
+                    "a",
+                    "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+                     [dependencies]\nb = \"1.2\"\nc = { version = \"0.3\" }\n\
+                     [dev-dependencies]\nother = \"1\"\n",
+                ),
+                (
+                    "b",
+                    "[package]\nname = \"b\"\nversion = \"1.4.0\"\nedition = \"2021\"\n",
+                ),
+                (
+                    "c",
+                    "[package]\nname = \"c\"\nversion = \"0.4.0\"\nedition = \"2021\"\n",
+                ),
+            ],
+            &["a/src/lib.rs", "b/src/lib.rs", "c/src/lib.rs"],
+        );
+        assert_eq!(l.dep(0, "b"), Some(DepTarget::Crate(1)));
+        // 0.4.0 does not meet `0.3`: the patch is unused, and the registry's crate is.
+        assert_eq!(l.dep(0, "c"), Some(DepTarget::External));
+        assert_eq!(l.dep(0, "other"), Some(DepTarget::External));
+    }
+
+    #[test]
+    fn version_requirements() {
+        assert_eq!(req_matches("1", "1.54.2"), Some(true));
+        assert_eq!(req_matches("1.55", "1.54.2"), Some(false));
+        assert_eq!(req_matches("^1.4.1", "1.4.3"), Some(true));
+        assert_eq!(req_matches("2", "1.4.3"), Some(false));
+        assert_eq!(req_matches("0.4", "0.4.6"), Some(true));
+        assert_eq!(req_matches("0.4.7", "0.4.6"), Some(false));
+        assert_eq!(req_matches("0.3", "0.4.6"), Some(false));
+        assert_eq!(req_matches("0", "0.4.6"), Some(true));
+        assert_eq!(req_matches("0.0.3", "0.0.4"), Some(false));
+        assert_eq!(req_matches(">=1", "1.0.0"), None);
+        assert_eq!(req_matches("1", "1.0.0-rc.1"), None);
+    }
+
+    #[test]
+    fn paths_resolve() {
+        assert_eq!(
+            resolve_path("a/b", "../c/./d.rs").as_deref(),
+            Some("a/c/d.rs")
+        );
+        assert_eq!(resolve_path("", "x").as_deref(), Some("x"));
+        assert_eq!(resolve_path("a", "../../x"), None);
+    }
+}

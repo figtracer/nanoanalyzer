@@ -20,6 +20,8 @@ pub enum Space {
     /// Name hashes of the subtree under a symbol tree node, keyed by tree id. Only derivation
     /// reads them, to build the parent's summaries.
     Names,
+    /// Facts for name resolution, keyed by blob id.
+    Facts,
 }
 
 impl Space {
@@ -28,6 +30,7 @@ impl Space {
             Space::Outline => "outline",
             Space::Symtree => "symtree",
             Space::Names => "names",
+            Space::Facts => "facts",
         }
     }
 }

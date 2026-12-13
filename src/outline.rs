@@ -84,7 +84,7 @@ impl Kind {
         }
     }
 
-    fn from_u8(v: u8) -> io::Result<Kind> {
+    pub(crate) fn from_u8(v: u8) -> io::Result<Kind> {
         KINDS
             .get(usize::from(v))
             .copied()
@@ -439,11 +439,16 @@ pub fn checked_text(bytes: &[u8]) -> io::Result<std::borrow::Cow<'_, str>> {
 /// Parses text that [`checked_text`] gave and builds its outline, on a thread with a
 /// [`PARSE_STACK`] stack.
 pub fn parse_text(text: &str) -> io::Result<Outline> {
+    on_parse_stack(|| build(text))
+}
+
+/// Runs `f` on a thread with a [`PARSE_STACK`] stack.
+pub fn on_parse_stack<T: Send>(f: impl FnOnce() -> T + Send) -> io::Result<T> {
     // A stack of its own, so that parsing needs nothing of the caller's thread.
     std::thread::scope(|s| {
         let t = std::thread::Builder::new()
             .stack_size(PARSE_STACK)
-            .spawn_scoped(s, || build(text))
+            .spawn_scoped(s, f)
             .map_err(|e| {
                 io::Error::new(e.kind(), format!("cannot start a thread to parse: {e}"))
             })?;
@@ -803,7 +808,7 @@ impl Builder {
                     let vis = ast::HasVisibility::visibility(&it)
                         .map_or_else(String::new, |v| normalize(v.syntax()));
                     let mut leaves = Vec::new();
-                    flatten_use(&tree, "", &mut leaves);
+                    flatten_use(&tree, &mut leaves);
                     for (path, alias, glob) in leaves {
                         self.out.uses.push(UseEdge {
                             container: container.clone(),
@@ -1497,43 +1502,52 @@ fn first_doc_line(node: &SyntaxNode) -> String {
         .unwrap_or_default()
 }
 
-/// Flattens a use tree into `(path, alias, glob)` leaves.
-fn flatten_use(tree: &ast::UseTree, prefix: &str, out: &mut Vec<(String, Option<String>, bool)>) {
-    let mut path = prefix.to_string();
-    if let Some(p) = tree.path() {
-        let p: String = p
-            .syntax()
-            .descendants_with_tokens()
-            .filter_map(NodeOrToken::into_token)
-            .filter(|t| !t.kind().is_trivia())
-            .map(|t| t.text().to_string())
-            .collect();
-        if !path.is_empty() {
-            path.push_str("::");
-        }
-        path.push_str(&p);
+/// Calls `leaf` for each leaf of a use tree, with the paths of the trees around it and its own.
+pub(crate) fn use_leaves(
+    tree: &ast::UseTree,
+    prefix: &mut Vec<ast::Path>,
+    leaf: &mut impl FnMut(&[ast::Path], &ast::UseTree),
+) {
+    let own = tree.path();
+    prefix.extend(own.clone());
+    match tree.use_tree_list() {
+        Some(list) => list.use_trees().for_each(|t| use_leaves(&t, prefix, leaf)),
+        None => leaf(prefix, tree),
     }
-    if let Some(list) = tree.use_tree_list() {
-        for t in list.use_trees() {
-            flatten_use(&t, &path, out);
+    if own.is_some() {
+        prefix.pop();
+    }
+}
+
+/// Flattens a use tree into `(path, alias, glob)` leaves.
+fn flatten_use(tree: &ast::UseTree, out: &mut Vec<(String, Option<String>, bool)>) {
+    use_leaves(tree, &mut Vec::new(), &mut |paths, leaf| {
+        let text = |p: &ast::Path| -> String {
+            p.syntax()
+                .descendants_with_tokens()
+                .filter_map(NodeOrToken::into_token)
+                .filter(|t| !t.kind().is_trivia())
+                .map(|t| t.text().to_string())
+                .collect()
+        };
+        let path = paths.iter().map(text).collect::<Vec<_>>().join("::");
+        if leaf.star_token().is_some() {
+            return out.push((path, None, true));
         }
-    } else if tree.star_token().is_some() {
-        out.push((path, None, true));
-    } else {
         // `a::{self}` imports `a`.
         let path = path
             .strip_suffix("::self")
             .map(str::to_string)
             .unwrap_or(path);
-        let alias = tree.rename().map(|r| match r.name() {
+        let alias = leaf.rename().map(|r| match r.name() {
             Some(n) => n.text().to_string(),
             None => "_".to_string(),
         });
         out.push((path, alias, false));
-    }
+    });
 }
 
-fn line_starts(text: &str) -> Vec<u32> {
+pub(crate) fn line_starts(text: &str) -> Vec<u32> {
     std::iter::once(0)
         .chain(text.match_indices('\n').map(|(i, _)| i as u32 + 1))
         .collect()

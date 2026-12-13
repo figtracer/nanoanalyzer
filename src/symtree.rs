@@ -15,10 +15,11 @@ use std::{
 
 use crate::{
     codec::{Reader, Writer},
+    facts::{self, Facts},
     outline::{self, Kind, Outline},
     source::{EntryKind, ObjectId, ObjectSource, TreeEntry},
     store::{Space, Store},
-    worker::Worker,
+    worker::{Job, Worker},
 };
 
 const MAGIC: &[u8; 4] = b"NAST";
@@ -232,6 +233,13 @@ pub struct Stats {
     pub nodes_reused: u64,
 }
 
+/// Facts records that one [`Index`] parsed, and those it read from the store.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FactStats {
+    pub parsed: u64,
+    pub reused: u64,
+}
+
 /// Records read by queries through one [`Index`]: symbol tree nodes, outlines and source
 /// blobs. Derivation does not count here.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -245,6 +253,7 @@ pub struct Index<S> {
     pub source: S,
     pub store: Store,
     pub stats: Stats,
+    pub fact_stats: FactStats,
     pub reads: Reads,
     /// The trees derived so far. In a partial clone, a prefetch looks for missing blobs under
     /// them.
@@ -254,6 +263,8 @@ pub struct Index<S> {
     prefetched: BTreeSet<ObjectId>,
     /// Where files are parsed: in a child process if set, else in this process.
     worker: Option<Worker>,
+    /// As `worker`, for facts.
+    facts_worker: Option<Worker>,
     /// Indexed entries of the trees that [`Index::needed_blobs`] read, until the derivation
     /// that follows takes them, so that each tree is read from the source once.
     trees: BTreeMap<ObjectId, Vec<TreeEntry>>,
@@ -270,6 +281,7 @@ impl<S: ObjectSource> Index<S> {
             source,
             store,
             stats: Stats::default(),
+            fact_stats: FactStats::default(),
             reads: Reads::default(),
             roots: Vec::new(),
             prefetched: BTreeSet::new(),
@@ -277,6 +289,7 @@ impl<S: ObjectSource> Index<S> {
             ahead: BTreeMap::new(),
             ahead_processes: 0,
             worker: None,
+            facts_worker: None,
         }
     }
 
@@ -284,11 +297,14 @@ impl<S: ObjectSource> Index<S> {
     /// file instead of aborting this process. See [`Worker`].
     pub fn parse_in_child(&mut self, worker: Worker) {
         self.worker = Some(worker);
+        self.facts_worker = Some(Worker::of(Job::Facts));
     }
 
     /// The parse processes started so far, if files are parsed in a child process.
     pub fn parse_processes(&self) -> u64 {
-        self.ahead_processes + self.worker.as_ref().map_or(0, Worker::processes_started)
+        let workers = [&self.worker, &self.facts_worker];
+        let started = |w: &Option<Worker>| w.as_ref().map_or(0, Worker::processes_started);
+        self.ahead_processes + workers.into_iter().map(started).sum::<u64>()
     }
 
     /// Derives the symbol tree for `tree` and returns its root digest. Only trees and blobs
@@ -302,7 +318,7 @@ impl<S: ObjectSource> Index<S> {
         if self.source.partial() {
             self.source.prefetch(&[tree.to_string()], &blobs)?;
         }
-        self.parse_ahead(&blobs)?;
+        self.ahead = self.parse_ahead(Job::Outline, &blobs)?;
         let derived = self.derive_tree(tree, false, 0);
         self.trees.clear();
         self.ahead.clear();
@@ -318,31 +334,35 @@ impl<S: ObjectSource> Index<S> {
         Ok(blobs)
     }
 
-    /// Parses `blobs` in several child processes at once and keeps their outlines in
-    /// [`Index::ahead`], where the derivation that follows takes them. Only when files are
-    /// parsed in a child process. Each batch is split up front into one contiguous slice per
+    /// Parses `blobs` in several child processes at once and returns their records by blob,
+    /// for the derivation that follows. Only when files are parsed in a child process. Each batch is split up front into one contiguous slice per
     /// process, by size, and each process parses its slice on a thread of its own; nothing is
     /// shared until the threads are joined. Before each batch, files whose outlines another
     /// command stored meanwhile are dropped, so that commands that share a store share work.
     /// A file that fails is left out: the derivation parses it again and reports it.
-    fn parse_ahead(&mut self, blobs: &[ObjectId]) -> io::Result<()> {
+    fn parse_ahead(
+        &mut self,
+        job: Job,
+        blobs: &[ObjectId],
+    ) -> io::Result<BTreeMap<ObjectId, Vec<u8>>> {
+        let mut ahead = BTreeMap::new();
         let processes = std::thread::available_parallelism()
             .map_or(1, |n| n.get())
             .min(MAX_PARSE_PROCESSES);
         if self.worker.is_none() || processes < 2 || blobs.len() < 2 {
-            return Ok(());
+            return Ok(ahead);
         }
         // Started here, one after another: see `Worker::start`.
-        let mut workers: Vec<Worker> = (0..processes).map(|_| Worker::new()).collect();
+        let mut workers: Vec<Worker> = (0..processes).map(|_| Worker::of(job)).collect();
         for w in &mut workers {
             if w.start().is_err() {
-                return Ok(());
+                return Ok(ahead);
             }
         }
         for chunk in blobs.chunks(PARSE_AHEAD_BATCH) {
             let batch: Vec<&ObjectId> = chunk
                 .iter()
-                .filter(|b| !self.stored(Space::Outline, b))
+                .filter(|b| !self.stored(job.space(), b))
                 .collect();
             let mut sources = Vec::with_capacity(batch.len());
             for id in &batch {
@@ -371,7 +391,7 @@ impl<S: ObjectSource> Index<S> {
                     .zip(workers.iter_mut())
                     .map(|(slice, w)| {
                         let t = std::thread::Builder::new().stack_size(AHEAD_STACK);
-                        t.spawn_scoped(s, move || slice.iter().map(|src| w.outline(src)).collect())
+                        t.spawn_scoped(s, move || slice.iter().map(|src| w.record(src)).collect())
                             .ok()
                     })
                     .collect();
@@ -387,14 +407,14 @@ impl<S: ObjectSource> Index<S> {
                     })
                     .collect()
             });
-            for (id, outline) in batch.into_iter().zip(parsed.into_iter().flatten()) {
-                if let Ok(bytes) = outline {
-                    self.ahead.insert(id.clone(), bytes);
+            for (id, record) in batch.into_iter().zip(parsed.into_iter().flatten()) {
+                if let Ok(bytes) = record {
+                    ahead.insert(id.clone(), bytes);
                 }
             }
         }
         self.ahead_processes += workers.iter().map(Worker::processes_started).sum::<u64>();
-        Ok(())
+        Ok(ahead)
     }
 
     /// The stored node of `tree`, counted as reused.
@@ -441,12 +461,17 @@ impl<S: ObjectSource> Index<S> {
     /// call made local are skipped, so a query that prefetches its files and then reads each
     /// one walks the trees once, not once per file.
     pub fn prefetch_outlines(&mut self, blobs: &[ObjectId]) -> io::Result<()> {
+        self.prefetch_records(Space::Outline, blobs)
+    }
+
+    /// [`Index::prefetch_outlines`], for the records of `space`.
+    fn prefetch_records(&mut self, space: Space, blobs: &[ObjectId]) -> io::Result<()> {
         if !self.source.partial() || self.roots.is_empty() {
             return Ok(());
         }
         let mut want: Vec<ObjectId> = blobs
             .iter()
-            .filter(|b| !self.prefetched.contains(*b) && !self.store.contains(Space::Outline, b))
+            .filter(|b| !self.prefetched.contains(*b) && !self.store.contains(space, b))
             .cloned()
             .collect();
         want.sort_unstable();
@@ -470,7 +495,37 @@ impl<S: ObjectSource> Index<S> {
             .collect();
         missing.sort_unstable();
         missing.dedup();
-        self.parse_ahead(&missing)
+        self.ahead = self.parse_ahead(Job::Outline, &missing)?;
+        Ok(())
+    }
+
+    /// The facts of the files `blobs`, in their order: read from the store, else parsed, in
+    /// several processes at once, and stored. `blobs` is sorted and has no duplicates.
+    pub fn facts(&mut self, blobs: &[ObjectId]) -> io::Result<Vec<Facts>> {
+        self.prefetch_records(Space::Facts, blobs)?;
+        let missing: Vec<ObjectId> = blobs
+            .iter()
+            .filter(|b| !self.stored(Space::Facts, b))
+            .cloned()
+            .collect();
+        let mut ahead = self.parse_ahead(Job::Facts, &missing)?;
+        let mut out = Vec::with_capacity(blobs.len());
+        for blob in blobs {
+            if let Some(bytes) = self.store.get(Space::Facts, blob)? {
+                self.fact_stats.reused += 1;
+                out.push(Facts::decode(&bytes)?);
+                continue;
+            }
+            let bytes = match (ahead.remove(blob), &mut self.facts_worker) {
+                (Some(bytes), _) => bytes,
+                (None, Some(w)) => w.record(&self.source.blob(blob)?)?,
+                (None, None) => facts::parse(&self.source.blob(blob)?)?.encode(),
+            };
+            out.push(Facts::decode(&bytes)?);
+            self.store.put(Space::Facts, blob, &bytes)?;
+            self.fact_stats.parsed += 1;
+        }
+        Ok(out)
     }
 
     /// Whether a record is in the store. In a partial clone the record is read and checked,
@@ -599,7 +654,7 @@ impl<S: ObjectSource> Index<S> {
     fn parse_blob(&mut self, blob: &str) -> io::Result<(Vec<u8>, Outline)> {
         let bytes = match (self.ahead.remove(blob), &mut self.worker) {
             (Some(bytes), _) => bytes,
-            (None, Some(w)) => w.outline(&self.source.blob(blob)?)?,
+            (None, Some(w)) => w.record(&self.source.blob(blob)?)?,
             (None, None) => outline::parse(&self.source.blob(blob)?)?.encode(),
         };
         let outline = Outline::decode(&bytes)?;

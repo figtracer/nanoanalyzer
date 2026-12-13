@@ -5,10 +5,14 @@
 //! unchanged subtree is reused as-is. Queries walk the symbol tree and read outlines.
 
 pub mod codec;
+pub mod edges;
 pub mod expand;
+pub mod facts;
+pub mod layout;
 pub mod nesting;
 pub mod outline;
 pub mod query;
+pub mod resolve;
 pub mod source;
 pub mod store;
 pub mod swarm;
@@ -18,4 +22,4 @@ pub mod worker;
 /// Version of the derived data. Bump it when the outline or node encoding, the token hashing
 /// rules, the parser, or the parse edition changes; the store keys include it, so old entries
 /// stop matching.
-pub const INDEX_VERSION: &str = "27-ra_ap_syntax-0.0.370-e2021";
+pub const INDEX_VERSION: &str = "28-ra_ap_syntax-0.0.370-e2021";
