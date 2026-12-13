@@ -1323,3 +1323,20 @@ fn an_index_that_may_be_a_range_gives_no_element() {
     want.extend(["k::A::len"; 6]);
     assert_eq!(calls(&w, "len"), want);
 }
+
+#[test]
+fn a_generic_parameter_of_a_definition_is_not_the_callers() {
+    // rustc: `W<A>` has a field of type `A`, and `A` has an inherent `m`, which comes before
+    // the one of `Tr`. The bound of the definition says nothing of the type at the use.
+    let w = typed(
+        "pub trait Tr { fn m(&self); }\nimpl Tr for A { fn m(&self) {} }\n\
+         impl A { pub fn m(&self) {} }\n\
+         pub struct W<X: Tr> { x: X }\npub enum E<X: Tr> { V(X) }\n\
+         fn id<X: Tr>(x: X) -> X { x }\n\
+         fn f(w: W<A>, e: E<A>, a: A) { w.x.m(); id(a).m(); match e { E::V(x) => x.m() } }\n\
+         fn g<X: Tr>(x: X, v: Vec<X>) { x.m(); v[0].m(); }\n",
+    );
+    let mut want = vec!["unknown: method call"; 3];
+    want.extend(["dispatch k::Tr::m"; 2]);
+    assert_eq!(calls(&w, "m"), want);
+}
