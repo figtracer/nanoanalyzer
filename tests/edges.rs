@@ -511,6 +511,19 @@ fn macros_nested_past_the_bound_are_read_as_tokens() {
 }
 
 #[test]
+fn a_const_generic_argument_names_the_const() {
+    let w = Repo::krate(&[(
+        "lib.rs",
+        "const LEN: usize = 4;\npub struct Buf<const N: usize>([u8; N]);\n\
+         pub struct Holder(Buf<LEN>, Vec<String>);\n",
+    )])
+    .world();
+    // `LEN` is written where a type can be: it is a type first, then a const.
+    assert_eq!(one(&w, "src/lib.rs", "LEN"), "k::LEN");
+    assert_eq!(one(&w, "src/lib.rs", "String"), "external");
+}
+
+#[test]
 fn a_trait_function_is_called_through_its_impls() {
     let w = Repo::krate(&[(
         "lib.rs",
