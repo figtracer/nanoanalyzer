@@ -530,6 +530,10 @@ fn fragment_len(frag: Frag, toks: &[Tt], pos: usize, unsure: &Cell<bool>) -> Opt
             }
         }
         Frag::Vis => {
+            // rustc tries a fragment only where the next token may start it, so an empty
+            // `vis` does not match at the end of the call or of a group. Any other token that
+            // may follow a `vis` in a matcher also may start one.
+            tok?;
             if !tok.is_some_and(|t| t.is("pub")) {
                 return Some(0);
             }
