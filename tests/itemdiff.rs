@@ -1596,7 +1596,11 @@ fn a_separated_repetition_takes_an_empty_first_iteration() {
     // 2015 to 2024; the expander refused an empty first iteration and took the second rule.
     for (rule, call, names) in [
         ("$($($a:ident)*),*", ",,", vec!["One"]),
-        ("$($($a:ident)*),*", ", Three, Four Five", vec!["One", "Three", "Four", "Five"]),
+        (
+            "$($($a:ident)*),*",
+            ", Three, Four Five",
+            vec!["One", "Three", "Four", "Five"],
+        ),
         ("$($($a:ident)*),+", "", vec!["One"]),
         ("$($($a:ident)?);* .", "; Three ; .", vec!["One", "Three"]),
         ("$(),*", ",,", vec!["One"]),
@@ -1691,10 +1695,7 @@ fn metavariable_names_are_compared_as_rustc_compares_names() {
     // rustc compares the names in Unicode normal form C, which the expander does not compute.
     // Here rustc 1.98 rejects the definition: the binding is named twice (`é` and `e` with a
     // combining accent; `K` and the Kelvin sign). The expander listed `One`.
-    for matcher in [
-        "$\u{e9}:ident $e\u{301}:ident",
-        "$K:ident $\u{212a}:ident",
-    ] {
+    for matcher in ["$\u{e9}:ident $e\u{301}:ident", "$K:ident $\u{212a}:ident"] {
         let src =
             format!("macro_rules! m {{\n    ({matcher}) => {{ pub struct One; }};\n}}\nm!(a b);\n");
         assert_eq!(generated(&src), Vec::<String>::new(), "{matcher}");
