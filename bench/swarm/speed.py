@@ -13,7 +13,6 @@ import argparse
 import json
 import os
 import statistics
-import subprocess
 import sys
 import time
 
@@ -43,8 +42,8 @@ def main():
         times = []
         for i in range(args.runs + 1):
             start = time.monotonic()
-            p = subprocess.run([args.bin, "-C", args.reth, "--format", "json", "swarm", base,
-                                *heads], capture_output=True, env=env, timeout=3600)
+            p = benchlib.run([args.bin, "-C", args.reth, "--format", "json", "swarm", base,
+                              *heads], env=env, deadline=3600)
             times.append(time.monotonic() - start)
             if p.returncode != 0:
                 sys.exit(p.stderr.decode(errors="replace"))

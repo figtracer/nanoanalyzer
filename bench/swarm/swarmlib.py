@@ -1,7 +1,10 @@
 """Shared by the swarm truth and scoring scripts. Python 3 standard library only."""
 
 import os
-import subprocess
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import benchlib  # noqa: E402
 
 # Fixed identity and dates, so that the rebased commits get the same ids on every machine.
 COMMIT_ENV = {
@@ -10,13 +13,13 @@ COMMIT_ENV = {
     "GIT_AUTHOR_DATE": "1700000000 +0000", "GIT_COMMITTER_DATE": "1700000000 +0000",
 }
 # Seconds before a git command is killed.
-GIT_TIMEOUT = 120
+GIT_DEADLINE = 120
 
 
 def git(repo, *args, ok=(0,), env=None):
     """Runs git in `repo` and returns (status, stdout). Fails on a status not in `ok`."""
-    p = subprocess.run(["git", "-C", repo, *args], capture_output=True, timeout=GIT_TIMEOUT,
-                       env=dict(os.environ, **(env or {})))
+    p = benchlib.run(["git", "-C", repo, *args], env=dict(os.environ, **(env or {})),
+                     deadline=GIT_DEADLINE)
     if p.returncode not in ok:
         raise RuntimeError(f"git {' '.join(args)}: {p.stderr.decode(errors='replace').strip()}")
     return p.returncode, p.stdout.decode(errors="replace")
