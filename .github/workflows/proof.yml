@@ -1,0 +1,64 @@
+name: proof
+on:
+  push:
+    branches: ['proof/**']
+permissions:
+  contents: read
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal -c rustfmt,clippy && rustc -vV && git --version && uname -a && ldd --version | head -1
+      - run: cargo fmt --all --check && cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+  repro:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {rev: '1af90bb', test: a_fragment_ends_where_rustc_ends_it_or_the_call_is_not_expanded, want: fail}
+          - {rev: '1af90bb', test: local_macro_calls_take_the_rule_rustc_takes_in_every_edition, want: fail}
+          - {rev: '3ff6159', test: a_vis_fragment_takes_only_the_restrictions_rustc_takes, want: fail}
+          - {rev: '88e2046', test: a_call_with_a_c_string_is_not_expanded, want: fail}
+          - {rev: 'HEAD', test: a_fragment_ends_where_rustc_ends_it_or_the_call_is_not_expanded, want: pass}
+          - {rev: 'HEAD', test: local_macro_calls_take_the_rule_rustc_takes_in_every_edition, want: pass}
+          - {rev: 'HEAD', test: a_vis_fragment_takes_only_the_restrictions_rustc_takes, want: pass}
+          - {rev: 'HEAD', test: a_call_with_a_c_string_is_not_expanded, want: pass}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - run: rustup toolchain install stable --profile minimal && rustc -vV
+      - name: ${{ matrix.test }} at ${{ matrix.rev }}
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/t" "${{ matrix.rev }}"
+          git -C "$RUNNER_TEMP/t" log -1 --format='%H %s'
+          cd "$RUNNER_TEMP/t"
+          set +e
+          cargo test --locked --test itemdiff ${{ matrix.test }} 2>&1 | grep -E 'panicked|left:|right:|^test |test result'
+          code=${PIPESTATUS[0]}
+          echo "cargo test exit $code"
+          case "${{ matrix.want }}" in
+            pass) test $code = 0 ;;
+            *) test $code != 0 ;;
+          esac
+  matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        env: [none, 128M, 256M, 512M, 1024M, 2048M, '-s']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal && rustc -vV
+      - name: matrix
+        env:
+          MATRIX_ENVS: ${{ matrix.env }}
+        run: |
+          timeout 3000 cargo test --release --locked --test matrix -- --ignored --nocapture 2>&1 | grep -E '^.+ / .+: |test result|panicked'
+          exit ${PIPESTATUS[0]}
