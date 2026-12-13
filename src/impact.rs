@@ -1784,10 +1784,14 @@ impl Cone {
                     }
             })
         };
-        whole.retain(|w| new.packages.iter().any(|p| p.name == w.package));
+        // Only the members of the root workspace run from the root.
+        let member = |name: &str| new.packages.iter().any(|p| p.member && p.name == name);
+        whole.retain(|w| member(&w.package));
         whole.sort();
         whole.dedup_by(|b, a| a.package == b.package);
-        picks.retain(|p| target(p) && !whole.iter().any(|w| w.package == p.package));
+        picks.retain(|p| {
+            target(p) && member(&p.package) && !whole.iter().any(|w| w.package == p.package)
+        });
         // One pick per test, a certain one before a possible one; a whole target and a
         // module before the tests that they hold.
         picks.sort_by(|a, b| {
