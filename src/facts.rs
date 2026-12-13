@@ -23,7 +23,7 @@ use crate::{
 };
 
 const MAGIC: &[u8; 4] = b"NAFX";
-const FORMAT: u8 = 7;
+const FORMAT: u8 = 8;
 
 /// No row: the file's root scope has no parent, a glob has no name, and so on.
 pub const NONE: u32 = u32::MAX;
@@ -270,20 +270,24 @@ pub enum TyKind {
     Ptr,
     /// `[T]` or `[T; N]`: one kid.
     Seq,
-    /// A value of some type with these traits: `dyn A + B`, `impl A`, or a generic parameter
-    /// with bounds. The kids are the paths of the traits.
+    /// A value of some type with these traits: `dyn A + B` or `impl A`. The kids are the
+    /// paths of the traits.
     Traits,
+    /// A generic parameter with bounds: as [`TyKind::Traits`] inside the item that declares
+    /// it. In the type of a field or in a return type it stands for a type of the use.
+    Param,
     /// The target of a type alias with parameters: the path lists their names, and the one
     /// kid is the target.
     Lambda,
 }
 
-const TY_KINDS: [TyKind; 6] = [
+const TY_KINDS: [TyKind; 7] = [
     TyKind::Path,
     TyKind::Ref,
     TyKind::Ptr,
     TyKind::Seq,
     TyKind::Traits,
+    TyKind::Param,
     TyKind::Lambda,
 ];
 
@@ -1071,7 +1075,7 @@ struct Frame {
     call: u32,
 }
 
-/// A generic parameter in scope, and the [`TyKind::Traits`] row of its bounds, if it has any.
+/// A generic parameter in scope, and the [`TyKind::Param`] row of its bounds, if it has any.
 struct Generic {
     name: String,
     ty: u32,
@@ -1659,7 +1663,7 @@ impl Extract {
         // Every name is bound before a bound is read: a bound can name another parameter.
         for (i, list) in inline {
             let kids = self.bounds(list);
-            self.bound[i].ty = self.traits(kids);
+            self.bound[i].ty = self.traits(TyKind::Param, kids);
         }
         let predicates = it.where_clause().into_iter().flat_map(|w| w.predicates());
         for pred in predicates {
@@ -1675,7 +1679,7 @@ impl Extract {
                 ty => self.out.kids(&self.out.types[ty as usize]).to_vec(),
             };
             kids.extend(self.bounds(pred.type_bound_list()));
-            let ty = self.traits(kids);
+            let ty = self.traits(TyKind::Param, kids);
             if i >= from {
                 self.bound[i].ty = ty;
             } else {
@@ -1697,11 +1701,11 @@ impl Extract {
         traits.into_iter().map(|t| self.ty(Some(t))).collect()
     }
 
-    fn traits(&mut self, kids: Vec<u32>) -> u32 {
+    fn traits(&mut self, kind: TyKind, kids: Vec<u32>) -> u32 {
         if kids.is_empty() {
             return NONE;
         }
-        self.ty_row(TyKind::Traits, PathRef::default(), &kids)
+        self.ty_row(kind, PathRef::default(), &kids)
     }
 
     fn ty_row(&mut self, kind: TyKind, path: PathRef, kids: &[u32]) -> u32 {
@@ -1732,11 +1736,11 @@ impl Extract {
             Some(ast::Type::ArrayType(a)) => one(self, TyKind::Seq, a.ty()),
             Some(ast::Type::DynTraitType(d)) => {
                 let kids = self.bounds(d.type_bound_list());
-                self.traits(kids)
+                self.traits(TyKind::Traits, kids)
             }
             Some(ast::Type::ImplTraitType(d)) => {
                 let kids = self.bounds(d.type_bound_list());
-                self.traits(kids)
+                self.traits(TyKind::Traits, kids)
             }
             Some(ast::Type::PathType(p)) => {
                 let bounded = lone_name(p.path())

@@ -2036,7 +2036,7 @@ impl<'w> Resolver<'w> {
             module: home,
             scope: def.scope,
         };
-        let ty = self.eval_ty(at, def.owner, def.ty, &[], depth + 1);
+        let ty = self.eval_ty(at, def.owner, def.ty, &[], false, depth + 1);
         match def.flags & ASYNC {
             0 => ty,
             _ => ty.wrap(Wrap::Future),
@@ -2091,7 +2091,7 @@ impl<'w> Resolver<'w> {
                 };
                 match target {
                     [d] if d.kind == Kind::Type => {
-                        Some(self.eval_ty(at, row.owner, d.ty, &[], depth + 1))
+                        Some(self.eval_ty(at, row.owner, d.ty, &[], false, depth + 1))
                     }
                     _ => None,
                 }
@@ -2126,7 +2126,9 @@ impl<'w> Resolver<'w> {
                 scope: def.scope,
             };
             match (fields, self.deref_target(id, depth)) {
-                ([field], _) => return self.eval_ty(at, def.link, field.ty, &[], depth + 1),
+                ([field], _) => {
+                    return self.eval_ty(at, def.link, field.ty, &[], false, depth + 1);
+                }
                 ([], Some(target)) => t = target,
                 _ => break,
             }
@@ -2169,8 +2171,19 @@ impl<'w> Resolver<'w> {
     }
 
     /// The type that the row `ty` of the file of `place` names there. `env` gives the types
-    /// of the parameters of the alias that the row is the target of.
-    fn eval_ty(&self, place: Place, within: u32, ty: u32, env: &[(u32, Type)], depth: u32) -> Type {
+    /// of the parameters of the alias that the row is the target of. With `own`, the row is
+    /// read inside the item that declares its generic parameters, where a parameter is a type
+    /// with its bounds; else the row is of a definition that is used elsewhere, and a
+    /// parameter is a type of that use.
+    fn eval_ty(
+        &self,
+        place: Place,
+        within: u32,
+        ty: u32,
+        env: &[(u32, Type)],
+        own: bool,
+        depth: u32,
+    ) -> Type {
         let facts = self.file_of(place.module);
         let Some(row) = facts
             .types
@@ -2181,7 +2194,7 @@ impl<'w> Resolver<'w> {
         };
         let kids = facts.kids(row);
         let kid = |k: Option<&u32>| match k {
-            Some(&k) => self.eval_ty(place, within, k, env, depth + 1),
+            Some(&k) => self.eval_ty(place, within, k, env, own, depth + 1),
             None => Type::UNKNOWN,
         };
         let segs = facts.segs(row.path);
@@ -2190,7 +2203,8 @@ impl<'w> Resolver<'w> {
             TyKind::Ptr => kid(kids.first()).wrap(Wrap::Ptr),
             TyKind::Seq => kid(kids.first()).wrap(Wrap::Slice),
             TyKind::Traits => Type::of(Core::Traits { place, within, ty }),
-            TyKind::Lambda => Type::UNKNOWN,
+            TyKind::Param if own => Type::of(Core::Traits { place, within, ty }),
+            TyKind::Param | TyKind::Lambda => Type::UNKNOWN,
             TyKind::Path if row.path.flags & HEAD_BOUND != 0 => match segs {
                 [s] => env
                     .iter()
@@ -2240,7 +2254,7 @@ impl<'w> Resolver<'w> {
                             module: home,
                             scope: def.scope,
                         };
-                        self.eval_ty(at, NONE, body, &given, depth + 1)
+                        self.eval_ty(at, NONE, body, &given, own, depth + 1)
                     }
                     _ => Type::UNKNOWN,
                 }
@@ -2266,7 +2280,7 @@ impl<'w> Resolver<'w> {
             ExprKind::Literal => Type::of(Core::Foreign),
             ExprKind::Typed => {
                 let at = Place { module, scope: e.b };
-                self.eval_ty(at, within, e.a, &[], depth + 1)
+                self.eval_ty(at, within, e.a, &[], true, depth + 1)
             }
             ExprKind::Path | ExprKind::Call | ExprKind::Record => self.path_type(module, e, depth),
             ExprKind::Method => self.call(module, &facts.sites[e.a as usize], depth + 1).1,
@@ -2310,7 +2324,7 @@ impl<'w> Resolver<'w> {
                         };
                         match def.kind {
                             Kind::Variant if def.ty != NONE => {
-                                self.eval_ty(at, def.owner, def.ty, &[], depth + 1)
+                                self.eval_ty(at, def.owner, def.ty, &[], false, depth + 1)
                             }
                             Kind::Struct => {
                                 self.field_of(Type::of(Core::Def(id, home)), "0", depth)
@@ -2387,7 +2401,7 @@ impl<'w> Resolver<'w> {
                 match (e.kind, def.kind) {
                     (ExprKind::Call, Kind::Fn) => self.returns(id, home, depth),
                     (ExprKind::Path, Kind::Const | Kind::Static) if home != NONE => {
-                        self.eval_ty(at, def.owner, def.ty, &[], depth + 1)
+                        self.eval_ty(at, def.owner, def.ty, &[], false, depth + 1)
                     }
                     (_, Kind::Struct | Kind::Variant) => self.nominal(Step::Def(id, home)),
                     _ => Type::UNKNOWN,

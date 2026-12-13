@@ -962,6 +962,10 @@ fn a_bounded_receiver_dispatches_to_the_trait() {
          pub trait Twin { fn m(&self); }\n",
     );
     let mut want = vec!["dispatch k::Tr::m"; 8];
+    // A return type and a field with a parameter of their definition: the type is the one
+    // of the use, `A` in `d::<A>()`.
+    want[5] = "unknown: method call";
+    want[6] = "unknown: method call";
     // No bound, and two bounds with the method.
     want.extend(["unknown: method call"; 2]);
     assert_eq!(calls(&w, "m"), want);
