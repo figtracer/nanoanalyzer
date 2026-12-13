@@ -3,7 +3,8 @@
 
 For each pair of `pairs.tsv`, the scorer replays both PRs onto the pair's base (see
 `truth.py`), runs `swarm --format json <base> <a> <b>` with one private store for all pairs,
-and reads which collision classes it reports. A pair is flagged when it has a same-item
+and reads which collision classes it reports. A conflict in a file that a PR renamed counts as
+flagged when a collision names the file's base-side path. A pair is flagged when it has a same-item
 collision or a same-container one in an impl, trait, inline module or `use` group.
 Same-file collisions (items of one file's module) are counted apart. It prints recall over
 the pairs and the files where git conflicts, and the false alarms.
@@ -21,6 +22,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import benchlib  # noqa: E402
+from swarmlib import renames  # noqa: E402
 from truth import TRUTH, pairs, replay  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -77,7 +79,12 @@ def main():
             found = classes(out)
             flagged = any(c in found for c in flagged_classes)
             with_file = flagged or "same_file" in found
+            # swarm names base-side paths; git names a conflict in a renamed file by its new
+            # path.
             paths = set().union(*(found.get(c, set()) for c in flagged_classes))
+            for head in (ra, rb):
+                moved = renames(args.reth, base, head)
+                paths |= {moved[p] for p in paths if p in moved}
             conflicts = truth.get((a, b), set())
             n["pairs"] += 1
             n["semantic_pairs"] += "semantic" in found
