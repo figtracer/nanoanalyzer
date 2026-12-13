@@ -1845,9 +1845,10 @@ impl<'w> Resolver<'w> {
             if owner.by_ref && method.is_none() {
                 continue;
             }
-            let own = facts
-                .sym(name)
-                .map_or(&[][..], |sym| facts.defs_named(row.owner, owner.scope, sym));
+            // An empty run is a subslice of `defs` too, for `def_index`.
+            let own = facts.sym(name).map_or(&facts.defs[..0], |sym| {
+                facts.defs_named(row.owner, owner.scope, sym)
+            });
             // A trait impl without the item has the default of its trait.
             let (file, defs) = match (own, row.trait_) {
                 ([], t) if row.has_trait && t != NO_DEF && ns == Ns::Value => {
@@ -1856,7 +1857,7 @@ impl<'w> Resolver<'w> {
                     let named = tf
                         .sym(name)
                         .map(|sym| tf.defs_named(td.link, td.scope, sym));
-                    (t.file, named.unwrap_or(&[]))
+                    (t.file, named.unwrap_or(&tf.defs[..0]))
                 }
                 _ => (row.file, own),
             };
@@ -2306,9 +2307,10 @@ impl<'w> Resolver<'w> {
     }
 
     /// Whether a clone of `t` is of type `t`: it is unless the type may not be `Clone` and
-    /// dereferences to another.
+    /// dereferences to another, or has another method `clone` of the repository.
     fn cloned(&self, t: Type) -> bool {
-        !matches!(t.core, Core::Def(id, _) if self.deref_impls(id).next().is_some())
+        !matches!(t.core, Core::Def(id, _) if self.deref_impls(id).next().is_some()
+            || self.impl_item(id, "clone", Ns::Value, Some(true)).is_some())
     }
 
     /// The method `name` that the trait itself declares.
