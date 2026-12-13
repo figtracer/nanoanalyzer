@@ -1585,6 +1585,86 @@ fn a_parse_process_that_dies_after_an_outline_does_not_fail_the_next_file() {
     assert_eq!(got.stderr, want.stderr);
 }
 
+/// The pid of the parse process of the command `parent`, once it has started.
+#[cfg(unix)]
+fn parse_process_of(parent: u32) -> Option<u32> {
+    let out = Command::new("ps")
+        .args(["-A", "-o", "pid=,ppid=,command="])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).lines().find_map(|l| {
+        let mut f = l.split_whitespace();
+        let pid = f.next()?.parse().ok()?;
+        let ppid: u32 = f.next()?.parse().ok()?;
+        (ppid == parent && l.contains("__parse-worker")).then_some(pid)
+    })
+}
+
+/// Whether process `pid` runs: it exists and is not a zombie.
+#[cfg(unix)]
+fn runs(pid: u32) -> bool {
+    let out = Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .unwrap();
+    let stat = String::from_utf8_lossy(&out.stdout);
+    out.status.success() && !stat.trim().is_empty() && !stat.trim().starts_with('Z')
+}
+
+/// A command killed while its parse process parsed a large file left that process running,
+/// with its memory, until the parse ended: seconds for a few MB, minutes near the 4 GiB limit.
+/// It noticed the command's end only when it wrote the outline.
+#[cfg(unix)]
+#[test]
+fn a_parse_process_ends_soon_after_its_command_is_killed() {
+    use std::time::{Duration, Instant};
+    let repo = Repo::new();
+    // About 6 s of parsing in a test build, 3 s in a release build.
+    let text: String = (0..150_000)
+        .map(|i| {
+            format!(
+                "pub fn f{i}(x: u64) -> u64 {{ let a = x.wrapping_mul({i}) ^ (x >> 3); a + {i} }}\n"
+            )
+        })
+        .collect();
+    repo.write("src/x.rs", &text);
+    repo.commit();
+    let store = TempDir::new().unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_nanoanalyzer"))
+        .arg("-C")
+        .arg(repo.path())
+        .args(["index", "HEAD"])
+        .env("NANOANALYZER_STORE", store.path())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    let child = loop {
+        if let Some(pid) = parse_process_of(command.id()) {
+            break pid;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "no parse process"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    // The file is sent at once; let the child start parsing it.
+    std::thread::sleep(Duration::from_millis(300));
+    command.kill().unwrap();
+    command.wait().unwrap();
+    let killed = Instant::now();
+    while runs(child) && killed.elapsed() < Duration::from_secs(30) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let after = killed.elapsed();
+    assert!(
+        after < Duration::from_millis(1500),
+        "the parse process ran {after:?} after its command was killed"
+    );
+}
+
 /// A repository whose `HEAD` holds `top.rs` and `a.rs` under `depth` nested directories `d`,
 /// and whose `HEAD~1` holds `top.rs` only. Written with `git fast-import`: a work tree that
 /// deep may not fit the paths of the file system.
