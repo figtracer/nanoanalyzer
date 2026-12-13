@@ -690,6 +690,33 @@ fn visibility_and_attribute_changes_of_a_use_are_changes() {
 }
 
 #[test]
+fn items_named_gen_in_edition_2021_code_are_compared() {
+    // `gen` is a keyword from edition 2024 on. Edition 2021 code names items `gen`, as syn
+    // 2.0.87 does with its `mod gen { pub mod fold; .. }` and rand 0.8 with `Rng::gen`.
+    let before = "mod gen {\n    pub mod fold;\n}\n\
+                  pub trait Rng {\n    fn gen<T>(&mut self) -> T;\n}\n\
+                  pub fn gen() -> u8 {\n    1\n}\n";
+    let after = "mod gen {\n    pub mod visit;\n}\n\
+                 pub trait Rng {\n    fn gen<T>(&self) -> T;\n}\n";
+    let names: Vec<String> = outline::parse(before.as_bytes())
+        .unwrap()
+        .items
+        .iter()
+        .map(|it| it.qualified_name())
+        .collect();
+    assert_eq!(names, ["gen", "gen::fold", "Rng", "Rng::gen", "gen"]);
+    assert_eq!(
+        changes(before, after),
+        [
+            "-gen::fold",
+            "-gen",
+            "+gen::visit",
+            "~Rng::gen s=true b=false a=false"
+        ]
+    );
+}
+
+#[test]
 fn json_output_with_moves_is_version_2() {
     // A version 1 consumer reads a moved item as a `-` in the old file and a `+` in the new
     // one. Moves now give one `>` entry and drop the `-`, so the version changes.
