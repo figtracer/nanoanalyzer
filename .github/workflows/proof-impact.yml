@@ -1,10 +1,10 @@
 name: proof-impact
 
 # Runs the safety proof of `tests` (bench/impact/mutate.py) on real test suites. Push a
-# `proof/na-impact-*` branch to start it.
+# `proof/na-impact-*` or `proof/na-select-*` branch to start it.
 on:
   push:
-    branches: ["proof/na-impact-*"]
+    branches: ["proof/na-impact-*", "proof/na-select-*"]
 
 permissions:
   contents: read
@@ -50,10 +50,14 @@ jobs:
         include:
           - { repo: ripgrep, url: "https://github.com/BurntSushi/ripgrep", rev: 3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f, commits: 10, skip: 0 }
           - { repo: ripgrep, url: "https://github.com/BurntSushi/ripgrep", rev: 3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f, commits: 10, skip: 10 }
+          - { repo: ripgrep, url: "https://github.com/BurntSushi/ripgrep", rev: 3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f, commits: 10, skip: 20 }
           - { repo: axum, url: "https://github.com/tokio-rs/axum", rev: 7b4c83c96fd596f61ca787d0b64cc79b542b5b59, commits: 8, skip: 0 }
           - { repo: axum, url: "https://github.com/tokio-rs/axum", rev: 7b4c83c96fd596f61ca787d0b64cc79b542b5b59, commits: 8, skip: 8 }
           - { repo: stateless, url: "https://github.com/paradigmxyz/stateless", rev: b7c14668085547113a2715979fc20300d26cdb3f, commits: 4, skip: 0 }
           - { repo: stateless, url: "https://github.com/paradigmxyz/stateless", rev: b7c14668085547113a2715979fc20300d26cdb3f, commits: 4, skip: 4 }
+          - { repo: stateless, url: "https://github.com/paradigmxyz/stateless", rev: b7c14668085547113a2715979fc20300d26cdb3f, commits: 4, skip: 8 }
+          - { repo: serde, url: "https://github.com/serde-rs/serde", rev: 0233d417233589e5429d6235cacdb93d738d543a, commits: 8, skip: 0 }
+          - { repo: serde, url: "https://github.com/serde-rs/serde", rev: 0233d417233589e5429d6235cacdb93d738d543a, commits: 8, skip: 8 }
     runs-on: ubuntu-latest
     timeout-minutes: 350
     env:
