@@ -6,7 +6,8 @@ c48480d. All local runs use this round's target directory and stores only.
 
 Local runs: macOS 26.5 (arm64), rustc 1.98.0. Linux run: GitHub Actions, workflow
 `.github/workflows/proof.yml` on `proof/r14-na-final` (the tip plus the workflow), run
-LINUX_RUN.
+49076526501 (all 16 jobs green): suite, the four test-only checks failing and the tip passing,
+and the matrix in its 7 columns.
 
 Terms: *base* is c48480d and *tip* is 9a02b09 (later commits only add docs). A call is
 *declined* when it does not expand. Rule choices are decided by rustc 1.98 in editions 2015,
