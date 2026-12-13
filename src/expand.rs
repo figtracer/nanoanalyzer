@@ -254,6 +254,11 @@ fn parse_matcher(tts: &[Tt]) -> Option<Vec<Pat>> {
     while i < tts.len() {
         match &tts[i] {
             Tt::Leaf { text, .. } if text == "$" => match tts.get(i + 1) {
+                // `$crate` is one token, also before a `:`. No token of a call is equal to it.
+                Some(name) if name.is("crate") => {
+                    out.push(Pat::Lit("$crate".to_string()));
+                    i += 2;
+                }
                 Some(Tt::Leaf { text: name, .. }) if tts.get(i + 2).is_some_and(|t| t.is(":")) => {
                     let frag = match tts.get(i + 3)?.text()? {
                         "ident" => Frag::Ident,
