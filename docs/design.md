@@ -224,22 +224,23 @@ the exact name sets of its subdirectories, so each node has a name record beside
   `ident`, `lifetime`, `literal`, `tt`, `block`, `vis`, `ty`, `path`, `expr`, `stmt`, `pat` and
   `pat_param`. A rule does not match where rustc does not start its fragment (as `+` for an
   `expr`, `&` for a `path`). A `vis` takes the group after `pub` only if it is `(crate)`,
-  `(self)`, `(super)` or `(in path)`. Otherwise a `ty`, `path`, `expr`, `stmt` or `pat` is read by a
-  sub-grammar of Rust that takes only the tokens rustc takes, and ends only before a token
+  `(self)`, `(super)` or `(in path)`. Otherwise a `ty`, `path`, `expr`, `stmt` or `pat` is read
+  by a sub-grammar of Rust that takes only the tokens rustc takes, and ends only before a token
   where rustc ends it in every edition (as the name `b` after `a`, or `,` after an `expr`).
   Where the reader cannot tell, the call is not expanded at all, because a guess can select
-  another rule and list items that rustc never generates. The edition is unknown, so a
-  call is not expanded where the editions read a fragment differently: `async`, `dyn`, `try`
-  and `gen`, `_` and `const { .. }` in an `expr`, and `|` at the top of a `pat`. Nor is it
-  where the reader stops short of rustc: a `stmt` that is an item, has an attribute or starts
-  with a keyword other than `let`; `break`, `return`, `while`, `for`, `if let` and a block
-  label in an `expr`; a range pattern; an operator after a range; and a `>=` or `>>=` glued
-  to the `>` that ends generic arguments, as in `m!(Vec<u8>= x)`. On the registry sources of
-  3,528 crate versions, 99.4% of the calls that the
-  earlier reader expanded still expand, and all of reth's and stateless's do. A call also
-  does not expand if a rule uses another fragment (such as `item` or `meta`), if no rule
-  matches, or if the expansion does not parse. Calls inside an expansion or a function body
-  are not expanded, and a `macro_rules!` defined in a function body is not used outside it.
+  another rule and list items that rustc never generates. The edition is unknown, so a call is
+  not expanded where the editions read a fragment differently: `async`, `dyn`, `try` and `gen`,
+  `_` and `const { .. }` in an `expr`, `|` at the top of a `pat`, and a C string literal `c".."`
+  anywhere in the call, which is two tokens before edition 2021. Nor is it where the reader
+  stops short of rustc: a `stmt` that is an item, has an attribute or starts with a keyword
+  other than `let`; `break`, `return`, `while`, `for`, `if let` and a block label in an `expr`;
+  a range pattern; an operator after a range; and a `>=` or `>>=` glued to the `>` that ends
+  generic arguments, as in `m!(Vec<u8>= x)`. On the registry sources of 3,528 crate versions,
+  99.4% of the calls that the earlier reader expanded still expand, and all of reth's and
+  stateless's do. A call also does not expand if a rule uses another fragment (such as `item` or
+  `meta`), if no rule matches, or if the expansion does not parse. Calls inside an expansion or
+  a function body are not expanded, and a `macro_rules!` defined in a function body is not used
+  outside it.
 - Other items made by macros are not listed. Items inside function bodies and other
   expressions, named fields and enum variants are recorded for `defs` only: `outline` and `item-diff` do not list
   them, because the enclosing item's hashes cover them. A macro call inside a

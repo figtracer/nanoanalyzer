@@ -594,6 +594,13 @@ fn cannot_begin(frag: Frag, t: &Tt) -> bool {
     }
 }
 
+fn has_c_string(toks: &[Tt]) -> bool {
+    toks.iter().any(|t| match t {
+        Tt::Leaf { kind, .. } => *kind == SyntaxKind::C_STRING,
+        Tt::Group { inner, .. } => has_c_string(inner),
+    })
+}
+
 fn literal(t: &Tt) -> bool {
     matches!(t, Tt::Leaf { kind, .. }
         if kind.is_literal() || matches!(kind, SyntaxKind::TRUE_KW | SyntaxKind::FALSE_KW))
@@ -1425,6 +1432,10 @@ impl MacroRules {
         // `outline::parse` runs on a thread whose stack holds it.
         let toks = token_trees(args);
         let toks = toks.as_slice();
+        // Before edition 2021, `c"s"` is the name `c` and a string, and the edition is unknown.
+        if has_c_string(toks) {
+            return None;
+        }
         let n = toks.len();
         let m = Matcher {
             steps: Cell::new(0),
