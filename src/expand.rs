@@ -3,12 +3,13 @@
 //!
 //! The matcher supports literal tokens, delimited groups, repetitions, and the fragments
 //! `ident`, `lifetime`, `literal`, `tt`, `block`, `vis`, `ty`, `path`, `expr`, `pat`,
-//! `pat_param` and `stmt`. The fragments that span several tokens end at the first token that
-//! the follow-set rules of `macro_rules!` allow after them, outside groups, generic lists and
-//! the parameters of a closure that starts an `expr`. Another fragment, a rule that does not
-//! parse, a `|` in an `expr` that may start a closure, or a step budget that runs out stop the
-//! expansion: the call then defines no known items. The expansion never falls back to a later
-//! rule when it cannot tell where a fragment ends, since rustc may have taken the first one.
+//! `pat_param` and `stmt`. A fragment that spans several tokens is read by [`Reader`], which
+//! knows only the part of Rust's grammar where every token tells for certain whether rustc
+//! goes on with the fragment or ends it. Where it cannot tell, the whole call is not expanded
+//! and defines no known items: a guessed end may make a later rule match, and that rule may
+//! generate items rustc never defines. So the expansion never falls back to a later rule
+//! unless rustc does too. Another fragment, a rule that does not parse, or a step budget that
+//! runs out also stop the expansion.
 
 use std::{cell::Cell, collections::BTreeMap, rc::Rc};
 
@@ -205,12 +206,11 @@ enum Frag {
     Block,
     Vis,
     Ty,
+    Path,
     Expr,
     Stmt,
     Pat,
     PatParam,
-    /// The pattern of a `let` in a `stmt`, which ends at its `:` or `=`.
-    LetPat,
 }
 
 #[derive(Clone, Debug)]
@@ -240,7 +240,8 @@ fn parse_matcher(tts: &[Tt]) -> Option<Vec<Pat>> {
                         "tt" => Frag::Tt,
                         "block" => Frag::Block,
                         "vis" => Frag::Vis,
-                        "ty" | "path" => Frag::Ty,
+                        "ty" => Frag::Ty,
+                        "path" => Frag::Path,
                         "expr" | "expr_2021" => Frag::Expr,
                         "stmt" => Frag::Stmt,
                         "pat" => Frag::Pat,
@@ -315,9 +316,9 @@ const STEP_BUDGET: u32 = 20_000;
 
 struct Matcher {
     steps: Cell<u32>,
-    /// A fragment was met whose end this module cannot find as rustc would, such as a closure
-    /// that does not start an `expr`. The expansion then gives up: trying a later rule could
-    /// generate items that rustc never generates.
+    /// A fragment was met whose end this module cannot find for certain as rustc would. The
+    /// expansion then gives up: trying a later rule could generate items that rustc never
+    /// generates.
     unsure: Cell<bool>,
 }
 
@@ -469,7 +470,7 @@ fn pattern_names(pats: &[Pat], out: &mut Vec<String>) {
 }
 
 /// How many token trees a fragment takes at `pos`, or `None` if it does not match. Sets
-/// `unsure` if the end cannot be found as rustc finds it.
+/// `unsure` if the fragment may start at `pos` but its end cannot be found as rustc finds it.
 fn fragment_len(frag: Frag, toks: &[Tt], pos: usize, unsure: &Cell<bool>) -> Option<usize> {
     let tok = toks.get(pos);
     let leaf_kind = |t: Option<&Tt>| match t {
@@ -482,12 +483,9 @@ fn fragment_len(frag: Frag, toks: &[Tt], pos: usize, unsure: &Cell<bool>) -> Opt
         Frag::Ident => tok?.text().filter(|s| is_ident(s)).map(|_| 1),
         Frag::Lifetime => (leaf_kind(tok)? == SyntaxKind::LIFETIME_IDENT).then_some(1),
         Frag::Literal => {
-            let lit = |k: SyntaxKind| {
-                k.is_literal() || matches!(k, SyntaxKind::TRUE_KW | SyntaxKind::FALSE_KW)
-            };
-            if lit(leaf_kind(tok)?) {
+            if literal(tok?) {
                 Some(1)
-            } else if tok?.is("-") && leaf_kind(toks.get(pos + 1)).is_some_and(lit) {
+            } else if tok?.is("-") && toks.get(pos + 1).is_some_and(literal) {
                 Some(2)
             } else {
                 None
@@ -506,393 +504,775 @@ fn fragment_len(frag: Frag, toks: &[Tt], pos: usize, unsure: &Cell<bool>) -> Opt
                 });
             Some(if restricted { 2 } else { 1 })
         }
-        Frag::Stmt => stmt_len(toks, pos, unsure),
-        Frag::Ty | Frag::Expr | Frag::Pat | Frag::PatParam | Frag::LetPat => {
-            let stops: &[&str] = match frag {
-                Frag::Ty => &[",", ";", "=>", "=", "|", ":", ">", "as", "where"],
-                Frag::Expr => &[",", ";", "=>"],
-                Frag::Pat => &[",", "=>", "=", "if", "in"],
-                Frag::LetPat => &[",", ";", "=>", "=", ":", "else"],
-                _ => &[",", "=>", "=", "|", "if", "in"],
+        Frag::Ty | Frag::Path | Frag::Expr | Frag::Stmt | Frag::Pat | Frag::PatParam => {
+            if cannot_begin(frag, tok?) {
+                return None;
+            }
+            let mut r = Reader {
+                toks,
+                i: pos,
+                split: false,
+                depth: 0,
             };
-            let ty = frag == Frag::Ty;
-            let mut end = pos;
-            if frag == Frag::Expr {
-                // A closure's parameters may hold commas: `|a, b| a`.
-                let mut p = pos;
-                while toks
-                    .get(p)
-                    .is_some_and(|t| t.is("move") || t.is("async") || t.is("static"))
-                {
-                    p += 1;
-                }
-                if toks.get(p).is_some_and(|t| t.is("|")) {
-                    end = (p + 1..toks.len()).find(|&i| toks[i].is("|"))? + 1;
+            let read = match frag {
+                Frag::Ty => r.ty(true),
+                Frag::Path => r.path(Style::Type),
+                Frag::Expr => r.expr(false),
+                Frag::Stmt => r.stmt(),
+                Frag::Pat => r.pat(false),
+                _ => r.pat(true),
+            };
+            if read.is_some() && r.i > pos && r.ends(frag) {
+                Some(r.i - pos)
+            } else {
+                unsure.set(true);
+                None
+            }
+        }
+    }
+}
+
+/// Whether rustc never starts the fragment at `t`, so that the rule does not match there. It
+/// checks this before it parses a fragment; a fragment that starts and then fails to parse is
+/// an error, not a reason to try the next rule. A token missing here is not proof that the
+/// fragment can start with it: the reader then decides, or gives up.
+fn cannot_begin(frag: Frag, t: &Tt) -> bool {
+    let Tt::Leaf { text, .. } = t else {
+        // Any group starts an expression or a statement; `(` and `[` start a type or a
+        // pattern too, and `{` neither.
+        return t.group('{').is_some() && !matches!(frag, Frag::Expr | Frag::Stmt);
+    };
+    if literal(t) {
+        return matches!(frag, Frag::Ty | Frag::Path);
+    }
+    let s = text.as_str();
+    // Punctuation that starts no fragment.
+    const PUNCT: &[&str] = &[
+        ",", ";", "=>", "=", "+", "/", "%", "^", "==", "!=", "<=", ">", ">=", ">>", ".", "@", ":",
+        "+=", "-=", "*=", "/=", "%=", "^=", "&=", "|=", "<<=", ">>=", "->",
+    ];
+    // Reserved words that start no expression and no type, in every edition.
+    const WORDS: &[&str] = &[
+        "as", "struct", "enum", "trait", "type", "mod", "use", "pub", "where", "in", "else",
+        "abstract", "final", "override", "priv", "unsized", "virtual", "macro",
+    ];
+    // A name, raw (`r#type`) or not, or a keyword.
+    let word = s
+        .strip_prefix("r#")
+        .unwrap_or(s)
+        .chars()
+        .all(|c| c.is_alphanumeric() || c == '_');
+    match frag {
+        Frag::Expr => {
+            PUNCT.contains(&s)
+                || WORDS.contains(&s)
+                || ["?", "extern", "fn", "impl", "ref", "mut", "let"].contains(&s)
+        }
+        Frag::Ty => {
+            PUNCT.contains(&s)
+                || WORDS.contains(&s)
+                || [
+                    "-", "|", "||", "..", "..=", "...", "#", "let", "ref", "mut", "move", "return",
+                    "break", "continue", "if", "match", "loop", "while", "const", "static",
+                ]
+                .contains(&s)
+        }
+        // A path starts with `::` or a word; a keyword other than `self`, `super`, `crate`
+        // and `Self` starts one and then fails.
+        Frag::Path => !word && s != "::",
+        // Every word starts a pattern.
+        Frag::Pat | Frag::PatParam => {
+            !word
+                && !["&", "&&", "-", "..", "...", "::", "<", "<<"].contains(&s)
+                && !(frag == Frag::Pat && s == "|")
+        }
+        // A statement starts with anything but the end of its group.
+        _ => false,
+    }
+}
+
+fn literal(t: &Tt) -> bool {
+    matches!(t, Tt::Leaf { kind, .. }
+        if kind.is_literal() || matches!(kind, SyntaxKind::TRUE_KW | SyntaxKind::FALSE_KW))
+}
+
+/// A name in every edition. A word that only some editions reserve, such as `async`, `dyn`,
+/// `try` or `gen`, is not one, since this module does not know the edition.
+fn name(t: &Tt) -> bool {
+    matches!(t, Tt::Leaf { kind: SyntaxKind::IDENT, text, .. } if text != "gen")
+}
+
+/// A segment of a path: a name, `self`, `Self`, `super` or `crate`.
+fn segment(t: &Tt) -> bool {
+    name(t) || ["self", "Self", "super", "crate"].iter().any(|s| t.is(s))
+}
+
+fn lifetime(t: &Tt) -> bool {
+    matches!(
+        t,
+        Tt::Leaf {
+            kind: SyntaxKind::LIFETIME_IDENT,
+            ..
+        }
+    )
+}
+
+/// The binary operators, after which an operand follows.
+fn binary(t: &Tt) -> bool {
+    t.text().is_some_and(|s| {
+        matches!(
+            s,
+            "+" | "-"
+                | "*"
+                | "/"
+                | "%"
+                | "^"
+                | "&"
+                | "|"
+                | "&&"
+                | "||"
+                | "=="
+                | "!="
+                | "<"
+                | ">"
+                | "<="
+                | ">="
+                | "<<"
+                | ">>"
+                | "="
+                | "+="
+                | "-="
+                | "*="
+                | "/="
+                | "%="
+                | "^="
+                | "&="
+                | "|="
+                | "<<="
+                | ">>="
+        )
+    })
+}
+
+/// The assignment operators, which bind more loosely than a range.
+fn assignment(t: &Tt) -> bool {
+    t.text().is_some_and(|s| {
+        matches!(
+            s,
+            "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "^=" | "&=" | "|=" | "<<=" | ">>="
+        )
+    })
+}
+
+/// How the generic arguments of a path segment are written: right after the name in a type,
+/// after `::` in an expression or a pattern.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Style {
+    Type,
+    Expr,
+}
+
+/// How deep the reader may nest types, expressions and patterns within one fragment before it
+/// gives up, so that its recursion stays well within the stack of the matcher.
+const MAX_READ_DEPTH: u32 = 256;
+
+/// Reads a `ty`, `path`, `expr`, `stmt`, `pat` or `pat_param` fragment as rustc parses it, over
+/// the part of the grammar where each token tells for certain whether the fragment goes on.
+/// Delimited groups are taken whole: what they hold does not move the end of a fragment. Each
+/// method returns `None` where the reader cannot tell, such as at a keyword that starts a
+/// construct it does not read, or at a `|` after a pattern, which ends it in edition 2018 and
+/// not in 2021. The caller then gives up the whole expansion: a guessed end can select a rule
+/// that rustc does not select, and that generates items that do not exist.
+///
+/// The reader only takes a token that rustc also takes, and stops only before a token at
+/// which rustc stops too (see [`Reader::ends`]). Code that rustc rejects is not considered:
+/// once rustc starts to parse a fragment, a parse error fails the whole call, so in code that
+/// compiles every fragment rustc starts parses.
+struct Reader<'a> {
+    toks: &'a [Tt],
+    i: usize,
+    /// The second `>` of a `>>` that closed two lists of generic arguments comes next.
+    split: bool,
+    depth: u32,
+}
+
+impl<'a> Reader<'a> {
+    fn peek(&self, k: usize) -> Option<&'a Tt> {
+        if self.split {
+            None
+        } else {
+            self.toks.get(self.i + k)
+        }
+    }
+
+    fn is(&self, s: &str) -> bool {
+        if self.split {
+            s == ">"
+        } else {
+            self.peek(0).is_some_and(|t| t.is(s))
+        }
+    }
+
+    fn is_at(&self, k: usize, s: &str) -> bool {
+        self.peek(k).is_some_and(|t| t.is(s))
+    }
+
+    fn group(&self, k: usize, open: char) -> bool {
+        self.peek(k).is_some_and(|t| t.group(open).is_some())
+    }
+
+    fn eat(&mut self, s: &str) -> bool {
+        let found = !self.split && self.is(s);
+        if found {
+            self.i += 1;
+        }
+        found
+    }
+
+    /// Takes one more token if `ok` holds for it.
+    fn eat_if(&mut self, ok: impl Fn(&Tt) -> bool) -> bool {
+        let found = self.peek(0).is_some_and(ok);
+        if found {
+            self.i += 1;
+        }
+        found
+    }
+
+    fn deeper(&mut self, f: impl FnOnce(&mut Self) -> Option<()>) -> Option<()> {
+        if self.depth >= MAX_READ_DEPTH {
+            return None;
+        }
+        self.depth += 1;
+        let out = f(self);
+        self.depth -= 1;
+        out
+    }
+
+    /// Whether the fragment ends here for certain: rustc cannot go on with the next token. A
+    /// name or a literal cannot follow a complete fragment of any kind, as in `m!(a b)`.
+    fn ends(&self, frag: Frag) -> bool {
+        if self.split {
+            return false;
+        }
+        let Some(t) = self.toks.get(self.i) else {
+            return true;
+        };
+        if name(t) || literal(t) {
+            return true;
+        }
+        let any = |ss: &[&str]| ss.iter().any(|s| t.is(s));
+        match frag {
+            // An operator cannot go on with a type, nor `+` with a path. A `<` that could open
+            // generic arguments was taken by the type, as rustc takes it.
+            Frag::Ty | Frag::Path => {
+                t.group('{').is_some()
+                    || t.group('[').is_some()
+                    || any(&[
+                        ",", ";", "=>", "=", "|", ":", ">", ">>", "as", "where", "-", "*", "/",
+                        "%", "^", "&", "&&", "||", "==", "!=", "<", "<<", ".", "..", "..=", "@",
+                        "#",
+                    ])
+                    || (frag == Frag::Path && t.is("+"))
+            }
+            Frag::Pat => any(&[",", "=>", "=", "if", "in", ":"]),
+            Frag::PatParam => any(&[",", "=>", "=", "if", "in", ":", "|"]),
+            _ => any(&[",", ";", "=>"]),
+        }
+    }
+
+    /// Closes a list of generic arguments, with a `>` or with the first half of a `>>`.
+    fn close(&mut self) -> Option<()> {
+        if self.split {
+            self.split = false;
+        } else if self.eat(">") {
+        } else if self.eat(">>") {
+            self.split = true;
+        } else {
+            return None;
+        }
+        Some(())
+    }
+
+    fn path(&mut self, style: Style) -> Option<()> {
+        self.eat("::");
+        self.segments(style)
+    }
+
+    /// The segments of a path, from its first name.
+    fn segments(&mut self, style: Style) -> Option<()> {
+        loop {
+            if !self.eat_if(segment) {
+                return None;
+            }
+            if style == Style::Type {
+                if self.is("<<") {
+                    // Generic arguments that start with a qualified path.
+                    return None;
+                } else if self.is("<") {
+                    self.generic_args()?;
+                } else if self.group(0, '(') {
+                    // `Fn(A, B) -> C`.
+                    self.i += 1;
+                    if self.eat("->") {
+                        self.ty(false)?;
+                    }
                 }
             }
-            // Depth in generic lists. In a type every `<` opens one. In an expression or a
-            // pattern, the `<` of a turbofish or of a qualified path where an operand or a
-            // subpattern starts does, and in an expression one in the type after `as`, and the
-            // lists nested in them. Another `<` is a comparison.
-            let mut depth = 0i32;
-            // In an expression, inside the type after `as`: rustc parses a type there, so a
-            // `<` opens generic arguments, as in `x as HashMap<K, V>`. `Some(true)` where the
-            // type needs more tokens, as after `as`, `&` or `::`, and `Some(false)` after a
-            // whole type, as after `u8`, `Vec<u8>` or `[u8; 4]`. See [`cast_step`].
-            let mut cast: Option<bool> = None;
-            // In an expression or a pattern, whether an operand or a subpattern starts here,
-            // where a `<` can only open a qualified path, as in `a + <HashMap<K, V>>::new()`
-            // or `A | <T as Tr<A, B>>::C`.
-            let mut operand = true;
-            while let Some(t) = toks.get(end) {
-                if depth == 0 && end > pos {
-                    let stop = t.text().is_some_and(|s| stops.contains(&s))
-                        || (ty
-                            && (t.group('{').is_some()
-                                || (t.group('[').is_some() && ends_type(&toks[end - 1]))));
-                    if stop {
-                        break;
-                    }
-                    if frag == Frag::Expr && t.is("|") {
-                        // A closure here, as in `f = |a, b| a`, cannot be told from `|` as
-                        // an operator.
-                        unsure.set(true);
+            if self.is("::") && self.is_at(1, "<") {
+                self.i += 1;
+                self.generic_args()?;
+            }
+            if !(self.is("::") && self.peek(1).is_some_and(segment)) {
+                return Some(());
+            }
+            self.i += 1;
+        }
+    }
+
+    fn generic_args(&mut self) -> Option<()> {
+        self.deeper(|r| {
+            if !r.eat("<") {
+                return None;
+            }
+            loop {
+                if r.is(">") || r.is(">>") {
+                    return r.close();
+                }
+                r.generic_arg()?;
+                if !r.eat(",") {
+                    return r.close();
+                }
+            }
+        })
+    }
+
+    fn generic_arg(&mut self) -> Option<()> {
+        let t = self.peek(0)?;
+        if lifetime(t) || literal(t) || t.group('{').is_some() {
+            self.i += 1;
+            return Some(());
+        }
+        if t.is("-") && self.peek(1).is_some_and(literal) {
+            self.i += 2;
+            return Some(());
+        }
+        if name(t) && self.is_at(1, "=") {
+            self.i += 2;
+            return self.ty(true);
+        }
+        if name(t) && self.is_at(1, ":") {
+            self.i += 2;
+            return self.bounds(true);
+        }
+        self.ty(true)
+    }
+
+    /// A type. With `plus`, a path type takes `+` and more bounds, as a bare trait object.
+    fn ty(&mut self, plus: bool) -> Option<()> {
+        self.deeper(|r| {
+            let t = r.peek(0)?;
+            match t {
+                Tt::Group {
+                    open: '(' | '[', ..
+                } => r.i += 1,
+                Tt::Group { .. } => return None,
+                _ if t.is("_") || t.is("!") => r.i += 1,
+                _ if t.is("&") || t.is("&&") => {
+                    r.i += 1;
+                    r.eat_if(lifetime);
+                    r.eat("mut");
+                    return r.ty(false);
+                }
+                _ if t.is("*") => {
+                    r.i += 1;
+                    if !(r.eat("const") || r.eat("mut")) {
                         return None;
                     }
-                    if frag == Frag::Expr && cast.is_none() && t.is("->") {
-                        // The return type of a closure, as in `|x| -> Pair<A, B> { x }`.
-                        end = closure_body_end(toks, end + 1, unsure)?;
-                        operand = false;
-                        continue;
-                    }
+                    return r.ty(false);
                 }
-                let prev = end.checked_sub(1).filter(|&p| p >= pos).map(|p| &toks[p]);
-                if frag == Frag::Expr && depth == 0 {
-                    cast = if t.is("as") {
-                        Some(true)
+                _ if t.is("<") => r.qualified(Style::Type)?,
+                _ if t.is("dyn") || t.is("impl") => {
+                    r.i += 1;
+                    return r.bounds(plus);
+                }
+                _ if t.is("for") => {
+                    // `for<'a> fn(&'a u8)` or `for<'a> Fn(&'a u8)`.
+                    r.i += 1;
+                    r.generic_args()?;
+                    return if r.is("fn") || r.is("unsafe") || r.is("extern") {
+                        r.ty(plus)
                     } else {
-                        cast.and_then(|more| cast_step(more, t, prev))
+                        r.bounds(plus)
                     };
                 }
-                let generic = ty
-                    || depth > 0
-                    || operand
-                    || prev.is_some_and(|p| p.is("::"))
-                    || cast.is_some();
-                let open = depth;
-                match t.text() {
-                    Some("<") if generic => depth += 1,
-                    Some("<<") if generic => depth += 2,
-                    Some(">" | ">=") if ty || depth > 0 => depth -= 1,
-                    Some(">>" | ">>=") if ty || depth > 0 => depth -= 2,
-                    _ => {}
-                }
-                if depth < 0 {
-                    break;
-                }
-                if !ty && depth == 0 {
-                    // A `>` that closes generic arguments ends an operand; an operator, or a
-                    // keyword such as `return`, starts one. A `&`, `*` or `!` of the type after
-                    // `as` is not an operator.
-                    operand = open == 0
-                        && cast.is_none()
-                        && t.text().is_some_and(|s| match frag {
-                            Frag::Expr => {
-                                starts_operand(s)
-                                    || (operand && continues_prefix(t, prev, toks.get(end + 1)))
-                            }
-                            _ => starts_subpattern(s),
+                _ if t.is("fn") || t.is("unsafe") || t.is("extern") => {
+                    r.eat("unsafe");
+                    if r.eat("extern") {
+                        r.eat_if(|t| {
+                            matches!(
+                                t,
+                                Tt::Leaf {
+                                    kind: SyntaxKind::STRING,
+                                    ..
+                                }
+                            )
                         });
+                    }
+                    if !(r.eat("fn") && r.group(0, '(')) {
+                        return None;
+                    }
+                    r.i += 1;
+                    if r.eat("->") {
+                        return r.ty(false);
+                    }
                 }
-                end += 1;
-            }
-            (end > pos).then_some(end - pos)
-        }
-    }
-}
-
-/// How many token trees a `stmt` fragment takes at `pos`. rustc reads a `let`, with a pattern,
-/// a type after `:` and an expression after `=`; an item, whose generics and final `;` belong
-/// to it; or an expression. Outer attributes come first.
-fn stmt_len(toks: &[Tt], pos: usize, unsure: &Cell<bool>) -> Option<usize> {
-    let mut i = pos;
-    while toks.get(i).is_some_and(|t| t.is("#"))
-        && toks.get(i + 1).is_some_and(|t| t.group('[').is_some())
-    {
-        i += 2;
-    }
-    let is = |j: usize, s: &str| toks.get(j).is_some_and(|t| t.is(s));
-    if is(i, "let") {
-        let mut j = i + 1;
-        j += fragment_len(Frag::LetPat, toks, j, unsure)?;
-        if is(j, ":") {
-            j += 1;
-            j += fragment_len(Frag::Ty, toks, j, unsure)?;
-        }
-        if is(j, "=") {
-            j += 1;
-            j += fragment_len(Frag::Expr, toks, j, unsure)?;
-        }
-        return Some(j - pos);
-    }
-    if let Some(kw) = item_keyword(toks, i) {
-        return item_end(toks, kw, unsure).map(|end| end - pos);
-    }
-    fragment_len(Frag::Expr, toks, i, unsure).map(|n| i + n - pos)
-}
-
-/// If an item starts at `i`, after its outer attributes, the position of its keyword, such as
-/// `fn` or `struct`, past the visibility and qualifiers. `None` for an expression, such as an
-/// `unsafe` or `const` block or a `static` closure.
-fn item_keyword(toks: &[Tt], i: usize) -> Option<usize> {
-    let is = |j: usize, s: &str| toks.get(j).is_some_and(|t| t.is(s));
-    let ident =
-        |j: usize| matches!(toks.get(j), Some(Tt::Leaf { kind, .. }) if *kind == SyntaxKind::IDENT);
-    let mut j = i;
-    if is(j, "pub") {
-        j += 1;
-        if toks.get(j).is_some_and(|t| t.group('(').is_some()) {
-            j += 1;
-        }
-    }
-    loop {
-        let t = toks.get(j)?;
-        match t.text()? {
-            "default" | "unsafe" | "async" | "safe" | "auto"
-                if toks.get(j + 1).is_some_and(|n| {
-                    n.group('{').is_none() && !n.is("move") && !n.is("|") && !n.is("||")
-                }) =>
-            {
-                j += 1
-            }
-            "const"
-                if !is(j + 1, "_")
-                    && !ident(j + 1)
-                    && toks.get(j + 1).is_some_and(|n| {
-                        n.group('{').is_none()
-                            && !n.is("|")
-                            && !n.is("||")
-                            && !n.is("move")
-                            && !n.is("async")
-                    }) =>
-            {
-                j += 1
-            }
-            "extern" => {
-                if matches!(toks.get(j + 1), Some(Tt::Leaf { kind, .. }) if kind.is_literal()) {
-                    j += 1;
+                _ if segment(t) || t.is("::") => {
+                    r.path(Style::Type)?;
+                    if r.is("!") && r.peek(1).is_some_and(|g| matches!(g, Tt::Group { .. })) {
+                        r.i += 2;
+                    } else if plus && r.eat("+") {
+                        return r.bounds(true);
+                    }
                 }
-                // An extern block, `extern crate` or `extern "abi" fn`.
-                return Some(j);
+                _ => return None,
             }
-            "fn" | "struct" | "enum" | "trait" | "impl" | "type" | "mod" | "use" => {
-                return Some(j);
+            Some(())
+        })
+    }
+
+    /// A qualified path, `<T as Tr>::Out` or `<T>::f`.
+    fn qualified(&mut self, style: Style) -> Option<()> {
+        if !self.eat("<") {
+            return None;
+        }
+        self.ty(true)?;
+        if self.eat("as") {
+            self.path(Style::Type)?;
+        }
+        self.close()?;
+        if !self.eat("::") {
+            return None;
+        }
+        self.segments(style)
+    }
+
+    /// Bounds after `dyn` or `impl`, or after `:` in generic arguments.
+    fn bounds(&mut self, plus: bool) -> Option<()> {
+        loop {
+            if !self.eat_if(lifetime) {
+                self.eat("?");
+                if self.eat("for") {
+                    self.generic_args()?;
+                }
+                self.path(Style::Type)?;
             }
-            "const" | "static" if is(j + 1, "_") || is(j + 1, "mut") || ident(j + 1) => {
-                return Some(j);
+            if !self.is("+") {
+                return Some(());
             }
-            "union" | "macro" if ident(j + 1) => return Some(j),
-            "macro_rules" if is(j + 1, "!") => return Some(j),
+            if !plus {
+                // rustc rejects `&dyn A + B`.
+                return None;
+            }
+            self.i += 1;
+        }
+    }
+
+    /// An expression. With `no_struct`, as in the condition of an `if` or the scrutinee of a
+    /// `match`, a path followed by `{` ends before the `{`.
+    fn expr(&mut self, no_struct: bool) -> Option<()> {
+        self.deeper(|r| {
+            // A range was read. rustc ends the operator loop of the level it parses a range
+            // on, so whether an assignment or another range after it goes on depends on the
+            // nesting of operators, which the reader does not follow.
+            let mut ranged = false;
+            loop {
+                if r.is("..") || r.is("..=") {
+                    r.i += 1;
+                    ranged = true;
+                    if r.at_stop() {
+                        return Some(());
+                    }
+                }
+                r.operand(no_struct)?;
+                // A `<` after the type is an operator, as in `x as Vec<u8> < y`: a `<` that
+                // can open generic arguments of the type's last segment, as in
+                // `x as u8 < y`, was taken by the type, as rustc takes it.
+                while r.eat("as") {
+                    r.ty(false)?;
+                }
+                let Some(t) = r.peek(0) else {
+                    return Some(());
+                };
+                let range = t.is("..") || t.is("..=");
+                if ranged && (range || assignment(t)) {
+                    return None;
+                }
+                if binary(t) {
+                    r.i += 1;
+                } else if !range {
+                    // An infix range is read at the top of the loop, as a prefix one.
+                    return Some(());
+                }
+            }
+        })
+    }
+
+    /// At the end of the tokens, or at a `,`, `;` or `=>`, which no operand starts with.
+    fn at_stop(&self) -> bool {
+        !self.split
+            && self
+                .peek(0)
+                .is_none_or(|t| [",", ";", "=>"].iter().any(|s| t.is(s)))
+    }
+
+    /// An operand: prefix operators, a primary expression and its postfix operators. A
+    /// closure without a return type is a prefix here: its body is the rest of the expression,
+    /// so it ends where the expression ends.
+    fn operand(&mut self, no_struct: bool) -> Option<()> {
+        loop {
+            let t = self.peek(0)?;
+            if t.is("-") || t.is("!") || t.is("*") {
+                self.i += 1;
+            } else if t.is("&") || t.is("&&") {
+                self.i += 1;
+                // `&raw const x` and `&raw mut x`, where `raw` is a keyword only before
+                // `const` or `mut`.
+                if self.is("raw") && (self.is_at(1, "const") || self.is_at(1, "mut")) {
+                    self.i += 2;
+                } else {
+                    self.eat("mut");
+                }
+            } else if t.is("move") && (self.is_at(1, "|") || self.is_at(1, "||")) {
+                self.i += 1;
+            } else if t.is("|") || t.is("||") {
+                self.i += 1;
+                if t.is("|") {
+                    self.closure_params()?;
+                }
+                if self.eat("->") {
+                    // With a return type, the body is a block.
+                    self.ty(true)?;
+                    if !self.group(0, '{') {
+                        return None;
+                    }
+                    self.i += 1;
+                    return Some(());
+                }
+            } else {
+                break;
+            }
+        }
+        let t = self.peek(0)?;
+        match t {
+            Tt::Group { .. } => self.i += 1,
+            _ if literal(t) => self.i += 1,
+            _ if segment(t) || t.is("::") => {
+                self.path(Style::Expr)?;
+                if self.is("!") && self.peek(1).is_some_and(|g| matches!(g, Tt::Group { .. })) {
+                    self.i += 2;
+                } else if !no_struct && self.group(0, '{') {
+                    self.i += 1;
+                }
+            }
+            _ if t.is("<") => self.qualified(Style::Expr)?,
+            _ if (t.is("unsafe") || t.is("loop")) && self.group(1, '{') => self.i += 2,
+            _ if t.is("if") => self.if_expr()?,
+            _ if t.is("match") => {
+                self.i += 1;
+                self.expr(true)?;
+                if !self.group(0, '{') {
+                    return None;
+                }
+                self.i += 1;
+            }
             _ => return None,
         }
-    }
-}
-
-/// The end of the item whose keyword is at `kw`: after the first `{` group outside generic
-/// arguments for an item with a body, or after its `;`. The expression of a `const` or
-/// `static` is read as an `expr`. `None`, with `unsure` set, if the item does not end there,
-/// which rustc rejects.
-fn item_end(toks: &[Tt], kw: usize, unsure: &Cell<bool>) -> Option<usize> {
-    let word = toks[kw].text().unwrap_or_default();
-    // `use a::{b, c};` and `extern crate a;` end at their `;`, not at a group.
-    let braced = !matches!(word, "use" | "type" | "const" | "static")
-        && !toks.get(kw + 1).is_some_and(|t| t.is("crate"));
-    let mut depth = 0i32;
-    let mut j = kw + 1;
-    while let Some(t) = toks.get(j) {
-        if depth == 0 {
-            if braced && t.group('{').is_some() {
-                return Some(j + 1);
-            }
-            match t.text() {
-                Some(";") => return Some(j + 1),
-                Some("=") if matches!(word, "const" | "static") => {
-                    let e = j + 1 + fragment_len(Frag::Expr, toks, j + 1, unsure)?;
-                    if toks.get(e).is_some_and(|t| t.is(";")) {
-                        return Some(e + 1);
+        loop {
+            let Some(t) = self.peek(0) else {
+                return Some(());
+            };
+            if t.group('(').is_some() || t.group('[').is_some() || t.is("?") {
+                self.i += 1;
+            } else if t.is(".") {
+                let field = self.peek(1)?;
+                if name(field) {
+                    self.i += 2;
+                    if self.is("::") && self.is_at(1, "<") {
+                        self.i += 1;
+                        self.generic_args()?;
                     }
-                    break;
+                } else if field.is("await")
+                    || matches!(
+                        field,
+                        Tt::Leaf {
+                            kind: SyntaxKind::INT_NUMBER | SyntaxKind::FLOAT_NUMBER,
+                            ..
+                        }
+                    )
+                {
+                    self.i += 2;
+                } else {
+                    return None;
                 }
-                Some("," | "=>") => break,
-                _ => {}
+            } else {
+                return Some(());
             }
         }
-        match t.text() {
-            Some("<") => depth += 1,
-            Some("<<") => depth += 2,
-            Some(">" | ">=") => depth -= 1,
-            Some(">>" | ">>=") => depth -= 2,
-            _ => {}
-        }
-        if depth < 0 {
-            break;
-        }
-        j += 1;
     }
-    unsure.set(true);
-    None
-}
 
-/// Where the block after the `->` of a closure ends. rustc reads a type there, so every `<`
-/// opens generic arguments, and then a block, the first `{` group outside them. `None`, with
-/// `unsure` set, if no block comes first, which rustc rejects.
-fn closure_body_end(toks: &[Tt], from: usize, unsure: &Cell<bool>) -> Option<usize> {
-    let mut depth = 0i32;
-    for (i, t) in toks.iter().enumerate().skip(from) {
-        if depth == 0 && i > from && t.group('{').is_some() {
-            return Some(i + 1);
-        }
-        match t.text() {
-            Some("<") => depth += 1,
-            Some("<<") => depth += 2,
-            Some(">" | ">=") => depth -= 1,
-            Some(">>" | ">>=") => depth -= 2,
-            Some("," | ";" | "=>") if depth == 0 => break,
-            _ => {}
-        }
-        if depth < 0 {
-            break;
+    /// `if cond { .. }`, with `else if` and `else` parts.
+    fn if_expr(&mut self) -> Option<()> {
+        loop {
+            self.i += 1;
+            if self.is("let") {
+                return None;
+            }
+            self.expr(true)?;
+            if !self.group(0, '{') {
+                return None;
+            }
+            self.i += 1;
+            if !self.eat("else") {
+                return Some(());
+            }
+            if !self.is("if") {
+                if !self.group(0, '{') {
+                    return None;
+                }
+                self.i += 1;
+                return Some(());
+            }
         }
     }
-    unsure.set(true);
-    None
-}
 
-/// Whether a subpattern follows the token `s` in a pattern, as after `|`, `@` or `..=`.
-fn starts_subpattern(s: &str) -> bool {
-    matches!(
-        s,
-        "|" | "@" | "&" | "&&" | ".." | "..=" | "..." | "mut" | "ref" | "box"
-    )
-}
-
-/// Whether an operand of an expression follows the token `s`: an operator or a keyword that
-/// takes an expression.
-fn starts_operand(s: &str) -> bool {
-    matches!(
-        s,
-        "+" | "-"
-            | "*"
-            | "/"
-            | "%"
-            | "^"
-            | "!"
-            | "&"
-            | "|"
-            | "&&"
-            | "||"
-            | "=="
-            | "!="
-            | "<"
-            | ">"
-            | "<="
-            | ">="
-            | "<<"
-            | ">>"
-            | "="
-            | "+="
-            | "-="
-            | "*="
-            | "/="
-            | "%="
-            | "^="
-            | "&="
-            | "|="
-            | "<<="
-            | ">>="
-            | ".."
-            | "..="
-            | "return"
-            | "break"
-            | "if"
-            | "while"
-            | "match"
-            | "in"
-            | "let"
-            | "else"
-            | "yield"
-    )
-}
-
-/// Whether `t` continues a prefix after which an operand still starts: the `mut` of `&mut`,
-/// the `raw` and `const` or `mut` of `&raw const` and `&raw mut`, and the label of
-/// `break 'a`. A `<` after them opens a qualified path, as in `&mut <T as Tr<A, B>>::C`.
-fn continues_prefix(t: &Tt, prev: Option<&Tt>, next: Option<&Tt>) -> bool {
-    let after = |ss: &[&str]| prev.is_some_and(|p| ss.iter().any(|s| p.is(s)));
-    match t {
-        Tt::Leaf { text, kind, .. } => match text.as_str() {
-            "mut" => after(&["&", "&&", "raw"]),
-            "const" => after(&["raw"]),
-            "raw" => after(&["&", "&&"]) && next.is_some_and(|n| n.is("const") || n.is("mut")),
-            _ => *kind == SyntaxKind::LIFETIME_IDENT && after(&["break"]),
-        },
-        Tt::Group { .. } => false,
-    }
-}
-
-/// The state of the type after `as` in an expression once it takes `t` (which follows
-/// `prev`), or `None` if `t` ends it. `more` says whether the type needs more tokens, as after
-/// `as`, `&`, `*const`, `dyn` or `::`; then a prefix, a path segment, a group, `!` or the `<`
-/// of a qualified path can come. After a whole type, as after `u8`, `Vec<u8>` or `[u8; 4]`,
-/// only `::`, the generic arguments or `(..)` of a path segment, and the `->` after `(..)`
-/// continue it, as in `foo::Bar<A>::Out` or `fn(A) -> B`. So in `x as u8 & y < z` the `&` is
-/// an operator and the `<` a comparison.
-fn cast_step(more: bool, t: &Tt, prev: Option<&Tt>) -> Option<bool> {
-    let segment = |p: Option<&Tt>| {
-        matches!(p, Some(Tt::Leaf { kind, .. }) if *kind == SyntaxKind::IDENT)
-            || p.is_some_and(|p| ["Self", "self", "super", "crate"].iter().any(|s| p.is(s)))
-    };
-    match t {
-        Tt::Group { open, .. } => match open {
-            '(' | '[' if more => Some(false),
-            // `Fn(A) -> B`.
-            '(' if segment(prev) => Some(false),
-            _ => None,
-        },
-        Tt::Leaf { text, kind, .. } if more => match text.as_str() {
-            "&" | "&&" | "*" | "mut" | "const" | "dyn" | "impl" | "unsafe" | "extern" | "fn"
-            | "for" | "::" => Some(true),
-            // `for<'a> fn(&'a u8)`: a type still follows the lifetimes.
-            "<" | "<<" if prev.is_some_and(|p| p.is("for")) => Some(true),
-            // A qualified path, `<T as Tr>::Out`.
-            "<" | "<<" => Some(false),
-            "!" | "_" | "Self" | "self" | "super" | "crate" => Some(false),
-            _ => match kind {
-                SyntaxKind::IDENT => Some(false),
-                SyntaxKind::LIFETIME_IDENT | SyntaxKind::STRING => Some(true),
-                _ => None,
-            },
-        },
-        Tt::Leaf { text, .. } => match text.as_str() {
-            "::" => Some(true),
-            "<" | "<<" if segment(prev) => Some(false),
-            "->" if prev.is_some_and(|p| p.group('(').is_some()) => Some(true),
-            _ => None,
-        },
-    }
-}
-
-/// Whether a type can end with `t`, so that a `[` group after it is not part of the type, as
-/// it is in `&[u8]` or `&'a mut [u8]`.
-fn ends_type(t: &Tt) -> bool {
-    match t {
-        Tt::Group { open, .. } => matches!(open, '(' | '['),
-        Tt::Leaf { text, kind, .. } => {
-            matches!(
-                kind,
-                SyntaxKind::IDENT | SyntaxKind::SELF_TYPE_KW | SyntaxKind::UNDERSCORE
-            ) || matches!(text.as_str(), ">" | ">>" | "!")
+    /// The parameters of a closure, after its first `|` and through its last.
+    fn closure_params(&mut self) -> Option<()> {
+        loop {
+            if self.eat("|") {
+                return Some(());
+            }
+            self.pat_single()?;
+            if self.eat(":") {
+                self.ty(true)?;
+            }
+            if self.eat("|") {
+                return Some(());
+            }
+            if !self.eat(",") {
+                return None;
+            }
         }
+    }
+
+    /// A `pat`, or with `param` a `pat_param`, which ends at a `|`.
+    fn pat(&mut self, param: bool) -> Option<()> {
+        self.pat_single()?;
+        // In edition 2021 a `pat` takes `A | B`, in 2018 it ends at the `|`.
+        if !param && self.is("|") {
+            return None;
+        }
+        Some(())
+    }
+
+    /// A pattern without alternatives at its top.
+    fn pat_single(&mut self) -> Option<()> {
+        self.deeper(|r| {
+            let t = r.peek(0)?;
+            match t {
+                Tt::Group {
+                    open: '(' | '[', ..
+                } => r.i += 1,
+                Tt::Group { .. } => return None,
+                _ if t.is("_") => r.i += 1,
+                _ if t.is("&") || t.is("&&") => {
+                    r.i += 1;
+                    r.eat("mut");
+                    return r.pat_single();
+                }
+                _ if t.is("ref") || t.is("mut") => {
+                    r.i += 1;
+                    if t.is("ref") {
+                        r.eat("mut");
+                    }
+                    if !r.eat_if(name) {
+                        return None;
+                    }
+                    if r.eat("@") {
+                        return r.pat_single();
+                    }
+                }
+                _ if literal(t) => r.i += 1,
+                _ if t.is("-") && r.peek(1).is_some_and(literal) => r.i += 2,
+                _ if segment(t) || t.is("::") || t.is("<") => {
+                    let start = r.i;
+                    if t.is("<") {
+                        r.qualified(Style::Expr)?;
+                    } else {
+                        r.path(Style::Expr)?;
+                    }
+                    if r.group(0, '(') || r.group(0, '{') {
+                        r.i += 1;
+                    } else if r.is("!") && r.peek(1).is_some_and(|g| matches!(g, Tt::Group { .. }))
+                    {
+                        r.i += 2;
+                    } else if r.i == start + 1 && name(t) && r.eat("@") {
+                        return r.pat_single();
+                    }
+                }
+                _ => return None,
+            }
+            // A range pattern, which this module does not read.
+            if r.is("..") || r.is("..=") || r.is("...") {
+                return None;
+            }
+            Some(())
+        })
+    }
+
+    /// A statement: a `let`, or an expression that starts with a name, a literal, a prefix
+    /// operator, `(` or `[`. A statement that starts with a block, a keyword, an item, an
+    /// attribute, a struct literal or a braced macro call ends where rustc ends statements,
+    /// which this module does not follow.
+    fn stmt(&mut self) -> Option<()> {
+        let t = self.peek(0)?;
+        if t.is("let") {
+            self.i += 1;
+            self.pat_single()?;
+            if self.eat(":") {
+                self.ty(true)?;
+            }
+            if self.eat("=") {
+                self.expr(false)?;
+                if self.eat("else") {
+                    if !self.group(0, '{') {
+                        return None;
+                    }
+                    self.i += 1;
+                }
+            }
+            return Some(());
+        }
+        match t {
+            Tt::Group {
+                open: '(' | '[', ..
+            } => {}
+            Tt::Group { .. } => return None,
+            _ if literal(t) || ["-", "!", "*", "&", "&&"].iter().any(|s| t.is(s)) => {}
+            _ if segment(t) || t.is("::") => {
+                let mut r = Reader {
+                    toks: self.toks,
+                    i: self.i,
+                    split: false,
+                    depth: self.depth,
+                };
+                r.path(Style::Expr)?;
+                if r.group(0, '{') || (r.is("!") && r.group(1, '{')) {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+        self.expr(false)
     }
 }
 

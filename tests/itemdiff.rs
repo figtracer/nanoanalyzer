@@ -628,10 +628,10 @@ fn a_fragment_cut_short_does_not_select_a_later_rule() {
         assert_eq!(generated(&format!("{rules}{call}\n")), ["One"], "{call}");
     }
     assert_eq!(generated(&format!("{rules}m!(a, b);\n")), ["Two"]);
-    // A closure that does not start the fragment cannot be told from `|` as an operator, so
-    // the call is not expanded rather than expanded by the wrong rule.
+    // A `|` where an operand starts opens a closure, and after an operand it is an operator,
+    // as rustc 1.98 reads them.
     assert_eq!(
-        generated(&format!("{rules}m!(f = |a, b| a);\n")),
+        check_rules(rules, &["f = |a, b| a"], &["f = |a, b| a, c", "a | b, c"]),
         Vec::<String>::new()
     );
 }
@@ -643,62 +643,71 @@ fn generic_arguments_of_a_cast_or_a_qualified_path_do_not_end_an_expr_or_a_pat()
     // `$e:expr`: each call below defines `One`, as checked with rustc 1.98.
     let rules = "macro_rules! m {\n    ($e:expr) => { pub struct One; };\n    \
                  ($a:expr, $b:expr) => { pub struct Two; };\n}\n";
-    for call in [
-        "m!(x as HashMap<K, V>);",
-        "m!(&x as &dyn Tr<A, B>);",
-        "m!(x as Result<u8, E>);",
-        "m!(x as <T as Tr<A, B>>::Out);",
-        "m!(x as foo::Bar<A, B>::Out);",
-        "m!(x as *const Pair<A, B>);",
-        "m!(x as fn(A, B) -> Pair<C, D>);",
-        "m!(a + <HashMap<K, V>>::new());",
-        "m!(a * <T as Tr<A, B>>::f());",
-        "m!(!<T as Tr<A, B>>::C);",
-    ] {
-        assert_eq!(generated(&format!("{rules}{call}\n")), ["One"], "{call}");
-    }
+    let one = [
+        "x as HashMap<K, V>",
+        "&x as &dyn Tr<A, B>",
+        "x as Result<u8, E>",
+        "x as <T as Tr<A, B>>::Out",
+        "x as foo::Bar<A, B>::Out",
+        "x as *const Pair<A, B>",
+        "x as fn(A, B) -> Pair<C, D>",
+        "a + <HashMap<K, V>>::new()",
+        "a * <T as Tr<A, B>>::f()",
+        "!<T as Tr<A, B>>::C",
+    ];
     // The type ends where rustc ends it, and these define `Two`.
-    for call in [
-        "m!(x as u8 + y < z, w);",
-        "m!(x as Vec<u8>, y);",
-        "m!(x as u8, y);",
-        "m!(x as u64 > y, z);",
-        "m!(x as Box<T> << y, z);",
-        "m!(f::<A>() < b, c > d);",
-        "m!(a < b, c > d);",
-    ] {
-        assert_eq!(generated(&format!("{rules}{call}\n")), ["Two"], "{call}");
-    }
+    let two = [
+        "x as u8 + y < z, w",
+        "x as Vec<u8>, y",
+        "x as u8, y",
+        "x as u64 > y, z",
+        "x as Box<T> << y, z",
+        "f::<A>() < b, c > d",
+        "a < b, c > d",
+    ];
+    assert_eq!(check_rules(rules, &one, &two), Vec::<String>::new());
 
-    // The same in patterns, where a subpattern starts after `|`, `@`, `&` or `..=`.
+    // The same in patterns, where a subpattern starts after `|`, `@`, `&` or `..=`. A `|`
+    // ends a `pat` before edition 2021 and a range pattern is not read, so those calls are
+    // not expanded.
     let rules = "macro_rules! m {\n    ($p:pat) => { pub struct One; };\n    \
                  ($a:pat, $b:pat) => { pub struct Two; };\n}\n";
-    for call in [
-        "m!(A | <T as Tr<A, B>>::C);",
-        "m!(x @ <T as Tr<A, B>>::C);",
-        "m!(&<T as Tr<A, B>>::C);",
-        "m!(0..=<T as Tr<A, B>>::MAX);",
-        "m!(<HashMap<K, V>>::C | A);",
-    ] {
-        assert_eq!(generated(&format!("{rules}{call}\n")), ["One"], "{call}");
-    }
-    for call in ["m!(A, B);", "m!(A | <T>::C, B);"] {
-        assert_eq!(generated(&format!("{rules}{call}\n")), ["Two"], "{call}");
-    }
+    let one = [
+        "A | <T as Tr<A, B>>::C",
+        "x @ <T as Tr<A, B>>::C",
+        "&<T as Tr<A, B>>::C",
+        "0..=<T as Tr<A, B>>::MAX",
+        "<HashMap<K, V>>::C | A",
+    ];
+    let two = ["A, B", "A | <T>::C, B"];
+    assert_eq!(
+        check_rules(rules, &one, &two),
+        [
+            "A | <T as Tr<A, B>>::C",
+            "0..=<T as Tr<A, B>>::MAX",
+            "<HashMap<K, V>>::C | A",
+            "A | <T>::C, B"
+        ]
+    );
 }
 
 /// Expands `m!(call)` for each call under `rules`, which define `One` for one fragment and
-/// `Two` for two, and checks the rule that each call takes.
-fn check_rules(rules: &str, one: &[&str], two: &[&str]) {
+/// `Two` for two. Each call in `one` must define `One`, as with rustc, or nothing, and each in
+/// `two` `Two` or nothing: a call is not expanded where the expander cannot tell for certain
+/// where a fragment ends. Returns the calls that are not expanded.
+fn check_rules(rules: &str, one: &[&str], two: &[&str]) -> Vec<String> {
+    let mut declined = Vec::new();
     for (calls, want) in [(one, "One"), (two, "Two")] {
         for call in calls {
-            assert_eq!(
-                generated(&format!("{rules}m!({call});\n")),
-                [want],
-                "m!({call})"
-            );
+            let got = generated(&format!("{rules}m!({call});\n"));
+            if got.is_empty() {
+                declined.push(call.to_string());
+            } else {
+                assert_eq!(got, [want], "m!({call})");
+            }
         }
     }
+    declined
 }
 
 /// Expands `m!(call)` for each case under `rules`, whose first rule defines `One` and whose
@@ -827,7 +836,8 @@ fn a_fragment_ends_where_rustc_ends_it_or_the_call_is_not_expanded() {
 #[test]
 fn the_return_type_of_a_closure_does_not_end_an_expr() {
     // A closure with a return type has a type after `->`, then a block, so a `<` there opens
-    // generic arguments. Each rule below is the one rustc 1.98 takes.
+    // generic arguments. Each rule below is the one rustc 1.98 takes. An `async` closure is
+    // not expanded, since `async` is a name before edition 2018.
     let rules = "macro_rules! m {\n    ($e:expr) => { pub struct One; };\n    \
                  ($a:expr, $b:expr) => { pub struct Two; };\n}\n";
     let one = [
@@ -850,13 +860,17 @@ fn the_return_type_of_a_closure_does_not_end_an_expr() {
         "|x| -> Vec<u8> { x }, y",
         "|| -> u8 { x } < y, z",
     ];
-    check_rules(rules, &one, &two);
+    assert_eq!(
+        check_rules(rules, &one, &two),
+        ["async move || -> Pair<A, B> { x }"]
+    );
 }
 
 #[test]
 fn a_qualified_path_after_a_mut_borrow_a_raw_borrow_or_a_label_does_not_end_an_expr() {
     // An operand still starts after `&mut`, `&raw const`, `&raw mut` and `break 'a`, so a `<`
-    // there opens a qualified path. Each rule below is the one rustc 1.98 takes.
+    // there opens a qualified path. Each rule below is the one rustc 1.98 takes. A `break`
+    // is not read, so that call is not expanded.
     let rules = "macro_rules! m {\n    ($e:expr) => { pub struct One; };\n    \
                  ($a:expr, $b:expr) => { pub struct Two; };\n}\n";
     let one = [
@@ -871,14 +885,18 @@ fn a_qualified_path_after_a_mut_borrow_a_raw_borrow_or_a_label_does_not_end_an_e
         "x as u8 == &mut <T as Tr<A, B>>::C",
     ];
     let two = ["&raw < y, z", "&raw, z", "&mut raw < y, z", "&mut x < y, z"];
-    check_rules(rules, &one, &two);
+    assert_eq!(
+        check_rules(rules, &one, &two),
+        ["break 'a <T as Tr<A, B>>::C"]
+    );
 }
 
 #[test]
 fn a_stmt_fragment_reads_let_types_and_items_as_rustc_does() {
     // A `stmt` is a `let`, whose type after `:` has generic arguments, an item, whose
     // generics and `;` belong to it, or an expression. Each rule below is the one rustc 1.98
-    // takes.
+    // takes. A statement with an attribute, an item or one that starts with a keyword or a
+    // block is not read, so those calls are not expanded.
     let rules = "macro_rules! m {\n    ($s:stmt) => { pub struct One; };\n    \
                  ($a:stmt, $b:stmt) => { pub struct Two; };\n}\n";
     let one = [
@@ -930,7 +948,40 @@ fn a_stmt_fragment_reads_let_types_and_items_as_rustc_does() {
         "x < y, z",
         "unsafe { a < b }, c",
     ];
-    check_rules(rules, &one, &two);
+    assert_eq!(
+        check_rules(rules, &one, &two),
+        [
+            "#[cfg(x)] let x: Pair<A, B> = y",
+            "fn f<A, B>() {}",
+            "pub fn f<A, B>() {}",
+            "#[cfg(x)] fn f<A, B>() {}",
+            "fn f() -> Pair<A, B> {}",
+            "fn f() where A: Tr<B, C> {}",
+            "const fn f<A, B>() {}",
+            "async fn f<A, B>() {}",
+            "unsafe fn f<A, B>() {}",
+            "extern \"C\" fn f<A, B>() {}",
+            "trait T<A, B> {}",
+            "trait T: Tr<A, B> {}",
+            "enum E<A, B> { X }",
+            "union U<A, B> { a: A }",
+            "impl<A, B> Tr for S<A, B> {}",
+            "struct S<A, B>(A, B);",
+            "struct S;",
+            "type X = Pair<A, B>;",
+            "type X<A, B> where A: Tr = Pair<A, B>;",
+            "const C: Pair<A, B> = x;",
+            "const C: u8 = a < b;",
+            "static C: u8 = a < b;",
+            "use a::{b, c};",
+            "extern crate a;",
+            "mod q {}",
+            "const { a < b }",
+            "fn f<A, B>() {}, x",
+            "impl<A, B> Tr for S<A, B> {}, x",
+            "unsafe { a < b }, c"
+        ]
+    );
 }
 
 #[test]
@@ -970,7 +1021,7 @@ fn the_type_after_as_ends_at_an_operator_after_a_whole_type() {
         "x as Box<T> < y, z",
         "x as Vec<u8> << y, z",
     ];
-    check_rules(rules, &one, &two);
+    assert_eq!(check_rules(rules, &one, &two), Vec::<String>::new());
 }
 
 #[test]
