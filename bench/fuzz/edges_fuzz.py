@@ -2,15 +2,17 @@
 """Differential fuzzer of resolved edges against rustc.
 
 Each seed gives a small crate: modules, imports, structs, traits, impls (inherent, for a
-reference, for a box, blanket, `Deref`) and calls. Every function that a call can reach is
+reference, for a box, blanket, for some arguments of a generic type, `Deref`, `Iterator`),
+macros, and calls (methods, paths, in closures, patterns, loops and macro arguments). Every function that a call can reach is
 `#[deprecated(note = "Dn")]`, so rustc names the function that it picked at each call. A
 certain answer of `nanoanalyzer edges` (resolved, dispatch or external) that differs from it
 is wrong.
 
     edges_fuzz.py --bin target/release/nanoanalyzer --seeds 0:200 --jobs 2 --out DIR
 
-Statements that rustc rejects are dropped, and the crate is checked again. Prints totals and
-one line per wrong answer; writes each wrong case to DIR/<seed>.rs.
+Statements, imports, derives and impls that rustc rejects are dropped, and the crate is
+checked again. Prints totals and one line per wrong answer; writes each wrong case to
+DIR/<seed>.rs. Exit code 1 if any answer is wrong.
 """
 import argparse
 import concurrent.futures
@@ -117,6 +119,17 @@ def generate(seed):
                     body = f"self.{rng.choice(METHODS)}(); 1" if rng.random() < 0.3 else "1"
                     c.impl_of[c.emit(f"    fn {name}({slf}) -> u8{where} {{ {body} }}")] = line
             c.emit("}")
+    # A generic wrapper: an impl for every argument, and one for some.
+    c.emit("pub struct W<Q>(pub Q);")
+    c.emit("impl<Q> W<Q> {")
+    for name in rng.sample(METHODS, rng.randint(1, 2)):
+        c.dep(f"pub fn {name}({rng.choice(SELVES)}) -> u8 {{ 0 }}")
+    c.emit("}")
+    w_arg = rng.choice(names)
+    c.emit(f"impl W<{w_arg}> {{")
+    for name in rng.sample(METHODS, rng.randint(1, 2)):
+        c.dep(f"pub fn {name}({rng.choice(SELVES)}) -> u8 {{ 0 }}")
+    c.emit("}")
     # Deref of a tuple struct to what it holds, and an iterator.
     for s, inner in structs.items():
         if inner != "unit" and rng.random() < 0.5:
@@ -140,7 +153,8 @@ def generate(seed):
         c.dep(f"pub fn {f}() -> {r} {{ {ctor(r, structs)} }}")
     c.emit("macro_rules! same { ($e:expr) => { $e }; }")
     r = rng.choice(names)
-    c.emit(f"macro_rules! beside {{ ($e:expr) => {{ fn {rng.choice(FREE)}() -> {r} {{ {ctor(r, structs)} }} "
+    c.beside = rng.choice(FREE)
+    c.emit(f"macro_rules! beside {{ ($e:expr) => {{ fn {c.beside}() -> {r} {{ {ctor(r, structs)} }} "
            "let _ = $e; }; }")
     for k in range(rng.randint(2, 4)):
         callers(c, k, names, traits, structs, mods)
@@ -164,7 +178,16 @@ def callers(c, k, names, traits, structs, mods):
            f"o: Option<{s[4]}>, v: Vec<{s[0]}>, x: X) {{")
     recvs = ["a", "b", "c", "d", "x", "(&a)", "(&&a)", "*b", "*d", "o.unwrap()", "v[0]", "&v[0]",
              f"{rng.choice(names)}::new()", "Box::new(a)", f"{rng.choice(FREE)}()",
-             f"{m}::{rng.choice(c.free[m])}()", "a.0", "b.0", "d.0"]
+             f"{m}::{rng.choice(c.free[m])}()", "a.0", "b.0", "d.0", "(&mut a)", "W(a)", "W(&a)",
+             f"W({rng.choice(names)}::new())"]
+    tr = rng.choice(list(traits))
+    paths = [f"{tr}::{rng.choice(METHODS)}(&a)", f"{rng.choice(names)}::{rng.choice(METHODS)}(&a)",
+             f"<{s[0]} as {tr}>::{rng.choice(METHODS)}(a)", f"{rng.choice(names)}::{rng.choice(METHODS)}(a)",
+             f"X::{rng.choice(METHODS)}(&x)"]
+    # The names of local functions: each declared once, and not the one of `beside!`.
+    local = [f for f in FREE if f != c.beside]
+    rng.shuffle(local)
+    besides = False
     for _ in range(rng.randint(8, 16)):
         r = rng.choice(recvs)
         call = f"{r}.{rng.choice(METHODS)}()"
@@ -172,6 +195,13 @@ def callers(c, k, names, traits, structs, mods):
             call += f".{rng.choice(METHODS)}()"
         stmt = f"{call};"
         roll = rng.random()
+        if rng.random() < 0.15:
+            stmt = f"{rng.choice(paths)};"
+        elif rng.random() < 0.05:
+            stmt = f"use {m}::{rng.choice(c.free[m])};"
+        elif rng.random() < 0.05 and local:
+            r2 = rng.choice(names)
+            stmt = f"fn {local.pop()}() -> {r2} {{ {ctor(r2, structs)} }} // stmt"
         m2 = rng.choice(METHODS)
         if roll < 0.08:
             stmt = f"match o {{ Some(z) => {{ z.{m2}(); }} None => {{}} }}"
@@ -183,7 +213,8 @@ def callers(c, k, names, traits, structs, mods):
             stmt = f"let k = |z: {rng.choice(names)}| z.{m2}(); "
         elif roll < 0.32:
             stmt = f"same!({call});"
-        elif roll < 0.36:
+        elif roll < 0.36 and not besides:
+            besides = True
             stmt = f"beside!({rng.choice(FREE)}().{m2}());"
         if rng.random() < 0.15:
             f = rng.choice(FREE)
@@ -200,7 +231,10 @@ def prune(lines, e):
     """Blanks the code that holds line `e`; false if it is not a statement, an import, a
     derive or an impl."""
     text = lines[e - 1]
-    if text.startswith("    ") and "fn " not in text or text.lstrip().startswith("use "):
+    if not text:
+        return True
+    stmt = text.startswith("    ") and ("fn " not in text or text.endswith("// stmt"))
+    if stmt or text.lstrip().startswith("use "):
         lines[e - 1] = ""
         return True
     if text.startswith("#[derive"):
@@ -209,7 +243,8 @@ def prune(lines, e):
     # The impl around the line: one line, or from `impl .. {` to `}`.
     start = e
     while not lines[start - 1].startswith("impl"):
-        if start == 1 or lines[start - 1] == "}" or lines[start - 1].startswith(("pub ", "#")):
+        above = lines[start - 1]
+        if start == 1 or above == "}" or start < e and above.startswith(("pub ", "#")):
             return False
         start -= 1
     end = start
@@ -250,17 +285,19 @@ def case(args, seed):
         os.makedirs(f"{d}/r/src")
         open(f"{d}/r/Cargo.toml", "w").write('[package]\nname = "k"\nedition = "2021"\n')
         lines = list(c.lines)
-        for _ in range(5):
+        for _ in range(10):
             open(f"{d}/r/src/lib.rs", "w").write("\n".join(lines) + "\n")
             truth, errors, rc = rustc_truth(f"{d}/r/src/lib.rs", f"{d}/out.rmeta", args.timeout)
             if rc == 0:
                 break
             # Drop what rustc rejects: a statement, an import, a derive or an impl. Lines stay
             # where they are.
-            if 0 in errors or not errors or not all(prune(lines, e) for e in errors):
-                return {"seed": seed, "valid": False}
+            kept = [e for e in sorted(errors) if e == 0 or not prune(lines, e)]
+            if kept or not errors:
+                why = lines[kept[0] - 1].strip()[:30] if kept and kept[0] else "no line"
+                return {"seed": seed, "valid": False, "why": why}
         else:
-            return {"seed": seed, "valid": False}
+            return {"seed": seed, "valid": False, "why": "rounds"}
         g = ["git", "-C", f"{d}/r", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
         subprocess.run(g + ["init", "-q", "-b", "main"], check=True)
         subprocess.run(g + ["add", "-A"], check=True)
@@ -315,10 +352,12 @@ def main():
         os.makedirs(args.out, exist_ok=True)
     a, b = map(int, args.seeds.split(":"))
     totals = {"cases": 0, "valid": 0, "sites": 0, "certain": 0, "wrong": 0, "na_errors": 0}
+    why = {}
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
         for r in pool.map(lambda s: case(args, s), range(a, b)):
             totals["cases"] += 1
             if not r["valid"]:
+                why[r["why"]] = why.get(r["why"], 0) + 1
                 continue
             totals["valid"] += 1
             if "error" in r:
@@ -330,6 +369,8 @@ def main():
             totals["wrong"] += len(r["wrong"])
             for w in r["wrong"]:
                 print("WRONG", r["seed"], json.dumps(w), flush=True)
+    top = sorted(why.items(), key=lambda kv: -kv[1])[:8]
+    print("invalid:", json.dumps(dict(top)), file=sys.stderr)
     print(json.dumps(totals))
     return 1 if totals["wrong"] or totals["na_errors"] else 0
 
