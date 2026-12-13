@@ -1466,3 +1466,20 @@ fn a_box_has_the_standard_traits_of_what_it_holds() {
     assert_eq!(calls(&w, "into"), ["unknown: method call"]);
     assert_eq!(calls(&w, "go"), ["k::A::go"]);
 }
+
+#[test]
+fn a_trait_out_of_scope_gives_no_method() {
+    // rustc: `o.m()` takes `Inner::m` through `Deref`: the trait `Te` of `Outer::m` is not in
+    // scope at the call. With `use t::Te`, it is `Te::m`.
+    let w = typed(
+        "pub struct Inner;\nimpl Inner { pub fn m(&self) {} }\npub struct Outer;\n\
+         impl std::ops::Deref for Outer { type Target = Inner; fn deref(&self) -> &Inner { &Inner } }\n\
+         pub mod t { pub trait Te { fn m(&self); } impl Te for super::Outer { fn m(&self) {} } }\n\
+         fn f(o: Outer) { o.m(); }\n\
+         mod inside { use super::t::Te; fn g(o: super::Outer) { o.m(); } }\n",
+    );
+    assert_eq!(
+        calls(&w, "m"),
+        ["unknown: method call", "k::t::Outer::m"]
+    );
+}
