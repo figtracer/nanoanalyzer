@@ -1,47 +1,47 @@
 {
  "axum": {
   "external_item": 0,
-  "fn_recall": 0.4228,
+  "fn_recall": 0.6867,
   "precision": 1.0,
-  "recall": 0.566,
-  "resolved": 7925,
-  "unknown_rate": 0.5183,
+  "recall": 0.6699,
+  "resolved": 9282,
+  "unknown_rate": 0.4707,
   "wrong": 0
  },
  "ripgrep": {
   "external_item": 0,
-  "fn_recall": 0.4153,
+  "fn_recall": 0.9144,
   "precision": 1.0,
-  "recall": 0.5443,
-  "resolved": 13136,
-  "unknown_rate": 0.3891,
+  "recall": 0.8401,
+  "resolved": 20151,
+  "unknown_rate": 0.1782,
   "wrong": 0
  },
  "serde": {
   "external_item": 0,
-  "fn_recall": 0.2711,
+  "fn_recall": 0.3785,
   "precision": 1.0,
-  "recall": 0.29,
-  "resolved": 3990,
-  "unknown_rate": 0.4916,
+  "recall": 0.3162,
+  "resolved": 4340,
+  "unknown_rate": 0.4786,
   "wrong": 0
  },
  "syn": {
   "external_item": 0,
-  "fn_recall": 0.2835,
+  "fn_recall": 0.6684,
   "precision": 0.9998,
-  "recall": 0.2101,
-  "resolved": 8576,
-  "unknown_rate": 0.5902,
+  "recall": 0.3051,
+  "resolved": 12066,
+  "unknown_rate": 0.5123,
   "wrong": 2
  },
  "tokio": {
   "external_item": 0,
-  "fn_recall": 0.2453,
+  "fn_recall": 0.5076,
   "precision": 0.9998,
-  "recall": 0.3457,
-  "resolved": 21235,
-  "unknown_rate": 0.521,
-  "wrong": 5
+  "recall": 0.5044,
+  "resolved": 30500,
+  "unknown_rate": 0.3717,
+  "wrong": 6
  }
 }

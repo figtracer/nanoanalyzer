@@ -131,6 +131,11 @@ def tally(c, tool, sites, covered, entities, right, undecided):
     c[tool + "_undecided"] += len(undecided)
 
 
+BASELINE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "callers-baseline.json")
+# `--check`: no fewer truth sites covered and callers right, no more silent or refuted.
+KEPT = ("truth_sites", "nano_covered", "nano_entities_right", "nano_silent", "nano_refuted")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--repo", required=True)
@@ -139,7 +144,12 @@ def main():
     ap.add_argument("--sem")
     ap.add_argument("--n", type=int, default=100)
     ap.add_argument("--out")
+    ap.add_argument("--name", help="the repository's key in the baseline")
+    ap.add_argument("--check", action="store_true")
+    ap.add_argument("--save", action="store_true")
     args = ap.parse_args()
+    if (args.check or args.save) and not args.name:
+        sys.exit("--check and --save need --name")
     repo = os.path.abspath(args.repo)
     truth = Truth(repo, args.scip)
     fns = samples(truth, repo, args.n)
@@ -177,6 +187,24 @@ def main():
     if args.out:
         with open(args.out, "w") as f:
             f.write(text + "\n")
+    if not (args.check or args.save):
+        return
+    base = benchlib.load_baseline(BASELINE) or {}
+    kept = {k: out.get(k, 0) for k in KEPT}
+    if args.save:
+        base[args.name] = kept
+        benchlib.save_baseline(BASELINE, base)
+        return
+    want = base.get(args.name)
+    if want is None:
+        sys.exit(f"no baseline for {args.name}")
+    failed = [f"{k} {kept[k]} is under the baseline {want[k]}"
+              for k in ("nano_covered", "nano_entities_right") if kept[k] < want[k]]
+    failed += [f"{k} {kept[k]} is over the baseline {want[k]}"
+               for k in ("nano_silent", "nano_refuted") if kept[k] > want[k]]
+    if failed:
+        sys.exit(f"callers check failed for {args.name}: " + "; ".join(failed))
+    print(f"callers check passed for {args.name}")
 
 
 if __name__ == "__main__":
