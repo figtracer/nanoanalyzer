@@ -301,7 +301,9 @@ fn parse_matcher(tts: &[Tt]) -> Option<Vec<Pat>> {
     Some(out)
 }
 
-/// The separator and operator after a `$( ... )` group, and how many tokens they take.
+/// The separator and operator after a `$( ... )` group, and how many tokens they take. As in
+/// rustc, a first `*`, `+` or `?` is the operator, never a separator: `$(a)+?` is `$(a)+` and
+/// then the token `?`.
 fn repetition_tail(tts: &[Tt]) -> Option<(Option<String>, char, usize)> {
     let op = |t: &Tt| match t.text() {
         Some("*") => Some('*'),
@@ -310,9 +312,7 @@ fn repetition_tail(tts: &[Tt]) -> Option<(Option<String>, char, usize)> {
         _ => None,
     };
     let first = tts.first()?;
-    if let Some(o) = op(first)
-        && tts.get(1).and_then(op).is_none()
-    {
+    if let Some(o) = op(first) {
         return Some((None, o, 1));
     }
     let sep = first.text()?.to_string();
