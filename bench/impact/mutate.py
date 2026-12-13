@@ -25,6 +25,7 @@ import os
 import random
 import re
 import sys
+import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -33,6 +34,11 @@ from benchlib import run  # noqa: E402
 BUILD_DEADLINE = 3600
 MUTANT = 'panic!("nanoanalyzer mutant");'
 REPEATS = 2
+# A test that runs longer is stopped and counts as failed, so that a mutant that makes a test
+# wait forever cannot stall a run.
+TIMEOUT = """[profile.default]
+slow-timeout = { period = "30s", terminate-after = 2 }
+"""
 
 
 def sh(cmd, repo, env=None, deadline=BUILD_DEADLINE):
@@ -71,7 +77,7 @@ def nextest(repo, env, expr=None):
     Names are as nextest's libtest JSON gives them."""
     env = dict(env, NEXTEST_EXPERIMENTAL_LIBTEST_JSON="1")
     cmd = ["cargo", "nextest", "run", "--workspace", "--no-fail-fast", "--no-tests=pass",
-           "--message-format", "libtest-json"]
+           "--message-format", "libtest-json", "--tool-config-file", f"mutate:{timeout_config()}"]
     if expr:
         cmd += ["-E", expr]
     t = time.monotonic()
@@ -83,9 +89,19 @@ def nextest(repo, env, expr=None):
             ev = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if ev.get("type") == "test" and ev.get("event") in ("ok", "failed"):
+        if ev.get("type") == "test" and ev.get("event") in ("ok", "failed", "timeout"):
             out[ev["name"]] = ev["event"] == "ok"
     return out, secs, bool(out) or p.returncode == 0
+
+
+def timeout_config(made=[]):
+    """The path of a nextest config with TIMEOUT, written once outside the repository."""
+    if not made:
+        f = tempfile.NamedTemporaryFile("w", suffix=".toml", delete=False)
+        f.write(TIMEOUT)
+        f.close()
+        made.append(f.name)
+    return made[0]
 
 
 DOC_SUITE = re.compile(r"^\s*Doc-tests (\S+)")
