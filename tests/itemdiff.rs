@@ -1245,6 +1245,35 @@ fn a_rule_that_fails_after_a_long_repetition_takes_linear_time() {
 }
 
 #[test]
+fn a_vis_fragment_takes_only_the_restrictions_rustc_takes() {
+    // `pub(crate)`, `pub(self)`, `pub(super)` and `pub(in path)` are restricted. rustc reads any
+    // other group after `pub`, such as the `(crate::A)` of a tuple struct field, as the next
+    // token tree. Each rule below is the one rustc 1.98 takes in editions 2015 to 2024.
+    let rules = "macro_rules! m {\n    ($v:vis ($($t:tt)*)) => { pub struct One; };\n    \
+                 ($($t:tt)*) => { pub struct Two; };\n}\n";
+    let one = [
+        "pub (crate::A)",
+        "pub (self::A)",
+        "pub (crate, x)",
+        "pub (A, B)",
+        "pub ()",
+        "pub(crate) (crate::A)",
+    ];
+    let two = ["pub (crate)", "pub (self)", "pub (super)", "pub (in a)"];
+    assert_eq!(check_rules(rules, &one, &two), Vec::<String>::new());
+    let rules = "macro_rules! m {\n    ($v:vis struct $n:ident) => { pub struct One; };\n    \
+                 ($($t:tt)*) => { pub struct Two; };\n}\n";
+    assert_eq!(
+        check_rules(
+            rules,
+            &["pub(in a::b) struct S", "pub(crate) struct S"],
+            &["pub(crate::a) struct S"]
+        ),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
 fn local_macro_calls_take_the_rule_rustc_takes_in_every_edition() {
     // Each call in the corpus was compiled with rustc 1.98 in editions 2015, 2018, 2021 and
     // 2024. The expander does not know the edition, so a call it expands must define what rustc
@@ -1281,5 +1310,5 @@ fn local_macro_calls_take_the_rule_rustc_takes_in_every_edition() {
         }
     }
     assert_eq!(wrong, Vec::<String>::new());
-    assert_eq!((expanded, declined), (7206, 1582));
+    assert_eq!((expanded, declined), (7250, 1582));
 }

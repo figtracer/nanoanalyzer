@@ -37,6 +37,8 @@ rules	S	($s:stmt) => { pub struct One; };	($a:stmt, $b:stmt) => { pub struct Two
 rules	T	($t:ty) => { pub struct One; };	($a:ty, $b:ty) => { pub struct Two; };
 rules	TE	($t:ty = $e:expr) => { pub struct One; };	($($t:tt)*) => { pub struct Two; };
 rules	TP	($t:ty | $($r:tt)*) => { pub struct One; };	($($t:tt)*) => { pub struct Two; };
+rules	VG	($v:vis ($($t:tt)*)) => { pub struct One; };	($($t:tt)*) => { pub struct Two; };
+rules	VI	($v:vis struct $n:ident) => { pub struct One; };	($($t:tt)*) => { pub struct Two; };
 rules	X	($e:expr_2021) => { pub struct One; };	($a:expr_2021, $b:expr_2021) => { pub struct Two; };
 E	One One One One	T::<A>::C - [a, b] ^ 1
 E	One One One One	x? | [a, b] & async { a }
@@ -5373,6 +5375,8 @@ P	One One One One	mut x
 TP	One One One One	&'static str | x
 A	Two Two Two Two	(a, b) => if let Some(x) = y { x } else { z } ..= A::<B>::C::<D>, x
 TE	One One One One	fn() -> u8 = x.0.1
+VI	Two Two Two Two	pub(crate::a) struct S
+VI	One One One One	pub(self) struct S
 JT	Two Two Two Two	[T] @ y
 JQ	Two Two Two Two	Foo::<A, B> { x, .. } #[a]
 G	invalid invalid One One	| A if x.0 as dyn A + 'a => A::<B>::C::<D> as 'a
@@ -5384,10 +5388,12 @@ RE	One One One One	r#async as (), break as Self - 1
 S	Two Two Two Two	let x = for x in y { z }, let &x: (u8,)
 G	Two Two Two Two	ref mut x if -x => ..=b as 'a, x
 JS	One One One One	let x @ Some(_) = <Vec<u8> as Tr<A, B>>::f() >>= const { 1 }
+VG	Two Two Two Two	pub (in a)
 RE	Two Two Two Two	 in y
 A	Two Two Two Two	x @ Some(_) => (a.b.c), x
 E	invalid invalid invalid Two	T::<A>::C as T<A, B> < <T as Tr<A, B>>::C, const { 1 } as Vec<u8> >> &w << !y
 JQ	Two Two Two Two	..=5 -> y
+VG	Two Two Two Two	pub (self)
 P	Two Two Two Two	const { 1 }, 1..
 JE	One One One One	Vec::<A, B>::new() as dyn Tr<A, B> - y as T<A, B> as u8
 RE	Two Two Two Two	 . y
@@ -5404,10 +5410,13 @@ RE	One One One One	a.await as &dyn Tr<A, B> * <T as Tr<A, B>>::C - T::<A, B>::C 
 JH	Two invalid invalid invalid	dyn A + y
 G	Two Two Two Two	-1 if m2!(a, b) as crate::A => |a: X<A, B>| -> fn(A, B) -> C<D, E> { a } .. 'a, x
 JP	Two Two Two Two	ref mut x < y
+VI	One One One One	pub(in a::b) struct S
 S	One One One One	m!(a) + 1
 P	One One One One	1..=5
+VI	One One One One	pub(super) struct S
 P	One One One One	ref mut x
 X	One One One One	1.5
+VG	One One One One	pub(crate) (crate::A)
 S	One One One One	pub(crate) struct S<'a, T: Tr<A, B>> { a: (A, B) }
 TE	One One One One	fn(T<A, B>) -> u8 = |a: X<A, B>| -> fn(A, B) -> C<D, E> { a } - &raw mut x
 P	One One One One	ref x
@@ -5415,7 +5424,9 @@ JE	Two Two Two Two	x.0 as Foo<-1> : y
 TP	One One One One	(u8,) | x
 TE	One One One One	Foo<"s"> = ..
 TP	One One One One	?Sized | x
+VG	Two Two Two Two	pub  (in a)
 X	One One One One	-x as () << T::<A, B>::C
+VI	One One One One	struct S
 T	Two Two Two Two	<T as Tr<A, B>>::Out, Vec<u8>
 RT	Two Two Two Two	'a, Foo<'a, N, { N + 1 }>, for<'a> fn(&'a u8) -> T<A, B> ; 1.5 as Option<Box<dyn Fn(u8) -> u8 + Send>> ; y
 JH	Two invalid invalid invalid	dyn A -> y
@@ -5450,6 +5461,7 @@ T	One One One One	Box<fn() -> u8>
 TE	One One One One	Box<dyn Fn(A) -> B> = T::<A>::C
 TE	One One One One	[a::B<C>::D; 2] = ((a, b))
 P	invalid invalid One One	(a, b) | ref mut x
+VG	One One One One	 (crate::A)
 P	invalid invalid Two Two	struct, x | _
 JE	Two Two Two Two	[a, b] as _ -> y
 P	One One One One	'a'
@@ -5457,6 +5469,7 @@ A	invalid invalid One One	A | B => m2!(a, b)
 JE	Two Two Two Two	a.b.c => y
 JP	Two Two Two Two	b'x' x
 JP	Two Two Two Two	const { 1 } = y
+VG	One One One One	pub (crate::A)
 RT	Two Two Two Two	&&'a mut X<Y> ; &mut <T as Tr<A, B>>::C - -1 #[a]
 X	Two Two Two Two	a.b::<C, D>() as Option<Box<dyn Fn(u8) -> u8 + Send>>, r#async << move |a| a >= &raw const <T as Tr<A, B>>::C
 JQ	Two Two Two Two	"s" . y
@@ -5465,6 +5478,7 @@ JS	Two Two Two Two	const C: <T as Tr<A, B>>::Out = self.a as dyn for<'a> Fn(&'a 
 T	Two Two Two Two	Foo<'a, N, { N + 1 }>, crate::A
 RE	One One One One	 ! y
 P	One One One One	Foo::<A, B> { x, .. }
+VG	One One One One	pub  (A, B)
 JP	One One One One	<A>::B @ y
 E	One One One One	a::r#return
 JH	Two Two Two Two	a b 1
@@ -5475,6 +5489,7 @@ RE	Two Two Two Two	Self::A as unsafe extern "C" fn(A) - <T as Tr<A, B>>::C + *z 
 RT	One One One One	A::B ; 1 .. static || x + y
 G	One One One One	r#match(x) if async { a } as ::std::vec::Vec<u8> => |&x| x as A::B
 A	One One One One	mut x => move |a| a & r#dyn::A
+VG	One One One One	 (self)
 JQ	Two Two Two Two	x @ 1..=2 - 1
 TE	One One One One	() = self
 JP	One One One One	A::B(c)
@@ -5488,6 +5503,7 @@ T	Two Two Two Two	Vec<<T as Tr<A, B>>::Out>, Foo<-1>
 X	One One One One	|x: u8| x as *const T<A, B>
 JE	Two Two Two Two	::a::b / <HashMap<K, V>>::new() -= self.a as (A, B) #[a]
 T	Two Two Two Two	Foo<-1>, [HashMap<K, V>; 2]
+VG	One One One One	 (crate, x)
 A	One One One One	ref r#in => a..
 JT	Two Two Two Two	[&[u8]; 2] [0]
 JS	Two Two Two Two	let box x: Box<A + B> else { return } @ y
@@ -5509,6 +5525,7 @@ RT	One One One One	r#match::A<r#fn>, Foo<"s"> ; move || -> R<A, B> { x } as u8
 JQ	Two Two Two Two	[a, b] 'a
 E	One One One One	x.y as dyn A + 'a >> y as T<A, B> & !y | x
 E	One One One One	('static as impl Tr + Send)
+VG	One One One One	pub  ()
 G	One One One One	ref r#in if break => Vec::<A, B>::new() ..= a as u8 as u16
 JH	Two Two Two Two	Fn() -> u8 + Send > y
 JE	Two Two Two Two	(|(a, b): (A, B)| a as dyn Tr<A, B>) :: y
@@ -5524,12 +5541,14 @@ G	Two Two Two Two	const { 1 } if x.0 || -1 => async { a }, x
 X	One One One One	**x * super::a | static || x
 X	Two Two Two Two	(!!x as for<'a> fn(&'a u8) -> T<A, B>), a.await | b'a'
 JH	Two Two Two Two	a::{b, c} .. y
+VI	One One One One	pub(crate) struct S
 JQ	Two Two Two Two	&&x -> y
 JE	Two Two Two Two	x.y => y
 RT	One One One One	a::B<C>::D, (Vec<Vec<u8>>, u8) ; (a.b::<C, D>()) (y)
 G	Two Two Two Two	r#type if a..=b as A::B => async { a } as self::A<B>, x
 P	invalid invalid One One	| A
 S	One One One One	let 'a: 1 = &x as dyn for<'a> Fn(&'a u8)
+VG	One One One One	pub(crate) (self::A)
 Q	Two Two Two Two	ref mut x, const { 1 }
 TE	One One One One	Foo<-1> = (move |a| a)
 RT	One One One One	Box<dyn Fn(A) -> B>, Foo<"s"> ; 1.5 [0]
@@ -5552,6 +5571,7 @@ JH	Two invalid invalid invalid	dyn A if y
 X	One One One One	self.a >> r#x.r#y
 RT	Two Two Two Two	Box<dyn Fn(A) -> B>, &[u8], [for<'a> fn(&'a u8) -> T<A, B>; 2] ; r#match::f() #[a]
 X	One One One One	r#x.r#y as Self
+VG	One One One One	pub  (crate, x)
 P	invalid invalid Two Two	'a'..='z', Foo::<A, B> { x, .. } | 1..=5
 JS	One One One One	a.b.c - 1
 Q	One One One One	&&x
@@ -5562,12 +5582,14 @@ X	Two Two Two Two	x.0 as &dyn Tr<A, B>, true <= ..=b
 A	One One One One	&&x => &raw mut x & |&x| x
 E	Two Two Two Two	(1.5) <<= (static || x), A::<B>::C::<D> as ()
 TP	One One One One	Box<A + B> | x
+VG	One One One One	 ()
 RT	One One One One	'a, unsafe extern "C" fn(A) ; [0; 4] > if let Some(x) = y { x } else { z }
 TE	One One One One	fn(Self) -> u8 = if a < b { c } else if d { e } as 'static + Send
 E	Two Two Two Two	move || -> R<A, B> { x }, a.await
 S	Two Two Two Two	x, let b'x': HashMap<K, V> = static || x
 Q	One One One One	x @ 1..=2
 JP	Two Two Two Two	A | B else { }
+VI	One One One One	pub struct S
 A	Two Two Two Two	1 => ('a: loop { }), x
 G	invalid invalid Two Two	| A if for x in y { z } as &'a mut X<Y> => r#match::f() && a as u8 as u16, x
 JT	One One One One	Box<dyn Fn(A) -> B>
@@ -5601,6 +5623,7 @@ E	invalid invalid invalid Two	&&mut <V<A, B>>::f() as (A, B) >> &w << <T as Tr<A
 JP	Two Two Two Two	..=5 = y
 JQ	Two Two Two Two	ref mut x #[a]
 G	Two Two Two Two	mut r#fn if r#async => !!x, x
+VI	Two Two Two Two	crate struct S
 JH	Two Two Two Two	r#type::r#match ; y
 RE	One One One One	r#match::f() as crate::A, x? as dyn for<'a> Fn(&'a u8) & <T as Tr<A, B>>::C > y as T<A, B>, <Vec<u8> as Tr<A, B>>::f() * |(a, b): (A, B)| a = y
 Q	Two Two Two Two	Foo::<A, B> { x, .. }, a::b::<C>::D
@@ -5613,6 +5636,7 @@ TE	One One One One	&[u8; 4] = true as Option<Box<dyn Fn(u8) -> u8 + Send>>
 Q	Two Two Two Two	<A>::B, Foo::<A, B> { x, .. }
 RE	Two Two Two Two	|x: u8| x as ! * x + x, x.f()? >= r#dyn::A, r#dyn::A as Iterator<Item = u8> { y }
 JS	Two Two Two Two	type X<const N: usize> = Vec<u8>; - 1
+VG	One One One One	pub  (self::A)
 JH	Two Two Two Two	crate::a 'a
 JH	Two Two Two Two	<T as Tr>::A | y
 RT	One One One One	HashMap<K, V>, impl Tr + Send ; (crate::f()) | y
@@ -5645,6 +5669,7 @@ P	Two Two Two Two	ref x, Foo::<A, B> { x, .. }
 RE	Two Two Two Two	a..=b ..= 1, T::<A>::C as u8 as u8 < x - (a, b) <<y
 T	One One One One	Box<A + B>
 RE	Two Two Two Two	(a.b.c), x, &&x <= a..=b ; y
+VG	One One One One	pub(crate) (self)
 JE	Two Two Two invalid	_ as for<'a> fn(&'a u8) -> T<A, B> (y)
 X	One One One One	T::<A>::C as &'static str
 JS	One One One One	self
@@ -5654,7 +5679,10 @@ G	invalid invalid One One	struct if <HashMap<K, V>>::new() => !!x >= |a, b| a
 TP	One One One One	! | x
 RT	One One One One	::std::vec::Vec<u8>, HashMap<K, V>, T<A, B> ; a.b::<C, D>() - while a { b } - 1
 T	Two Two Two Two	&[u8], &<T as Tr>::Out
+VG	Two Two Two Two	pub  (crate)
+VG	One One One One	pub (A, B)
 TE	One One One One	&HashMap<K, V> = &raw mut x >>= self
+VG	One One One One	 (in a)
 JS	One One One One	let Foo::<A, B> { x, .. } = (&mut <T as Tr<A, B>>::C) else { return }
 RE	One One One One	for x in y { z } as impl Tr + Send, self as Box<dyn Fn(A) -> B> + &w > &w [0]
 A	Two Two Two Two	A::B { c } => <Vec<u8> as Tr<A, B>>::f() = m4![a, b], x
@@ -5672,6 +5700,7 @@ JP	Two Two Two Two	const { 1 } in y
 JE	Two Two Two One	const { 1 } as Option<Box<dyn Fn(u8) -> u8 + Send>> - &w
 E	Two Two Two Two	a::b::c as ::std::vec::Vec<u8> + *z, async { a } as fn() -> u8
 Q	Two Two Two Two	ref x, 'a'..='z'
+VG	One One One One	 (self::A)
 RE	Two Two Two Two	r#async | |a, b| a, x.y as [T] == y as T<A, B> | <T as Tr<A, B>>::C, a.. as r#match::A<r#fn> > *z { y }
 A	Two Two Two Two	'a'..='z' => "s" >= ..b, x
 T	Two Two Two Two	*const 'a, [for<'a> fn(&'a u8) -> T<A, B>; 2]
@@ -5685,6 +5714,7 @@ G	One One One One	Foo::<A, B> { x, .. } if true * a.b.c => for x in y { z }
 JP	Two Two Two Two	m!(x) { y }
 X	Two Two Two Two	r#match::f(), S { a: 1, b: 2 }
 T	Two Two Two Two	Vec<(u8,)>, Iterator<Item = u8>
+VG	One One One One	pub(crate) (in a)
 JS	Two Two Two Two	let r#type: HashMap<K, V> < y
 T	One One One One	dyn Tr<A, B>
 JP	Two Two Two Two	'a' else { }
@@ -5731,10 +5761,12 @@ P	invalid invalid Two Two	mut x, A::B | <A>::B
 RE	One One One One	unsafe { a } as *const T<A, B> | y as T<A, B> - <T as Tr<A, B>>::C + !y, Self::A as 'static + Send * (a, b) >> y as T<A, B> & !y .. y
 RE	One One One One	f()() as ?Sized
 JE	Two Two Two Two	{ a } as ! , y
+VG	One One One One	pub(crate) (crate, x)
 E	One One One One	yield x as (u8,) * <T as Tr<A, B>>::C
 TP	One One One One	&Iterator<Item = u8> | x
 Q	Two Two Two Two	A::B { c }, ref mut x
 JQ	Two Two Two Two	A::B { c } < y
+VG	One One One One	pub  (crate::A)
 G	Two Two Two Two	ref x if &mut <HashMap<K, V>>::new() += a..=b => self.a, x
 RE	Two Two Two Two	m3! { a } >> self : y
 T	Two Two Two Two	'static + Send, !
@@ -5787,6 +5819,7 @@ JT	One One One One	*const &'a mut X<Y>
 JH	Two Two Two Two	a::<B> if y
 S	One One One One	|x: u8| x % a::r#return >>= return
 E	One One One One	#[attr] x as &'a mut X<Y>
+VG	One One One One	pub(crate) ()
 JS	Two Two Two Two	mod q {} 1
 P	invalid invalid One One	<T as Tr<A, B>>::C | Some(x)
 P	Two Two Two Two	ref mut x, a::b::<C>::D
@@ -5805,6 +5838,7 @@ JT	Two Two Two Two	Iterator<Item = u8> . y
 JS	Two Two Two Two	enum E<const N: usize> { A(Vec<u8>) } { y }
 G	One One One One	m!(x) if -1 => -x * f()()
 P	One One One One	Some(x)
+VG	One One One One	pub(crate) (super)
 JQ	Two Two Two Two	&&x : y
 RT	Two Two Two Two	r#type ; r#type as *const T<A, B> x
 TP	One One One One	<T as Tr>::Out | x
@@ -5911,6 +5945,7 @@ JP	Two Two Two Two	[a, .., b] in y
 JE	One One One One	return as *const T<A, B> % (#[attr] x) - 1
 JQ	Two Two Two Two	box x else { }
 A	One One One One	x @ 1..=2 => a.b::<C, D>() as [T]
+VG	One One One One	pub(crate) (A, B)
 RT	One One One One	&dyn Tr<A, B>, &mut Iterator<Item = u8>, Foo<'a, N, { N + 1 }> ; x.0.1 + a.await (y)
 TE	One One One One	_ = **x <<= A::<B>::C::<D>
 RT	One One One One	T<A, B>, HashMap<K, V> ; (dyn) > y
@@ -5935,11 +5970,13 @@ JS	Two Two Two Two	enum E<const N: usize> { A(<T as Tr<A, B>>::Out) } 1
 RT	One One One One	Pair<a::B<C>::D, ::std::vec::Vec<u8>> ; &&x ^ super::a [0]
 JP	One One One One	true
 JE	One One One One	A::<B>::C::<D> ? 
+VG	One One One One	pub ()
 JT	Two Two Two Two	::std::vec::Vec<u8> => y
 P	Two Two Two Two	x @ Some(_), -1
 RE	Two Two Two Two	..b as self::A<B>, if a < b { c } else if d { e } .. if let Some(x) = y { x } else { z } -> y
 JS	One One One One	let r#type: Box<A + B> = box x < #[attr] x += self :: y
 TE	One One One One	::std::vec::Vec<u8> = if a { b } else { c } || move || -> R<A, B> { x }
+VG	Two Two Two Two	pub (super)
 E	One One One One	&raw mut x as *const T<A, B> > <T as Tr<A, B>>::C
 G	invalid invalid Two Two	| A if (yield x) => async move { x } == { a }, x
 TE	One One One One	(Self, u8) = <T as Tr<A, B>>::f() == self
@@ -6010,6 +6047,7 @@ JQ	Two Two Two Two	(a, b) :: y
 T	Two Two Two Two	(A, B), 'static + Send
 RE	Two Two Two Two	(return) x
 G	invalid invalid One One	struct if while a { b } => move |a| a && |x: u8| x
+VG	One One One One	pub (self::A)
 Q	Two Two Two Two	a::b::<C>::D, 'a'
 TP	One One One One	Option<Box<dyn Fn(u8) -> u8 + Send>> | x
 P	Two Two Two Two	true, b'x'
@@ -6117,8 +6155,10 @@ RE	Two Two Two Two	async move { x }, if let Some(x) = y { x } else { z } as fn()
 TP	One One One One	Box<'a> | x
 G	Two Two Two Two	x @ 1..=2 if for x in y { z } ^ Vec::<A, B>::new() => a::r#return % S { a: 1, b: 2 }, x
 JP	Two Two Two Two	A::B { c } #[a]
+VG	One One One One	 (A, B)
 TP	One One One One	impl Tr + Send | x
 A	One One One One	b'x' => <Vec<u8> as Tr<A, B>>::f() = T::<A>::C
+VG	Two Two Two Two	pub (crate)
 RT	One One One One	Box<dyn Fn(A) -> B> ; f(a, b) <<y
 JQ	Two Two Two Two	x @ 1..=2 . y
 A	One One One One	[a, .., b] => *x as *mut T<A, B>
@@ -6338,6 +6378,7 @@ G	One One One One	ref x if (if let Some(x) = y { x } else { z }) => 1.5
 JH	Two Two Two Two	Self ; y
 JE	One One One One	|&x| x as self::A<B> = y
 TP	One One One One	*const Box<dyn Fn(A) -> B> | x
+VG	One One One One	pub (crate, x)
 JP	Two Two Two Two	Some(x) x
 RT	One One One One	*mut T<A, B> ; x.y | y
 X	One One One One	b'a' as &dyn Tr<A, B>
@@ -6465,6 +6506,7 @@ S	One One One One	let ! = a::r#return
 X	Two Two Two Two	&&mut <V<A, B>>::f(), m3! { a }
 JH	Two Two Two Two	a + b - 1
 JS	Two Two Two Two	struct S<A, B>(Vec<u8>); x
+VG	Two Two Two Two	pub  (self)
 TE	One One One One	fn(u8) -> u8 = a..=b
 JP	Two Two Two Two	-1 - 1
 RT	Two Two Two One	Foo<"s">, ([T], u8) ; _ & const { 1 } . y
@@ -6535,13 +6577,16 @@ G	One invalid invalid invalid	_ if (a::b::c) => a as u8 as u16 .. dyn
 JQ	Two Two Two Two	true if y
 JT	Two Two Two Two	fn() -> u8 in y
 JS	Two Two Two Two	let A::B: [T] 'a
+VG	One One One One	 (crate)
 T	Two Two Two Two	HashMap<K, V>, ?Sized
+VG	Two Two Two Two	pub  (super)
 T	Two Two Two Two	&mut &'static str, Vec<u8>
 TP	One One One One	&Option<Box<dyn Fn(u8) -> u8 + Send>> | x
 JT	Two Two Two Two	Foo<-1> .. y
 A	Two Two Two Two	true => S {} << x, x
 TP	One One One One	Pair<Vec<u8>, [T]> | x
 RT	Two Two Two Two	Pair<Self, &dyn Tr<A, B>> ; unsafe { a } ; y
+VG	One One One One	pub(crate) (crate)
 RT	One One One One	for<'a> fn(&'a u8) -> T<A, B>, impl Tr + Send, crate::A ; b'a' += Self::A (y)
 JH	Two Two Two Two	::a::b @ y
 RT	One One One One	*const crate::A, _ ; x.0 | T::<A>::C :: y
@@ -6833,6 +6878,7 @@ T	One One One One	*const (u8,)
 TP	One One One One	*const T<A, B> | x
 X	Two Two Two Two	(a, b) as Option<Box<dyn Fn(u8) -> u8 + Send>>, match a < b { _ => c } as self::A<B>
 G	One One One One	&&x if (..b) => while a { b }
+VG	One One One One	 (super)
 TE	One One One One	&r#match::A<r#fn> = x >>= (a, b)
 A	Two Two Two Two	r#match(x) => [0; 4], x
 S	Two Two Two Two	pub fn f(x: &dyn Tr<A, B>) -> &'a mut X<Y> { x }, let (a, b): <T as Tr<A, B>>::Out = a.await / [0; 4] + r#match::f() | r#type
