@@ -1783,3 +1783,52 @@ fn tokens_from_different_places_of_a_transcriber_stay_apart() {
     let src = "macro_rules! m {\n    ($n:ident) => { pub struct$n; };\n}\nm!(\u{2118});\n";
     assert_eq!(generated(src), ["\u{2118}"]);
 }
+
+#[test]
+fn the_layout_of_a_call_is_not_in_the_signatures_of_its_items() {
+    // A binding kept the space after its last token in the call, also before a token of the
+    // transcriber. So `m!(u8 , a=>1)` gave `Vec<u8 >` and `fn a(&self)`, and `m!(u8, a => 1)`
+    // gave `Vec<u8>` and `fn a (&self)`: a layout edit of a call changed the names and
+    // signatures of its items, and neither form was that of the item written by hand.
+    let mac = "pub trait Tr { fn get() -> u8; }\npub struct S;\nmacro_rules! m {\n    \
+               ($t:ty, $n:ident => $v:expr) => {\n        \
+               impl Tr for Vec<$t> { fn get() -> u8 { $v } }\n        \
+               impl S { pub fn $n(&self) -> Vec<$t> { Vec::new() } }\n    };\n}\n";
+    let tight = format!("{mac}m!(u8, a => 1);\n");
+    let loose = format!("{mac}m!(u8 , a=>1);\n");
+    for src in [&tight, &loose] {
+        let o = outline::parse(src.as_bytes()).unwrap();
+        let items: Vec<(String, &str)> = o
+            .generated
+            .iter()
+            .map(|it| (it.qualified_name(), it.signature.as_str()))
+            .collect();
+        assert_eq!(
+            items,
+            [
+                ("impl Tr for Vec<u8>".to_string(), "impl Tr for Vec<u8>"),
+                ("<Vec<u8> as Tr>::get".to_string(), "fn get() -> u8"),
+                ("impl S".to_string(), "impl S"),
+                ("S::a".to_string(), "pub fn a(&self) -> Vec<u8>"),
+            ],
+            "{src}"
+        );
+    }
+    assert_eq!(changes(&tight, &loose), Vec::<String>::new());
+    // Reduced from reth's crates/concurrency/src/sync/iter.rs, where the call has a space
+    // before `=>`.
+    let src = "macro_rules! from_par {\n    ([$($g:tt)*] $item:ty => $coll:ty) => {\n        \
+               impl<$($g)*> FromParallelIterator<$item> for $coll where Self: FromIterator<$item>, \
+               $item: Send {}\n    };\n}\nfrom_par!([TItem] TItem => Vec<TItem>);\n";
+    let o = outline::parse(src.as_bytes()).unwrap();
+    assert_eq!(
+        o.generated[0].signature,
+        "impl<TItem> FromParallelIterator<TItem> for Vec<TItem> where Self: FromIterator<TItem>, \
+         TItem: Send"
+    );
+    // The space between two tokens of the call that stay next to each other is kept.
+    let src = "macro_rules! items { ($($t:tt)*) => { $($t)* }; }\n\
+               items! { pub fn f<T: Tr>(a: &T) -> u8 { 1 } }\n";
+    let o = outline::parse(src.as_bytes()).unwrap();
+    assert_eq!(o.generated[0].signature, "pub fn f<T: Tr>(a: &T) -> u8");
+}
