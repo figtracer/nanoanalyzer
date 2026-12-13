@@ -21,7 +21,7 @@ use std::io;
 
 use crate::{
     facts::{NONE, Recv},
-    layout::{Layout, TargetKind},
+    layout::{self, DepTarget, Layout, TargetKind},
     marks::{self, Class, Marks, Unit, UnitKind},
     outline::{Item, Kind, UseEdge},
     query::{self, Change, FileStatus, ItemDiff},
@@ -64,6 +64,8 @@ pub struct Side {
     aliased: Vec<(u64, u64)>,
     /// `(file, module)` of each file's root module in each crate, sorted.
     roots: Vec<(u32, u32)>,
+    /// For each crate, a row of bits: the crates whose items its code can name.
+    sees: Vec<u64>,
 }
 
 /// The work of one walk, for `--stats`: plain counters.
@@ -400,8 +402,10 @@ impl Side {
             aliases: Vec::new(),
             aliased: Vec::new(),
             roots: Vec::new(),
+            sees: Vec::new(),
         };
         side.index();
+        side.sees = sees(side.layout());
         Ok(side)
     }
 
@@ -512,6 +516,20 @@ impl Side {
             .iter()
             .take_while(move |r| r.0 == file)
             .map(|r| self.world.laid.modules[r.1 as usize].krate)
+    }
+
+    /// Whether code in file `from` can name an item of file `to`: a crate of `from` is a
+    /// crate of `to` or depends on one. A file in no crate can name anything.
+    fn can_name(&self, from: u32, to: u32) -> bool {
+        let words = self.layout().crates.len().div_ceil(64);
+        if self.crates_of(from).next().is_none() || self.crates_of(to).next().is_none() {
+            return true;
+        }
+        self.crates_of(from).any(|c| {
+            let row = &self.sees[c as usize * words..][..words];
+            self.crates_of(to)
+                .any(|t| row[t as usize / 64] >> (t % 64) & 1 != 0)
+        })
     }
 
     /// The module path of a file in each crate that holds it: `(crate, [a, b])`.
@@ -649,6 +667,48 @@ impl Side {
                 .map(|d| d.1)
         })
     }
+}
+
+/// For each crate, the bits of the crates whose items its code can name: itself, its
+/// dependencies (the build dependencies for a build script, the others for the other
+/// targets), and theirs, through any number of steps. A procedural macro writes code that
+/// names items of the crates that call it, and a crate with a dependency that was not found
+/// or a manifest that was not read may depend on any crate, so their rows have every bit.
+fn sees(layout: &Layout) -> Vec<u64> {
+    let n = layout.crates.len();
+    let words = n.div_ceil(64);
+    let mut rows = vec![0u64; n * words];
+    for (c, k) in layout.crates.iter().enumerate() {
+        let open = k.opaque || (k.lib && layout.packages[k.package as usize].proc_macro);
+        let row = &mut rows[c * words..][..words];
+        if open {
+            row.fill(u64::MAX);
+            continue;
+        }
+        let mut todo = vec![c as u32];
+        while let Some(d) = todo.pop() {
+            let (w, bit) = (d as usize / 64, 1u64 << (d % 64));
+            if row[w] & bit != 0 {
+                continue;
+            }
+            row[w] |= bit;
+            let tables = match (d == c as u32, k.kind) {
+                (true, TargetKind::Build) => layout::BUILD,
+                (true, _) => layout::NORMAL | layout::DEV,
+                (false, _) => layout::NORMAL,
+            };
+            let from = layout.deps.partition_point(|x| x.krate < d);
+            let own = layout.deps[from..].iter().take_while(|x| x.krate == d);
+            for dep in own.filter(|x| x.tables & tables != 0) {
+                match dep.target {
+                    DepTarget::Crate(lib) => todo.push(lib),
+                    DepTarget::External => {}
+                    DepTarget::Unknown => row.fill(u64::MAX),
+                }
+            }
+        }
+    }
+    rows
 }
 
 /// Whether a token in a macro call can be the name of an item that the call declares.
@@ -1021,7 +1081,14 @@ impl<'a> Walk<'a> {
                         Target::WildIn(_) => Step::Name(occ.at, Reason::TraitItem),
                         Target::WildPat => Step::Name(occ.at, Reason::Bound),
                     };
-                    if self.admits(occ.target, unit, own) {
+                    // A name with no exact answer can be the unit's only where the
+                    // unit's crate is visible, unless macro rules name it, which expand in
+                    // the crates that call them.
+                    let exact = matches!(step, Step::Exact(_));
+                    let visible = exact
+                        || side.unit(occ.pred).kind == UnitKind::MacroDef
+                        || side.can_name(side.place(occ.pred).0, file);
+                    if visible && self.admits(occ.target, unit, own) {
                         out.push((occ.pred, step, matches!(step, Step::Exact(_))));
                     }
                 }
