@@ -54,6 +54,27 @@ fn walk<S: ObjectSource>(
 
 const MANIFEST: &str = "Cargo.toml";
 
+/// The blob at `path` under `tree`, if there is one.
+pub fn blob_at<S: ObjectSource>(
+    source: &mut S,
+    tree: &str,
+    path: &str,
+) -> io::Result<Option<ObjectId>> {
+    let mut at = tree.to_string();
+    let mut parts = path.split('/').peekable();
+    while let Some(part) = parts.next() {
+        let Some(e) = source.tree(&at)?.into_iter().find(|e| e.name == part) else {
+            return Ok(None);
+        };
+        match (e.kind, parts.peek().is_none()) {
+            (EntryKind::Blob, true) => return Ok(Some(e.id)),
+            (EntryKind::Tree, false) => at = e.id,
+            _ => return Ok(None),
+        }
+    }
+    Ok(None)
+}
+
 /// The index of the file at `path` in a list that [`files`] gave.
 pub fn find(files: &[File], path: &str) -> Option<usize> {
     files.binary_search_by(|f| f.path.as_str().cmp(path)).ok()

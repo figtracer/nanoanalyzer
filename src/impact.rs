@@ -66,6 +66,13 @@ pub struct Side {
     roots: Vec<(u32, u32)>,
     /// For each crate, a row of bits: the crates whose items its code can name.
     sees: Vec<u64>,
+    /// `(hash of a name, global unit)` for each name in the code of a documentation file
+    /// that a `#[doc = include_str!(..)]` unit reads, sorted.
+    doc_names: Vec<(u64, u32)>,
+    /// `(path, global unit)` of each such file, sorted.
+    doc_paths: Vec<(String, u32)>,
+    /// The `#[doc = ..]` units whose file is not known: their code may name anything.
+    open_docs: Vec<u32>,
 }
 
 /// The work of one walk, for `--stats`: plain counters.
@@ -122,6 +129,9 @@ pub enum Step {
     Inside,
     /// Foreign code can call the next unit by its exported name.
     Exported,
+    /// The next unit is in a file that no crate holds, and a string of this one names the
+    /// file: it compiles or reads it, as `trybuild` does.
+    Reads,
 }
 
 /// How sure the walk is that a unit reaches a change.
@@ -145,6 +155,8 @@ pub enum SeedWhy {
     File,
     /// A `use` of its module changed, and the unit has the name.
     Import,
+    /// A string of it names a part of a changed path that is not Rust code.
+    Reads,
 }
 
 impl SeedWhy {
@@ -156,6 +168,7 @@ impl SeedWhy {
             SeedWhy::Moved => "moved",
             SeedWhy::File => "file added, removed or renamed",
             SeedWhy::Import => "an import of its name changed",
+            SeedWhy::Reads => "it names a changed file",
         }
     }
 }
@@ -235,11 +248,6 @@ pub struct Seed {
 pub struct Sides {
     pub diff: ItemDiff,
     pub paths: Vec<PathChange>,
-    /// The changed paths that no code can read: not Rust code, not a build input, and
-    /// named by no `.rs` file of the new tree. Sorted.
-    pub unread: Vec<String>,
-    /// The `.rs` files read to find them.
-    pub texts_read: u64,
     pub old: Side,
     pub new: Side,
 }
@@ -281,15 +289,11 @@ impl Range {
             0,
             &mut paths,
         )?;
-        let new = Side::load(ix, &self.to)?;
-        let (unread, texts_read) = unread(ix, &new, &paths)?;
         Ok(Sides {
             diff,
             paths,
-            unread,
-            texts_read,
             old: Side::load(ix, &self.from)?,
-            new,
+            new: Side::load(ix, &self.to)?,
         })
     }
 }
@@ -307,38 +311,10 @@ fn build_input(path: &str) -> bool {
         )
 }
 
-/// The changed paths that are not Rust code or a build input, and that no `.rs` file of
-/// `side` names by a part of the path: neither `include_str!`, a build script nor a test
-/// can read them by name. A hidden file other than one under `.github/` is kept: tools
-/// such as `.env` readers find those without a name in the code. Sorted, with the number
-/// of `.rs` files read.
-fn unread<S: ObjectSource>(
-    ix: &mut Index<S>,
-    side: &Side,
-    paths: &[PathChange],
-) -> io::Result<(Vec<String>, u64)> {
-    let hidden = |p: &str| !p.starts_with(".github/") && p.split('/').any(|c| c.starts_with('.'));
-    let mut open: Vec<&str> = paths
-        .iter()
-        .map(|p| p.path.as_str())
-        .filter(|p| !p.ends_with(".rs") && !build_input(p) && !hidden(p))
-        .collect();
-    let mut blobs: Vec<&ObjectId> = side.world.files().iter().map(|f| &f.blob).collect();
-    blobs.sort_unstable();
-    blobs.dedup();
-    let mut read = 0;
-    for blob in blobs {
-        if open.is_empty() {
-            break;
-        }
-        let bytes = ix.blob(blob)?;
-        read += 1;
-        let text = String::from_utf8_lossy(&bytes);
-        open.retain(|p| !p.split('/').any(|part| text.contains(part)));
-    }
-    let mut out: Vec<String> = open.into_iter().map(String::from).collect();
-    out.sort_unstable();
-    Ok((out, read))
+/// A hidden file other than one under `.github/`: tools such as `.env` readers find those
+/// without a name in the code.
+fn hidden(path: &str) -> bool {
+    !path.starts_with(".github/") && path.split('/').any(|c| c.starts_with('.'))
 }
 
 /// The paths of the blobs that differ between two trees, in path order. Equal subtrees are
@@ -418,10 +394,104 @@ impl Side {
             aliased: Vec::new(),
             roots: Vec::new(),
             sees: Vec::new(),
+            doc_names: Vec::new(),
+            doc_paths: Vec::new(),
+            open_docs: Vec::new(),
         };
         side.index();
         side.sees = sees(side.layout());
+        side.read_docs(ix, tree)?;
         Ok(side)
+    }
+
+    /// Reads the files of the `#[doc = include_str!(..)]` units: the names in their code make
+    /// the unit a use, as those of a doc comment do. A unit whose file is not found may use
+    /// anything.
+    fn read_docs<S: ObjectSource>(&mut self, ix: &mut Index<S>, tree: &str) -> io::Result<()> {
+        let (mut names, mut paths, mut open) = (Vec::new(), Vec::new(), Vec::new());
+        let layout = self.layout();
+        for (file, f) in self.world.files().iter().enumerate() {
+            let m = self.marks(file as u32);
+            let dir = f.path.rsplit_once('/').map_or("", |(d, _)| d);
+            let docs = m.units.iter().enumerate();
+            for (local, _) in docs.filter(|(_, u)| u.flags & marks::DOC_FILE != 0) {
+                let unit = self.global(file as u32, local as u32);
+                let known = m.doc_files.binary_search_by_key(&(local as u32), |d| d.0);
+                let path = known.ok().and_then(|k| {
+                    let rel = &m.doc_files[k].1;
+                    match rel.strip_prefix('/') {
+                        Some(rel) => {
+                            let package = layout.package_of(&f.path)?;
+                            layout::resolve_path(&layout.packages[package as usize].dir, rel)
+                        }
+                        None => layout::resolve_path(dir, rel),
+                    }
+                });
+                let blob = match &path {
+                    Some(p) => layout::blob_at(&mut ix.source, tree, p)?,
+                    None => None,
+                };
+                let (Some(path), Some(blob)) = (path, blob) else {
+                    open.push(unit);
+                    continue;
+                };
+                let text = ix.blob(&blob)?;
+                let code = marks::doc_file_names(&String::from_utf8_lossy(&text));
+                names.extend(code.iter().map(|n| (id_hash(n), unit)));
+                paths.push((path, unit));
+            }
+        }
+        names.sort_unstable();
+        names.dedup();
+        paths.sort_unstable();
+        (self.doc_names, self.doc_paths, self.open_docs) = (names, paths, open);
+        Ok(())
+    }
+
+    /// The units in crates whose strings name the file `file`, as global units.
+    fn readers(&self, file: u32) -> Vec<u32> {
+        let path = &self.world.files()[file as usize].path;
+        let namers = self.namers(path).into_iter();
+        let in_crate = namers.filter(|&(f, _)| self.crates_of(f).next().is_some());
+        in_crate.map(|(f, local)| self.global(f, local)).collect()
+    }
+
+    /// The units whose strings name a part of `path`, as `(file, local unit)`: its file name,
+    /// or a directory of it below its package's directory. A `#[doc = include_str!(..)]` of
+    /// a known file names that file only.
+    fn namers(&self, path: &str) -> Vec<(u32, u32)> {
+        let layout = self.layout();
+        let dir = layout
+            .package_of(path)
+            .map_or("", |p| layout.packages[p as usize].dir.as_str());
+        let rel = match dir {
+            "" => path,
+            dir => path
+                .strip_prefix(dir)
+                .map_or(path, |r| r.trim_start_matches('/')),
+        };
+        let mut out = Vec::new();
+        for file in 0..self.world.files().len() as u32 {
+            let m = self.marks(file);
+            for sym in rel.split('/').filter_map(|part| m.sym(part)) {
+                for at in m.strs_named(sym) {
+                    let doc = m.units.iter().position(|u| {
+                        u.flags & marks::DOC_FILE != 0 && u.start <= at && at < u.end
+                    });
+                    match doc.map(|d| d as u32) {
+                        Some(d) if m.doc_files.binary_search_by_key(&d, |x| x.0).is_ok() => {}
+                        Some(d) => out.push((file, d)),
+                        None => out.push((file, m.unit_at(at))),
+                    }
+                }
+            }
+        }
+        let from = self.doc_paths.partition_point(|d| d.0.as_str() < path);
+        let docs = self.doc_paths[from..].iter().take_while(|d| d.0 == path);
+        out.extend(docs.map(|d| self.place(d.1)));
+        out.sort_unstable();
+        out.dedup();
+        out
     }
 
     /// Builds the sorted tables of the side from its files.
@@ -793,6 +863,8 @@ struct Walk<'a> {
     occs: Vec<(u64, Vec<Occ>)>,
     /// The foreign items, once asked.
     foreign: Option<Vec<u32>>,
+    /// For each file in no crate that was asked, the units that name it.
+    readers: Vec<Option<Vec<u32>>>,
     out: Reached,
 }
 
@@ -806,6 +878,7 @@ impl<'a> Walk<'a> {
             by_at: vec![None; files],
             occs: Vec::new(),
             foreign: None,
+            readers: vec![None; files],
             out: Reached {
                 level: vec![Level::No; units],
                 next: vec![NONE; units],
@@ -924,6 +997,15 @@ impl<'a> Walk<'a> {
                     local: false,
                 });
             }
+        }
+        let from = side.doc_names.partition_point(|d| d.0 < name);
+        for &(_, unit) in side.doc_names[from..].iter().take_while(|d| d.0 == name) {
+            list.push(Occ {
+                pred: unit,
+                at: side.unit(unit).start,
+                target: Target::Wild(Reason::MacroArgs),
+                local: false,
+            });
         }
         // An operator is a site with no token: `a == b` for `eq`.
         if let Some(op) = OPERATORS.iter().find(|op| id_hash(op) == name) {
@@ -1114,6 +1196,18 @@ impl<'a> Walk<'a> {
                 }
             }
         }
+        // A file in no crate is compiled or read by the units that name it.
+        if side.crates_of(file).next().is_none() {
+            let readers = self.readers[file as usize].get_or_insert_with(|| side.readers(file));
+            out.extend(readers.iter().map(|&r| (r, Step::Reads, false)));
+        }
+        // Documentation from a file that was not found may name anything.
+        for &doc in &side.open_docs {
+            if self.out.level[doc as usize] == Level::No && side.can_name(side.place(doc).0, file) {
+                let at = side.unit(doc).start;
+                out.push((doc, Step::Name(at, Reason::MacroArgs), false));
+            }
+        }
         let parent = (u.parent != NONE).then(|| side.global(file, u.parent));
         // An item of a trait impl runs for whoever has the type or the trait.
         if let Some(p) = parent {
@@ -1156,7 +1250,7 @@ impl<'a> Walk<'a> {
         let mut queue: Vec<u32> = Vec::new();
         for s in seeds {
             let level = match s.why {
-                SeedWhy::Import => Level::Possible,
+                SeedWhy::Import | SeedWhy::Reads => Level::Possible,
                 _ => Level::Certain,
             };
             self.out.level[s.unit as usize] = level;
@@ -1287,33 +1381,55 @@ impl Sides {
             }
         }
         for p in &sides.paths {
-            for (side, there, new_side) in [(&sides.old, p.old, false), (&sides.new, p.new, true)] {
-                if !there {
-                    continue;
+            let sides_of = [(&sides.old, p.old, false), (&sides.new, p.new, true)];
+            let there = sides_of.iter().filter(|s| s.1);
+            let name = p.path.rsplit('/').next().unwrap_or(&p.path);
+            if name == "Cargo.toml" || build_input(&p.path) {
+                for &(side, _, new_side) in there {
+                    let reach = match name {
+                        "Cargo.toml" => side.manifest_reach(&p.path),
+                        _ => Reach::All,
+                    };
+                    widened.push((Widen::Manifest(p.path.clone()), reach, new_side));
                 }
-                let name = p.path.rsplit('/').next().unwrap_or(&p.path);
-                if sides.unread.binary_search(&p.path).is_ok() {
-                    continue;
+                continue;
+            }
+            let rs = p.path.ends_with(".rs");
+            let in_crate = |side: &Side| {
+                side.file(&p.path)
+                    .is_some_and(|f| side.crates_of(f).next().is_some())
+            };
+            if rs && there.clone().all(|&(side, _, _)| in_crate(side)) {
+                continue;
+            }
+            let widen = || match rs {
+                true => Widen::NoCrate(p.path.clone()),
+                false => Widen::Other(p.path.clone()),
+            };
+            // Code reads a file by a name: the units whose strings name it read it. A hidden
+            // file may be read without one, and a `.rs` file that no string names may be
+            // compiled in.
+            let namers = match hidden(&p.path) {
+                true => Vec::new(),
+                false => sides.new.namers(&p.path),
+            };
+            if namers.is_empty() && (rs || hidden(&p.path)) {
+                for &(side, _, new_side) in there {
+                    widened.push((widen(), side.reach_of(&p.path), new_side));
                 }
-                let widen = if p.path.ends_with(".rs") {
-                    let in_crate = side
-                        .file(&p.path)
-                        .is_some_and(|f| side.crates_of(f).next().is_some());
-                    if in_crate {
-                        continue;
+            }
+            let new = &sides.new;
+            for (file, local) in namers {
+                match new.crates_of(file).next() {
+                    Some(_) => new_seeds.push(Seed {
+                        unit: new.global(file, local),
+                        why: SeedWhy::Reads,
+                    }),
+                    None => {
+                        let reach = new.reach_of(&new.world.files()[file as usize].path);
+                        widened.push((widen(), reach, true));
                     }
-                    (Widen::NoCrate(p.path.clone()), side.reach_of(&p.path))
-                } else if name == "Cargo.toml" {
-                    (
-                        Widen::Manifest(p.path.clone()),
-                        side.manifest_reach(&p.path),
-                    )
-                } else if build_input(&p.path) {
-                    (Widen::Manifest(p.path.clone()), Reach::All)
-                } else {
-                    (Widen::Other(p.path.clone()), side.reach_of(&p.path))
-                };
-                widened.push((widen.0, widen.1, new_side));
+                }
             }
         }
         for seeds in [&mut old_seeds, &mut new_seeds] {
@@ -1609,7 +1725,6 @@ const STD_MACROS: &[&str] = &[
     "file",
     "format",
     "format_args",
-    "include",
     "include_bytes",
     "include_str",
     "info",
@@ -1748,6 +1863,7 @@ impl Side {
                 Step::Implicit => 1 << IMPLICIT,
                 Step::Generated => 1 << GENERATED,
                 Step::Exported => 1 << EXPORTED,
+                Step::Reads => 1 << READS,
                 Step::Seed if reached.level[at as usize] == Level::Possible => 1 << IMPORT,
                 Step::Seed | Step::Exact(_) | Step::Inside => 0,
             };
@@ -1774,6 +1890,16 @@ impl Side {
         let mut runs: Vec<(u32, u32)> = Vec::new();
         // The packages that a reached build script or procedural macro has widened.
         let mut built: Vec<u32> = Vec::new();
+        // Whether units in crates name a file, for each file in no crate that was asked.
+        let mut named: Vec<(u32, bool)> = Vec::new();
+        let mut read = |file: u32| match named.iter().find(|n| n.0 == file) {
+            Some(n) => n.1,
+            None => {
+                let yes = !self.readers(file).is_empty();
+                named.push((file, yes));
+                yes
+            }
+        };
         for unit in 0..self.units() {
             let level = reached.level[unit as usize];
             if level == Level::No {
@@ -1813,8 +1939,9 @@ impl Side {
                 && m.name(u.name) == "main";
             let doc = u.kind == UnitKind::Doc;
             let code = matches!(u.kind, UnitKind::Fn | UnitKind::MacroCall);
-            // A test in a file that no crate holds has no name to select it by.
-            if crates.is_empty() && (tests || doc) {
+            // A test in a file that no crate holds has no name to select it by, unless units in
+            // crates name the file: the walk goes on to them.
+            if crates.is_empty() && (tests || doc) && !read(file) {
                 let w = Widen::NoCrate(path.clone());
                 widened.push((w, self.reach_of(path), new_side));
                 continue;
@@ -2143,7 +2270,7 @@ impl Selection {
 
 /// The causes of a possible selection, for the census of `--stats`: a name step for each
 /// [`Reason`], then the other steps that are not exact.
-pub const CAUSES: [&str; 27] = [
+pub const CAUSES: [&str; 28] = [
     "name: qualified path",
     "name: generic parameter or local",
     "name: several definitions",
@@ -2169,14 +2296,16 @@ pub const CAUSES: [&str; 27] = [
     "trait impl header",
     "macro call tokens",
     "exported name",
-    "import changed",
+    "import or named file changed",
     "integration test runs the binary",
+    "names a file in no crate",
 ];
 const IMPLICIT: u32 = 22;
 const GENERATED: u32 = 23;
 const EXPORTED: u32 = 24;
 const IMPORT: u32 = 25;
 const RUNS_BINARY: u32 = 26;
+const READS: u32 = 27;
 
 /// The test functions of the new revision's member packages, and why the selection runs
 /// them: for `--stats`.
@@ -2274,5 +2403,6 @@ pub fn step_text(side: &Side, unit: u32, step: Step) -> String {
         Step::Generated => "the tokens of a macro call name it".to_string(),
         Step::Inside => "its impl or trait".to_string(),
         Step::Exported => "an exported name".to_string(),
+        Step::Reads => "it names the file".to_string(),
     }
 }

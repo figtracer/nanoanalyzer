@@ -488,7 +488,10 @@ mod tests {
     ];
     // The directory of the package, `k`, is in every file; only the file's name counts.
     for (path, want) in [
-        ("k/data/x.txt", vec!["cargo test -p k --lib -- 'tests::reads'"]),
+        (
+            "k/data/x.txt",
+            vec!["cargo test -p k --lib -- 'tests::reads'"],
+        ),
         ("k/CHANGELOG.md", vec![]),
     ] {
         let repo = Repo::new(&files);

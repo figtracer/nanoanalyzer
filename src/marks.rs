@@ -14,7 +14,7 @@
 use std::{collections::BTreeMap, io};
 
 use ra_ap_syntax::{
-    AstNode, NodeOrToken, SourceFile, SyntaxKind, SyntaxNode, SyntaxToken, WalkEvent,
+    AstNode, AstToken, NodeOrToken, SourceFile, SyntaxKind, SyntaxNode, SyntaxToken, WalkEvent,
     ast::{self, HasName},
 };
 
@@ -25,7 +25,7 @@ use crate::{
 };
 
 const MAGIC: &[u8; 4] = b"NAMK";
-const FORMAT: u8 = 2;
+const FORMAT: u8 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum UnitKind {
@@ -105,10 +105,13 @@ pub const NO_MANGLE: u16 = 32;
 pub const FOREIGN: u16 = 64;
 /// An impl of a trait.
 pub const TRAIT_IMPL: u16 = 128;
-/// Documentation that is not written here: `#[doc = include_str!(..)]`.
+/// Documentation that only some builds have: `#[cfg_attr(.., doc = ..)]`.
 pub const DOC_OPAQUE: u16 = 256;
 /// A [`UnitKind::Doc`] of inner documentation (`//!`): it documents the module.
 pub const INNER_DOC: u16 = 512;
+/// A [`UnitKind::Doc`] whose text is in another file, `#[doc = include_str!(..)]`: its span
+/// is the attribute's, and [`Marks::doc_files`] has the path if it is known.
+pub const DOC_FILE: u16 = 4096;
 /// A macro definition or call with `impl` in its tokens: it may implement a trait.
 pub const HAS_IMPL: u16 = 1024;
 /// A macro definition that declares an item named by an argument: `fn $name`.
@@ -193,6 +196,14 @@ pub struct Marks {
     pub variants: Vec<(u32, u32)>,
     /// `(name, unit)` of each identifier in the code of a [`UnitKind::Doc`], sorted.
     pub doc_toks: Vec<(u32, u32)>,
+    /// `(name, at)` of each word of a string literal that may be part of a path: a run of
+    /// letters, digits, `_`, `-` and `.` in a string with a `/` or without whitespace.
+    /// Sorted.
+    pub strs: Vec<(u32, u32)>,
+    /// `(unit, path)` of each [`DOC_FILE`] unit whose file is known: relative to the file's
+    /// directory, or with a leading `/` to the package's, as
+    /// `concat!(env!("CARGO_MANIFEST_DIR"), "/README.md")` gives it. Sorted.
+    pub doc_files: Vec<(u32, String)>,
 }
 
 impl Marks {
@@ -212,6 +223,15 @@ impl Marks {
         let from = self.toks.partition_point(|t| t.name < sym);
         let to = self.toks.partition_point(|t| t.name <= sym);
         &self.toks[from..to]
+    }
+
+    /// The offsets of the string words named `sym`.
+    pub fn strs_named(&self, sym: u32) -> impl Iterator<Item = u32> + '_ {
+        let from = self.strs.partition_point(|s| s.0 < sym);
+        self.strs[from..]
+            .iter()
+            .take_while(move |s| s.0 == sym)
+            .map(|s| s.1)
     }
 
     /// The innermost unit around a byte offset that is not a documentation test.
@@ -271,12 +291,17 @@ impl Marks {
             w.u8(t.class as u8 | t.flags << 3);
             last = (t.name, t.at);
         }
-        for pairs in [&self.variants, &self.doc_toks] {
+        for pairs in [&self.variants, &self.doc_toks, &self.strs] {
             w.varint(pairs.len() as u64);
             for &(name, unit) in pairs {
                 w.varint(name.into());
                 w.varint(unit.into());
             }
+        }
+        w.varint(self.doc_files.len() as u64);
+        for (unit, path) in &self.doc_files {
+            w.varint((*unit).into());
+            w.str(path);
         }
         w.buf
     }
@@ -328,10 +353,13 @@ impl Marks {
             });
             last = (name, at);
         }
-        for pairs in [&mut m.variants, &mut m.doc_toks] {
+        for pairs in [&mut m.variants, &mut m.doc_toks, &mut m.strs] {
             for _ in 0..r.count()? {
                 pairs.push((r.u32()?, r.u32()?));
             }
+        }
+        for _ in 0..r.count()? {
+            m.doc_files.push((r.u32()?, r.str()?));
         }
         r.finish()?;
         m.check()?;
@@ -359,6 +387,9 @@ impl Marks {
             || !self.toks.is_sorted()
             || !pairs_ok(&self.variants)
             || !pairs_ok(&self.doc_toks)
+            || !self.strs.iter().all(|&(n, _)| name_ok(n))
+            || !self.strs.is_sorted()
+            || !self.doc_files.iter().all(|&(u, _)| u < units)
         {
             return Err(invalid("marks record out of range"));
         }
@@ -553,6 +584,8 @@ struct Open {
     /// The text of its documentation, each piece with the offset of its start.
     doc: Vec<(u32, String)>,
     inner_doc: Vec<(u32, String)>,
+    /// `(start, end, inner, path)` of each `#[doc = ..]` whose text is in another file.
+    doc_files: Vec<(u32, u32, bool, Option<String>)>,
     /// The identifiers of an attribute macro's unit that are parameters: the macro may read
     /// their names, as `rstest` reads a parameter as the name of a fixture.
     params: Vec<(u32, u32)>,
@@ -776,6 +809,7 @@ impl Build {
             locals: Vec::new(),
             doc: Vec::new(),
             inner_doc: Vec::new(),
+            doc_files: Vec::new(),
             params: Vec::new(),
         });
     }
@@ -799,17 +833,28 @@ impl Build {
         // the unit, but its tokens and strings are the unit's.
         let inner = attr.excl_token().is_some();
         let own = inner || node.parent().as_ref() == Some(&self.top().node);
-        let at: u32 = node.text_range().start().into();
+        let span = (
+            node.text_range().start().into(),
+            node.text_range().end().into(),
+        );
         let mut strings = false;
         if let Some(meta) = attr.meta() {
-            self.meta(meta, own, inner, at, &mut strings);
+            self.meta(meta, own, inner, span, &mut strings);
         }
         self.attr = Some(strings);
     }
 
     /// One attribute, or one that a `cfg_attr` gives. `strings` is set if its strings may
     /// name code: it is an attribute macro or the helper of one.
-    fn meta(&mut self, meta: ast::Meta, own: bool, inner: bool, at: u32, strings: &mut bool) {
+    fn meta(
+        &mut self,
+        meta: ast::Meta,
+        own: bool,
+        inner: bool,
+        span: (u32, u32),
+        strings: &mut bool,
+    ) {
+        let at = span.0;
         let meta = match meta {
             ast::Meta::CfgAttrMeta(c) => {
                 if own {
@@ -821,7 +866,7 @@ impl Build {
                     if doc && own {
                         self.flag(DOC_OPAQUE);
                     } else {
-                        self.meta(m, own, inner, at, strings);
+                        self.meta(m, own, inner, span, strings);
                     }
                 }
                 return;
@@ -833,7 +878,7 @@ impl Build {
                 return;
             }
             ast::Meta::UnsafeMeta(u) => match u.meta() {
-                Some(m) => return self.meta(m, own, inner, at, strings),
+                Some(m) => return self.meta(m, own, inner, span, strings),
                 None => return,
             },
             m => m,
@@ -872,8 +917,16 @@ impl Build {
                 match (text, inner) {
                     (Some(text), false) => self.top().doc.push((at, text)),
                     (Some(text), true) => self.top().inner_doc.push((at, text)),
-                    // `#[doc = include_str!("..")]`.
-                    (None, _) => self.flag(DOC_OPAQUE),
+                    // `#[doc = include_str!("..")]`, or text that is not known here.
+                    (None, _) => {
+                        let path = match kv.expr() {
+                            Some(ast::Expr::MacroExpr(m)) => {
+                                m.macro_call().and_then(|c| included(&c))
+                            }
+                            _ => None,
+                        };
+                        self.top().doc_files.push((span.0, span.1, inner, path));
+                    }
                 }
             }
         }
@@ -912,22 +965,14 @@ impl Build {
             K::STRING if self.attr == Some(true) => {
                 // The words of the string that can be names.
                 let text = t.text();
-                let word = |c: char| c.is_alphanumeric() || c == '_';
-                let mut from = None;
-                for (i, c) in text.char_indices().chain([(text.len(), ' ')]) {
-                    match (word(c), from) {
-                        (true, None) => from = Some(i),
-                        (false, Some(f)) => {
-                            let w = &text[f..i];
-                            if !w.starts_with(|c: char| c.is_ascii_digit()) {
-                                self.tok(w, at + f as u32, Class::Str, 0);
-                            }
-                            from = None;
-                        }
-                        _ => {}
+                for (i, w) in runs(text, |c| c.is_alphanumeric() || c == '_') {
+                    if !w.starts_with(|c: char| c.is_ascii_digit()) {
+                        self.tok(w, at + i as u32, Class::Str, 0);
                     }
                 }
+                self.string_words(text, at);
             }
+            K::STRING | K::BYTE_STRING => self.string_words(t.text(), at),
             K::IDENT if self.attr != Some(false) => self.ident(t, at),
             K::IMPL_KW if self.trees > 0 => self.flag(HAS_IMPL),
             K::DOLLAR
@@ -937,6 +982,18 @@ impl Build {
                 self.flag(DECLARES_ARG)
             }
             _ => {}
+        }
+    }
+
+    /// Notes the words of a string literal that may be part of a path, as [`Marks::strs`].
+    fn string_words(&mut self, text: &str, at: u32) {
+        if text.contains(char::is_whitespace) && !text.contains('/') {
+            return;
+        }
+        let path = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.');
+        for (i, w) in runs(text, path) {
+            let sym = self.sym(w);
+            self.out.strs.push((sym, at + i as u32));
         }
     }
 
@@ -1083,6 +1140,27 @@ impl Build {
                 t.flags |= LOCAL;
             }
         }
+        for (start, end, inner, path) in open.doc_files {
+            let unit = self.out.units.len() as u32;
+            let flags = if inner {
+                DOC_FILE | INNER_DOC
+            } else {
+                DOC_FILE
+            };
+            self.out.units.push(Unit {
+                kind: UnitKind::Doc,
+                flags,
+                parent: open.unit,
+                name: NONE,
+                name_at: start,
+                start,
+                end,
+                body: end,
+                self_at: NONE,
+                trait_at: NONE,
+            });
+            self.out.doc_files.extend(path.map(|p| (unit, p)));
+        }
         for (doc, flags) in [(open.doc, 0), (open.inner_doc, INNER_DOC)] {
             let names = doc_code(&doc);
             if names.is_empty() {
@@ -1126,7 +1204,12 @@ impl Build {
         for t in &mut m.toks {
             t.name = rank[t.name as usize];
         }
-        for (name, _) in m.variants.iter_mut().chain(&mut m.doc_toks) {
+        for (name, _) in m
+            .variants
+            .iter_mut()
+            .chain(&mut m.doc_toks)
+            .chain(&mut m.strs)
+        {
             *name = rank[*name as usize];
         }
         // Units were pushed when they opened, but a documentation test when its unit closed.
@@ -1148,14 +1231,84 @@ impl Build {
         for (_, unit) in m.variants.iter_mut().chain(&mut m.doc_toks) {
             *unit = place[*unit as usize];
         }
+        for (unit, _) in &mut m.doc_files {
+            *unit = place[*unit as usize];
+        }
         m.toks.sort_unstable();
         m.toks.dedup();
         m.variants.sort_unstable();
         m.variants.dedup();
         m.doc_toks.sort_unstable();
         m.doc_toks.dedup();
+        m.strs.sort_unstable();
+        m.strs.dedup();
+        m.doc_files.sort_unstable();
         self.out
     }
+}
+
+/// The maximal runs of characters of `text` that `word` takes, with their byte offsets.
+fn runs(text: &str, word: impl Fn(char) -> bool) -> Vec<(usize, &str)> {
+    let mut out = Vec::new();
+    let mut from = None;
+    for (i, c) in text.char_indices().chain([(text.len(), ' ')]) {
+        match (word(c), from) {
+            (true, None) => from = Some(i),
+            (false, Some(f)) => {
+                out.push((f, &text[f..i]));
+                from = None;
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The path that `include_str!("path")` or
+/// `include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/path"))` reads, as
+/// [`Marks::doc_files`] holds it.
+fn included(call: &ast::MacroCall) -> Option<String> {
+    use SyntaxKind as K;
+    let name = call.path()?.segment()?.name_ref()?;
+    if name.text() != "include_str" {
+        return None;
+    }
+    let toks: Vec<SyntaxToken> = call
+        .token_tree()?
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|e| e.into_token())
+        .filter(|t| !trivia(t.kind()))
+        .collect();
+    let lit = |t: &SyntaxToken| {
+        ast::String::cast(t.clone()).and_then(|s| s.value().ok().map(|v| v.to_string()))
+    };
+    let texts: Vec<&str> = toks.iter().map(|t| t.text()).collect();
+    match texts.as_slice() {
+        ["(", _, ")"] if toks[1].kind() == K::STRING => lit(&toks[1]),
+        [
+            "(",
+            "concat",
+            "!",
+            "(",
+            "env",
+            "!",
+            "(",
+            "\"CARGO_MANIFEST_DIR\"",
+            ")",
+            ",",
+            _,
+            ")",
+            ")",
+        ] => lit(&toks[10]).filter(|p| p.starts_with('/')),
+        _ => None,
+    }
+}
+
+/// The identifiers in the code that rustdoc tests in a documentation file, as
+/// `#[doc = include_str!(..)]` reads it.
+pub fn doc_file_names(text: &str) -> Vec<String> {
+    doc_code(&[(0, text.to_string())])
 }
 
 /// The words after a code fence that leave the block Rust code that rustdoc tests.
