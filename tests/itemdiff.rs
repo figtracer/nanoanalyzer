@@ -1386,3 +1386,25 @@ fn a_doc_comment_in_a_call_matches_as_the_attribute_rustc_reads() {
     assert_eq!(g.generated[0].attr_hash, w.items[0].attr_hash);
     assert_eq!(g.generated[0].body_hash, w.items[0].body_hash);
 }
+
+#[test]
+fn a_call_with_a_token_that_the_editions_lex_apart_is_not_expanded() {
+    // From edition 2021, `'r#a` is one raw lifetime; before, it is `'r`, `#` and `a`. Before
+    // edition 2021, `k#fn` is `k`, `#` and `fn`; after, rustc rejects it. With rustc 1.98 each
+    // call below takes `Two` in editions 2015 and 2018, and `One` in 2021 and 2024 or does not
+    // compile there. The edition is unknown, so none is expanded.
+    for (rule, call) in [
+        ("$x:lifetime", "'r#a"),
+        ("$x:tt", "'r#fn"),
+        ("[$x:tt]", "['r#a]"),
+        ("$x:tt", "k#fn"),
+        ("$x:tt", "k#a"),
+        ("$x:ident", "k#a"),
+    ] {
+        let src = format!(
+            "macro_rules! m {{\n    ({rule}) => {{ pub struct One; }};\n    \
+             ($($t:tt)*) => {{ pub struct Two; }};\n}}\nm!({call});\n"
+        );
+        assert_eq!(generated(&src), Vec::<String>::new(), "({rule}) m!({call})");
+    }
+}
