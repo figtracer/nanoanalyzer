@@ -1444,3 +1444,21 @@ fn a_macro_use_module_extends_the_scope_of_its_macros() {
     let src = "macro_rules! j { () => { pub struct D; } }\n#[macro_use]\nmod x;\nj!();\n";
     assert_eq!(generated(src), Vec::<String>::new());
 }
+
+#[test]
+fn a_name_in_a_matcher_is_compared_as_rustc_compares_names() {
+    // rustc compares names in Unicode normal form C, so `e` with a combining acute accent is
+    // the name `é` and the first rule matches: rustc 1.98 defines `One` in editions 2015 to
+    // 2024. The expander does not normalize names, so it does not expand the call.
+    let src = "macro_rules! m {\n    (\u{e9}) => { pub struct One; };\n    \
+               ($($t:tt)*) => { pub struct Two; };\n}\nm!(e\u{301});\n";
+    assert_eq!(generated(src), Vec::<String>::new());
+    // The same holds for the name of a lifetime.
+    let src = "macro_rules! m {\n    ('\u{e9}) => { pub struct One; };\n    \
+               ($($t:tt)*) => { pub struct Two; };\n}\nm!('e\u{301});\n";
+    assert_eq!(generated(src), Vec::<String>::new());
+    // The same name in the same form matches.
+    let src = "macro_rules! m {\n    (\u{e9}) => { pub struct One; };\n    \
+               ($($t:tt)*) => { pub struct Two; };\n}\nm!(\u{e9});\n";
+    assert_eq!(generated(src), ["One"]);
+}
