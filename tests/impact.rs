@@ -432,3 +432,22 @@ mod tests {
     // `#[crate::test]` may emit `uses_a_with_nest_service` next to `uses_a`.
     assert!(lines.iter().any(|l| l.contains("'tests::'")), "{lines:?}");
 }
+
+#[test]
+fn a_same_size_edit_in_the_second_of_the_index_is_seen() {
+    let repo = Repo::new(&[("Cargo.toml", MANIFEST), ("src/lib.rs", LIB)]);
+    let file = repo.dir.path().join("src/lib.rs");
+    let index = repo.dir.path().join(".git/index");
+    // git compares whole seconds. An edit in the second of the checkout before it, with
+    // the same size, is told only by the index's own time, which is in that second too.
+    let then = fs::metadata(&file).unwrap().modified().unwrap();
+    repo.write(&[("src/lib.rs", &LIB.replace("{ 2 }", "{ 3 }"))]);
+    for path in [&index, &file] {
+        let f = fs::OpenOptions::new().write(true).open(path).unwrap();
+        f.set_modified(then).unwrap();
+    }
+    // The command runs in a later second.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let out = repo.run(&["tests", "HEAD"]);
+    assert!(out.contains("tests::uses_b"), "{out}");
+}
