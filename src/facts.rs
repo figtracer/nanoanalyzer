@@ -23,7 +23,7 @@ use crate::{
 };
 
 const MAGIC: &[u8; 4] = b"NAFX";
-const FORMAT: u8 = 3;
+const FORMAT: u8 = 4;
 
 /// No row: the file's root scope has no parent, a glob has no name, and so on.
 pub const NONE: u32 = u32::MAX;
@@ -62,6 +62,20 @@ pub struct Scope {
     pub macros: bool,
     /// An inline module with a `#[path]` attribute: its `mod` declarations are not followed.
     pub path_attr: bool,
+    /// The scope of a [`Template`].
+    pub template: bool,
+}
+
+/// The items in the braces of a macro call in item position, as `cfg_unix! { fn f() {} }`,
+/// read as items of a scope of their own. They are items of the module `host` only if every
+/// macro of that name gives its items back in place ([`Rest::Items`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Template {
+    /// The module scope that the call is in.
+    pub host: u32,
+    pub scope: u32,
+    /// The name of the macro.
+    pub name: u32,
 }
 
 /// A `mod name;` declaration, with the name of its `#[path]` file if it has one.
@@ -331,6 +345,59 @@ pub struct Site {
     pub recv: Recv,
 }
 
+/// An argument of a macro call that was read as an expression. Its sites count only if every
+/// macro of that name takes an expression there and writes it where the call is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Guard {
+    /// The sites in the argument: a run of `sites`.
+    pub sites: Run,
+    /// The path of the macro.
+    pub name: PathRef,
+    /// The place of the argument among the `count` arguments of the call.
+    pub arg: u32,
+    pub count: u32,
+    /// The guard of the argument around the call, or [`NONE`].
+    pub parent: u32,
+}
+
+/// What a rule of a `macro_rules!` does with one argument.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArgKind {
+    /// An `expr` fragment that the rule writes as code of the place of the call.
+    Expr,
+    Other,
+}
+
+/// What follows the listed arguments of a rule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rest {
+    /// Nothing.
+    End,
+    /// Any number of arguments of this kind.
+    Any(ArgKind),
+    /// The matcher is not a list of fragments between commas: the rule may take any call.
+    Opaque,
+    /// The rule takes items, `$($i:item)*`, and writes each where the call is, with no more
+    /// than attributes before it.
+    Items,
+}
+
+const RESTS: [Rest; 5] = [
+    Rest::End,
+    Rest::Any(ArgKind::Expr),
+    Rest::Any(ArgKind::Other),
+    Rest::Opaque,
+    Rest::Items,
+];
+
+/// One rule of a `macro_rules!`: the kinds of its arguments, a run of `rule_args`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MacroRule {
+    pub def: u32,
+    pub args: Run,
+    pub rest: Rest,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Facts {
     /// Sorted, without duplicates. Raw prefixes are removed.
@@ -348,6 +415,13 @@ pub struct Facts {
     /// The names after `fn` in the tokens of macro calls and macro definitions, sorted: the
     /// functions that a macro may declare.
     pub macro_fns: Vec<u32>,
+    /// Sorted by the start of `sites`; a guard comes after the one around it.
+    pub guards: Vec<Guard>,
+    /// The rules of each `macro_rules!`, in the order of `defs`.
+    pub macro_rules: Vec<MacroRule>,
+    pub rule_args: Vec<ArgKind>,
+    /// Sorted by `(host, scope)`.
+    pub templates: Vec<Template>,
 }
 
 impl Facts {
@@ -369,6 +443,42 @@ impl Facts {
 
     pub fn kids(&self, ty: &Ty) -> &[u32] {
         &self.ty_kids[ty.kids.start as usize..(ty.kids.start + ty.kids.len) as usize]
+    }
+
+    /// The innermost guard of a site, or [`NONE`].
+    pub fn guard_of(&self, site: u32) -> u32 {
+        let holds = |g: &Guard| g.sites.start <= site && site - g.sites.start < g.sites.len;
+        // Guards nest or are apart: the one that holds the site is the last that starts at or
+        // before it, or one around that.
+        let mut at = match self.guards.partition_point(|g| g.sites.start <= site) {
+            0 => NONE,
+            n => n as u32 - 1,
+        };
+        while let Some(g) = self.guards.get(at as usize) {
+            if holds(g) {
+                return at;
+            }
+            at = g.parent;
+        }
+        NONE
+    }
+
+    /// The templates of the module scope `host`.
+    pub fn templates_of(&self, host: u32) -> &[Template] {
+        let lo = self.templates.partition_point(|t| t.host < host);
+        let hi = self.templates.partition_point(|t| t.host <= host);
+        &self.templates[lo..hi]
+    }
+
+    /// The rules of the macro that the row `def` defines.
+    pub fn rules_of(&self, def: u32) -> &[MacroRule] {
+        let lo = self.macro_rules.partition_point(|r| r.def < def);
+        let hi = self.macro_rules.partition_point(|r| r.def <= def);
+        &self.macro_rules[lo..hi]
+    }
+
+    pub fn rule_args(&self, rule: &MacroRule) -> &[ArgKind] {
+        &self.rule_args[rule.args.start as usize..(rule.args.start + rule.args.len) as usize]
     }
 
     /// The definitions of `name` that `owner` holds, or with [`NONE`], that `scope` declares.
@@ -413,7 +523,8 @@ impl Facts {
         w.varint(self.scopes.len() as u64);
         for s in &self.scopes {
             opt(&mut w, s.parent);
-            w.u8(u8::from(s.module) | u8::from(s.macros) << 1 | u8::from(s.path_attr) << 2);
+            let bits = [s.module, s.macros, s.path_attr, s.template];
+            w.u8((0..4).map(|i| u8::from(bits[i]) << i).sum());
         }
         w.varint(self.mods.len() as u64);
         for m in &self.mods {
@@ -505,6 +616,30 @@ impl Facts {
         for &n in &self.macro_fns {
             w.varint(n.into());
         }
+        w.varint(self.guards.len() as u64);
+        for g in &self.guards {
+            w.varint(g.sites.start.into());
+            w.varint(g.sites.len.into());
+            path(&mut w, g.name);
+            w.varint(g.arg.into());
+            w.varint(g.count.into());
+            opt(&mut w, g.parent);
+        }
+        w.varint(self.macro_rules.len() as u64);
+        for r in &self.macro_rules {
+            w.varint(r.def.into());
+            w.u8(RESTS.iter().position(|x| *x == r.rest).expect("listed") as u8);
+            w.varint(r.args.len.into());
+            for &k in self.rule_args(r) {
+                w.u8(k as u8);
+            }
+        }
+        w.varint(self.templates.len() as u64);
+        for t in &self.templates {
+            w.varint(t.host.into());
+            w.varint(t.scope.into());
+            w.varint(t.name.into());
+        }
         w.buf
     }
 
@@ -522,6 +657,7 @@ impl Facts {
                 module: bits & 1 != 0,
                 macros: bits & 2 != 0,
                 path_attr: bits & 4 != 0,
+                template: bits & 8 != 0,
             });
         }
         for _ in 0..r.count()? {
@@ -630,6 +766,39 @@ impl Facts {
         for _ in 0..r.count()? {
             f.macro_fns.push(r.u32()?);
         }
+        for _ in 0..r.count()? {
+            f.guards.push(Guard {
+                sites: Run {
+                    start: r.u32()?,
+                    len: r.u32()?,
+                },
+                name: unpath(&mut r)?,
+                arg: r.u32()?,
+                count: r.u32()?,
+                parent: unopt(&mut r)?,
+            });
+        }
+        for _ in 0..r.count()? {
+            let (def, rest) = (r.u32()?, *pick(&RESTS, r.u8()?)?);
+            let args = Run {
+                start: f.rule_args.len() as u32,
+                len: r.count()? as u32,
+            };
+            for _ in 0..args.len {
+                f.rule_args.push(match r.u8()? {
+                    0 => ArgKind::Expr,
+                    _ => ArgKind::Other,
+                });
+            }
+            f.macro_rules.push(MacroRule { def, args, rest });
+        }
+        for _ in 0..r.count()? {
+            f.templates.push(Template {
+                host: r.u32()?,
+                scope: r.u32()?,
+                name: r.u32()?,
+            });
+        }
         r.finish()?;
         f.check()?;
         Ok(f)
@@ -701,7 +870,24 @@ impl Facts {
                 let (a, b) = e.kind.slots();
                 fits(a, e.a) && fits(b, e.b)
             })
-            && self.macro_fns.iter().all(|&n| n < names);
+            && self.macro_fns.iter().all(|&n| n < names)
+            // A guard's parent comes before it, so a walk out ends.
+            && self.guards.iter().enumerate().all(|(i, g)| {
+                path_ok(g.name)
+                    && g.name.len != 0
+                    && (g.parent == NONE || (g.parent as usize) < i)
+                    && g.sites.start.checked_add(g.sites.len).is_some_and(|end| end <= sites)
+            })
+            && self.guards.windows(2).all(|w| w[0].sites.start <= w[1].sites.start)
+            && self.macro_rules.iter().all(|r| r.def < defs)
+            && self.macro_rules.windows(2).all(|w| w[0].def <= w[1].def)
+            && self.templates.iter().all(|t| {
+                let scope = self.scopes.get(t.scope as usize);
+                t.name < names
+                    && scope.is_some_and(|s| s.template && !s.module)
+                    && self.scopes.get(t.host as usize).is_some_and(|s| s.module)
+            })
+            && self.templates.windows(2).all(|w| (w[0].host, w[0].scope) < (w[1].host, w[1].scope));
         if ok { Ok(()) } else { Err(bad()) }
     }
 }
@@ -765,6 +951,7 @@ fn build(text: &str) -> Facts {
         bound: Vec::new(),
         env: Vec::new(),
         floor: 0,
+        guard: NONE,
         path_sites: Vec::new(),
         method_sites: Vec::new(),
         shared: BTreeMap::new(),
@@ -775,6 +962,7 @@ fn build(text: &str) -> Facts {
         module: true,
         macros: false,
         path_attr: false,
+        template: false,
     });
     x.walk(file.syntax());
     x.finish()
@@ -891,6 +1079,8 @@ struct Extract {
     /// innermost function, const or static.
     env: Vec<Binding>,
     floor: usize,
+    /// The guard of the macro argument that the walk is in, or [`NONE`].
+    guard: u32,
     /// The site of each path, by the file offset where the path starts, and of each method
     /// call, by the offset where the call ends. Both are sorted.
     path_sites: Vec<(u32, u32)>,
@@ -961,15 +1151,16 @@ impl Extract {
         let Some(tree) = call.children().find(|n| n.kind() == K::TOKEN_TREE) else {
             return;
         };
-        let name = ast::MacroCall::cast(call.clone())
-            .and_then(|c| c.path()?.segment()?.name_ref())
+        let path = ast::MacroCall::cast(call.clone()).and_then(|c| c.path());
+        let name = path
+            .as_ref()
+            .and_then(|p| p.segment()?.name_ref())
             .map(|n| n.text().to_string());
         let text = tree.text().to_string();
+        let standard = name.is_some_and(|n| EXPR_MACROS.contains(&n.as_str()));
         // Each level parses its text again: a bound keeps the work linear in the file.
-        let exprs = !in_items
+        if !(standard && in_items)
             && self.macro_depth < MAX_MACRO_DEPTH
-            && name.is_some_and(|n| EXPR_MACROS.contains(&n.as_str()));
-        if exprs
             && text.len() >= 2
             && text.is_char_boundary(1)
             && text.is_char_boundary(text.len() - 1)
@@ -986,7 +1177,11 @@ impl Extract {
                 let shift = self.shift;
                 self.shift += i64::from(start) + 1 - ARGS_PREFIX.len() as i64;
                 self.macro_depth += 1;
-                self.walk(&args);
+                match (standard, path) {
+                    (true, _) => self.walk(&args),
+                    (false, Some(path)) => self.guarded_args(&path, &args),
+                    (false, None) => {}
+                }
                 self.macro_depth -= 1;
                 self.shift = shift;
                 return;
@@ -1022,6 +1217,156 @@ impl Extract {
             };
             let path = self.store(vec![seg], 0, true);
             self.site(kind, path, Recv::Tokens);
+        }
+    }
+
+    /// The functions that a macro may declare where it is called: each name after `fn` in
+    /// its definition, or in the tokens of a call.
+    fn macro_fns(&mut self, node: &SyntaxNode) {
+        use SyntaxKind as K;
+        let mut after_fn = false;
+        for t in node
+            .descendants_with_tokens()
+            .filter_map(|t| t.into_token())
+        {
+            match t.kind() {
+                K::WHITESPACE | K::COMMENT => {}
+                K::IDENT if after_fn => {
+                    let name = self.sym(t.text());
+                    self.out.macro_fns.push(name);
+                    after_fn = false;
+                }
+                kind => after_fn = kind == K::FN_KW,
+            }
+        }
+    }
+
+    /// Reads the braces of a macro call in a module as items, in a [`Template`]. False if
+    /// they are not items, or if the call is not in a module.
+    fn template(&mut self, call: &SyntaxNode) -> bool {
+        use SyntaxKind as K;
+        let here = self.out.scopes[self.scope() as usize];
+        let tree = call.children().find(|n| n.kind() == K::TOKEN_TREE);
+        let name = lone_name(ast::MacroCall::cast(call.clone()).and_then(|c| c.path()));
+        let (Some(tree), Some(name)) = (tree, name) else {
+            return false;
+        };
+        let text = tree.text().to_string();
+        if !(here.module || here.template)
+            || self.macro_depth >= MAX_MACRO_DEPTH
+            || !(text.starts_with('{') && text.ends_with('}') && text.len() >= 2)
+        {
+            return false;
+        }
+        let parse = SourceFile::parse(&text[1..text.len() - 1], EDITION);
+        let root = parse.tree().syntax().clone();
+        if !parse.errors().is_empty() || root.children().next().is_none() {
+            return false;
+        }
+        // If the macro does not give the items back, it may still declare these.
+        self.macro_mods(call);
+        self.macro_fns(&tree);
+        let scope = self.out.scopes.len() as u32;
+        self.out.scopes.push(Scope {
+            parent: self.scope(),
+            module: false,
+            macros: false,
+            path_attr: false,
+            template: true,
+        });
+        let template = Template {
+            host: self.out.module_of(self.scope()),
+            scope,
+            name: self.sym(&name),
+        };
+        self.out.templates.push(template);
+        let start: u32 = tree.text_range().start().into();
+        let shift = self.shift;
+        self.shift += i64::from(start) + 1;
+        self.macro_depth += 1;
+        self.scopes.push(scope);
+        self.walk(&root);
+        self.scopes.pop();
+        self.macro_depth -= 1;
+        self.shift = shift;
+        true
+    }
+
+    /// Reads the arguments of a macro that is not a standard one as expressions, each under
+    /// a [`Guard`]: the resolver takes its sites only if the macro's rules allow it.
+    fn guarded_args(&mut self, path: &ast::Path, args: &SyntaxNode) {
+        let mut segs = Vec::new();
+        let flags = self.segments(path, &mut segs);
+        if flags & OPAQUE != 0 || segs.is_empty() {
+            return;
+        }
+        let name = self.store(segs, flags, false);
+        let args: Vec<SyntaxNode> = args.children().collect();
+        let (outer, env) = (self.guard, self.env.len());
+        for (i, arg) in args.iter().enumerate() {
+            let at = self.out.guards.len();
+            self.out.guards.push(Guard {
+                sites: Run {
+                    start: self.out.sites.len() as u32,
+                    len: 0,
+                },
+                name,
+                arg: i as u32,
+                count: args.len() as u32,
+                parent: outer,
+            });
+            self.guard = at as u32;
+            self.walk(arg);
+            self.env.truncate(env);
+            let len = self.out.sites.len() as u32 - self.out.guards[at].sites.start;
+            match len {
+                // No site: no guard, and none inside it.
+                0 => self.out.guards.truncate(at),
+                _ => self.out.guards[at].sites.len = len,
+            }
+        }
+        self.guard = outer;
+    }
+
+    /// The rules of a `macro_rules!`: for each, what it does with the arguments of a call.
+    fn macro_rules(&mut self, def: u32, node: &SyntaxNode) {
+        use SyntaxKind as K;
+        let Some(body) = node.children().find(|n| n.kind() == K::TOKEN_TREE) else {
+            return;
+        };
+        // A rule is a matcher, `=>` and a transcriber: the groups of the body, in pairs.
+        let groups: Vec<SyntaxNode> = body
+            .children()
+            .filter(|n| n.kind() == K::TOKEN_TREE)
+            .collect();
+        for rule in groups.chunks(2) {
+            let (matcher, transcriber) = match rule {
+                [m, t] => (tokens_in(m), tokens_in(t)),
+                _ => continue,
+            };
+            let start = self.out.rule_args.len() as u32;
+            let rest = match matcher_args(&matcher) {
+                _ if gives_items(&matcher, &transcriber) => Rest::Items,
+                Some((args, rest)) => {
+                    let kind = |arg: &Fragment| match arg.expr
+                        && written_in_place(&transcriber, &arg.name)
+                    {
+                        true => ArgKind::Expr,
+                        false => ArgKind::Other,
+                    };
+                    self.out.rule_args.extend(args.iter().map(kind));
+                    match rest {
+                        Some(arg) => Rest::Any(kind(&arg)),
+                        None => Rest::End,
+                    }
+                }
+                None => Rest::Opaque,
+            };
+            let args = Run {
+                start,
+                len: self.out.rule_args.len() as u32 - start,
+            };
+            self.out.macro_rules.push(MacroRule { def, args, rest });
         }
     }
 
@@ -1173,6 +1518,7 @@ impl Extract {
             module,
             macros: false,
             path_attr,
+            template: false,
         });
         self.scopes.push(scope);
         self.frame(node).scope = true;
@@ -1417,9 +1763,14 @@ impl Extract {
                 let Some(name) = name() else {
                     return Descend::No;
                 };
+                let inline = node.children().any(|n| n.kind() == K::ITEM_LIST);
+                if !inline && self.out.scopes[self.scope() as usize].template {
+                    // Declared where the call is, by `macro_mods`.
+                    return Descend::No;
+                }
                 let def = self.def(Kind::Mod, Some(name), node, false);
                 let path = attrs(node).find_map(|a| path_attr(&a));
-                if node.children().any(|n| n.kind() == K::ITEM_LIST) {
+                if inline {
                     let scope = self.push_scope(node, true, path.is_some());
                     self.out.defs[def as usize].link = scope;
                 } else {
@@ -1493,6 +1844,14 @@ impl Extract {
                     let def = self.def(Kind::Variant, Some(name), node, true);
                     let record = node.children().any(|n| n.kind() == K::RECORD_FIELD_LIST);
                     self.out.defs[def as usize].flags |= if record { 0 } else { CTOR };
+                    // The type of the one field of `Variant(Type)`: what its pattern binds.
+                    let fields = node.children().find(|n| n.kind() == K::TUPLE_FIELD_LIST);
+                    let mut fields = fields.into_iter().flat_map(|l| l.children());
+                    let fields = fields.by_ref().filter_map(ast::TupleField::cast);
+                    let fields: Vec<ast::TupleField> = fields.take(2).collect();
+                    if let [field] = fields.as_slice() {
+                        self.out.defs[def as usize].ty = self.ty(field.ty());
+                    }
                 }
             }
             K::RECORD_FIELD => {
@@ -1561,24 +1920,12 @@ impl Extract {
                     _ => Kind::Macro,
                 };
                 if let Some(name) = name() {
-                    self.def(kind, Some(name), node, false);
-                }
-                // The functions that the macro may declare where it is called.
-                let mut after_fn = false;
-                for t in node
-                    .descendants_with_tokens()
-                    .filter_map(|t| t.into_token())
-                {
-                    match t.kind() {
-                        K::WHITESPACE | K::COMMENT => {}
-                        K::IDENT if after_fn => {
-                            let name = self.sym(t.text());
-                            self.out.macro_fns.push(name);
-                            after_fn = false;
-                        }
-                        kind => after_fn = kind == K::FN_KW,
+                    let def = self.def(kind, Some(name), node, false);
+                    if kind == Kind::MacroRules {
+                        self.macro_rules(def, node);
                     }
                 }
+                self.macro_fns(node);
                 return Descend::No;
             }
             K::MACRO_CALL => {
@@ -1589,6 +1936,9 @@ impl Extract {
                     )
                 });
                 if in_items {
+                    if self.template(node) {
+                        return Descend::No;
+                    }
                     let scope = self.scope() as usize;
                     self.out.scopes[scope].macros = true;
                     self.macro_mods(node);
@@ -1954,6 +2304,13 @@ impl Extract {
                     None => NONE,
                 }
             }
+            // `list[i]` is an element; `list[a..b]` is not.
+            ast::Expr::IndexExpr(i)
+                if !matches!(i.index(), Some(ast::Expr::RangeExpr(_)) | None) =>
+            {
+                let a = self.expr_of(i.base(), cx);
+                self.expr(ExprKind::Elem, a, NONE)
+            }
             ast::Expr::Literal(_) => self.expr(ExprKind::Literal, NONE, NONE),
             ast::Expr::PathExpr(p) => {
                 let Some(path) = p.path() else { return NONE };
@@ -2160,6 +2517,10 @@ impl Extract {
         for n in &mut f.macro_fns {
             *n = sym(*n);
         }
+        for t in &mut f.templates {
+            t.name = sym(t.name);
+        }
+        f.templates.sort_by_key(|t| (t.host, t.scope));
         f.macro_fns.sort_unstable();
         f.macro_fns.dedup();
         for s in &mut f.sites {
@@ -2185,6 +2546,11 @@ impl Extract {
         for m in &mut f.mods {
             m.def = moved(m.def);
         }
+        for r in &mut f.macro_rules {
+            r.def = moved(r.def);
+        }
+        // Stable: the rules of a macro keep their order.
+        f.macro_rules.sort_by_key(|r| r.def);
         for o in &mut f.owners {
             o.def = moved(o.def);
         }
@@ -2199,6 +2565,230 @@ impl Extract {
 
 fn unraw(name: &str) -> &str {
     name.strip_prefix("r#").unwrap_or(name)
+}
+
+/// A token of a macro's matcher or transcriber, or a group of them.
+enum Token {
+    Leaf(SyntaxKind, String),
+    Group(Vec<Token>),
+}
+
+/// The tokens inside the delimiters of a token tree, without whitespace and comments.
+fn tokens_in(tree: &SyntaxNode) -> Vec<Token> {
+    use SyntaxKind as K;
+    let all: Vec<Token> = tree
+        .children_with_tokens()
+        .filter(|t| !matches!(t.kind(), K::WHITESPACE | K::COMMENT))
+        .map(|t| match t {
+            ra_ap_syntax::NodeOrToken::Node(n) => Token::Group(tokens_in(&n)),
+            ra_ap_syntax::NodeOrToken::Token(t) => Token::Leaf(t.kind(), t.text().to_string()),
+        })
+        .collect();
+    let inner = all.len().saturating_sub(1).max(1);
+    all.into_iter().take(inner).skip(1).collect()
+}
+
+/// A fragment of a matcher: `$name:kind`.
+struct Fragment {
+    name: String,
+    expr: bool,
+}
+
+/// Reads `$name:kind` at the start of `tokens`.
+fn fragment(tokens: &[Token]) -> Option<Fragment> {
+    use SyntaxKind as K;
+    match tokens {
+        [
+            Token::Leaf(K::DOLLAR, _),
+            Token::Leaf(_, name),
+            Token::Leaf(K::COLON, _),
+            Token::Leaf(_, kind),
+            ..,
+        ] => Some(Fragment {
+            name: name.clone(),
+            expr: kind == "expr",
+        }),
+        _ => None,
+    }
+}
+
+/// The arguments of a matcher that is a list of fragments between commas, and the fragment
+/// of a repetition that ends it: `$a:expr, $($rest:tt)*`. `None` for any other matcher.
+fn matcher_args(tokens: &[Token]) -> Option<(Vec<Fragment>, Option<Fragment>)> {
+    use SyntaxKind as K;
+    let comma = |t: Option<&Token>| matches!(t, Some(Token::Leaf(K::COMMA, _)));
+    let repeats = |t: Option<&Token>| matches!(t, Some(Token::Leaf(K::STAR | K::PLUS, _)));
+    let mut args = Vec::new();
+    let mut rest = None;
+    let mut at = 0;
+    while at < tokens.len() {
+        match (&tokens[at], tokens.get(at + 1)) {
+            (Token::Leaf(K::COMMA, _), _) if !args.is_empty() && rest.is_none() => at += 1,
+            // `$(,)?` or `$(,)*`: a comma may end the call.
+            (Token::Leaf(K::DOLLAR, _), Some(Token::Group(inner)))
+                if comma(inner.first()) && inner.len() == 1 =>
+            {
+                return (at + 3 == tokens.len()).then_some((args, rest));
+            }
+            // `$($x:kind),*`, `$($x:kind,)*`, `$(, $x:kind)*` and `$($x:tt)*`.
+            (Token::Leaf(K::DOLLAR, _), Some(Token::Group(inner))) if rest.is_none() => {
+                let lead = usize::from(comma(inner.first()));
+                let fragment = fragment(&inner[lead..])?;
+                let trail = usize::from(comma(inner.get(lead + 4)));
+                let sep = usize::from(comma(tokens.get(at + 2)));
+                let separated = lead + trail + sep == 1;
+                if inner.len() != lead + 4 + trail || !(separated || !fragment.expr) {
+                    return None;
+                }
+                if !repeats(tokens.get(at + 2 + sep)) {
+                    return None;
+                }
+                rest = Some(fragment);
+                at += 3 + sep;
+            }
+            (Token::Leaf(K::DOLLAR, _), _) if rest.is_none() => {
+                args.push(fragment(&tokens[at..])?);
+                at += 4;
+                if at < tokens.len() && !comma(tokens.get(at)) {
+                    // `$a:expr $(, $rest:expr)*` goes on without a comma of its own.
+                    let group =
+                        matches!(tokens.get(at + 1), Some(Token::Group(g)) if comma(g.first()));
+                    if !group {
+                        return None;
+                    }
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some((args, rest))
+}
+
+/// Whether a rule takes items, `$($i:item)*`, and writes each in place: `$( #[..] $i )*`.
+fn gives_items(matcher: &[Token], transcriber: &[Token]) -> bool {
+    use SyntaxKind as K;
+    fn repeated(tokens: &[Token]) -> Option<&Vec<Token>> {
+        match tokens {
+            [
+                Token::Leaf(K::DOLLAR, _),
+                Token::Group(inner),
+                Token::Leaf(K::STAR, _),
+            ] => Some(inner),
+            _ => None,
+        }
+    }
+    let (Some(taken), Some(given)) = (repeated(matcher), repeated(transcriber)) else {
+        return false;
+    };
+    let name = match taken.as_slice() {
+        [
+            Token::Leaf(K::DOLLAR, _),
+            Token::Leaf(_, name),
+            Token::Leaf(K::COLON, _),
+            Token::Leaf(_, kind),
+        ] if kind == "item" => name,
+        _ => return false,
+    };
+    // Attributes, then the item.
+    let (item, attrs) = match given.as_slice() {
+        [attrs @ .., Token::Leaf(K::DOLLAR, _), Token::Leaf(_, item)] => (item, attrs),
+        _ => return false,
+    };
+    item == name
+        && attrs
+            .chunks(2)
+            .all(|a| matches!(a, [Token::Leaf(K::POUND, _), Token::Group(_)]))
+}
+
+/// What the keywords at one level of a transcriber may do to the names of code beside them.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Shadow {
+    Nothing,
+    /// An item or an import: it may take a name of the code in its block.
+    Items,
+    /// A module, an impl or a trait: the code inside has another scope or another `Self`.
+    Scope,
+}
+
+fn shadow_of(kind: SyntaxKind, text: &str) -> Shadow {
+    use SyntaxKind as K;
+    match kind {
+        K::MOD_KW | K::IMPL_KW | K::TRAIT_KW => Shadow::Scope,
+        K::FN_KW
+        | K::STRUCT_KW
+        | K::ENUM_KW
+        | K::TYPE_KW
+        | K::CONST_KW
+        | K::STATIC_KW
+        | K::USE_KW
+        | K::EXTERN_KW => Shadow::Items,
+        _ if matches!(text, "union" | "macro_rules") => Shadow::Items,
+        _ => Shadow::Nothing,
+    }
+}
+
+/// The strongest [`Shadow`] of a level: its tokens and those of its repetitions.
+fn shadow(tokens: &[Token]) -> Shadow {
+    use SyntaxKind as K;
+    let one = |(i, t): (usize, &Token)| match t {
+        Token::Leaf(kind, text) => shadow_of(*kind, text),
+        Token::Group(inner) if i > 0 && matches!(tokens[i - 1], Token::Leaf(K::DOLLAR, _)) => {
+            shadow(inner)
+        }
+        Token::Group(_) => Shadow::Nothing,
+    };
+    tokens
+        .iter()
+        .enumerate()
+        .map(one)
+        .max()
+        .unwrap_or(Shadow::Nothing)
+}
+
+/// Whether a transcriber writes `$name` at least once, and each time as code of the place of
+/// the call. It is not if a module, an impl or a trait of the macro is around it, if an item
+/// or an import of the macro is in a block around it, or if it is in the arguments of a
+/// macro other than a standard expression macro. An item at the top of the transcriber is
+/// in the scope of the call, where the resolver knows of the macro.
+fn written_in_place(transcriber: &[Token], name: &str) -> bool {
+    /// Counts the uses in `uses`; false if one is not in place.
+    fn scan(tokens: &[Token], name: &str, top: bool, blocked: bool, uses: &mut u32) -> bool {
+        use SyntaxKind as K;
+        let blocked = blocked
+            || match shadow(tokens) {
+                Shadow::Nothing => false,
+                Shadow::Items => !top,
+                Shadow::Scope => true,
+            };
+        let mut ok = true;
+        for (i, t) in tokens.iter().enumerate() {
+            let before = |n: usize| i.checked_sub(n).map(|j| &tokens[j]);
+            let dollar = matches!(before(1), Some(Token::Leaf(K::DOLLAR, _)));
+            match t {
+                Token::Leaf(_, text) if dollar && text == name => {
+                    *uses += 1;
+                    ok &= !blocked;
+                }
+                Token::Leaf(..) => {}
+                Token::Group(inner) => {
+                    // `name!(..)`: only a standard expression macro keeps code as code.
+                    let foreign = matches!(before(1), Some(Token::Leaf(K::BANG, _)))
+                        && !matches!(
+                            before(2),
+                            Some(Token::Leaf(_, m)) if EXPR_MACROS.contains(&m.as_str())
+                        );
+                    // The group of a repetition, `$( .. )*`, is of the level around it.
+                    let mut inside = 0;
+                    ok &= scan(inner, name, top && dollar, blocked, &mut inside);
+                    ok &= inside == 0 || !foreign;
+                    *uses += inside;
+                }
+            }
+        }
+        ok
+    }
+    let mut uses = 0;
+    scan(transcriber, name, true, false, &mut uses) && uses != 0
 }
 
 /// The offset in the file of an offset in a tree with this shift.

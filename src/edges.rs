@@ -71,7 +71,7 @@ pub fn occurrences(
             if !segs.iter().any(keep) {
                 continue;
             }
-            world.site(file, site, &mut outs);
+            world.site(file, i as u32, &mut outs);
             for (k, seg) in segs
                 .iter()
                 .enumerate()
@@ -345,11 +345,12 @@ pub fn callees(world: &World, spec: &str) -> Vec<(DefId, Vec<Callee>)> {
         .map(|id| {
             let facts = world.facts(id.file);
             let mut calls = Vec::new();
-            for site in facts.sites.iter().filter(|s| s.owner == id.def) {
+            let inside = facts.sites.iter().enumerate();
+            for (i, site) in inside.filter(|(_, s)| s.owner == id.def) {
                 if !matches!(site.kind, SiteKind::Call | SiteKind::Method) {
                     continue;
                 }
-                world.site(id.file, site, &mut outs);
+                world.site(id.file, i as u32, &mut outs);
                 let last = facts.segs(site.path).last().expect("a site has a segment");
                 let text = path_text(facts, site.path);
                 calls.push(Callee {

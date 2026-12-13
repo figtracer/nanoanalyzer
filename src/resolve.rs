@@ -16,10 +16,13 @@
 
 use std::io;
 
+use std::cell::Cell;
+
 use crate::{
     facts::{
-        ABSOLUTE, ASYNC, CTOR, Def, Expr, ExprKind, Facts, HEAD_BOUND, METHOD, NONE, OPAQUE,
-        OwnerKind, PathRef, Recv, Seg, Site, SiteKind, TyKind, Use, Vis,
+        ABSOLUTE, ASYNC, ArgKind, CTOR, Def, Expr, ExprKind, Facts, HEAD_BOUND, METHOD, MacroRule,
+        NONE, OPAQUE, OwnerKind, PathRef, Recv, Rest, Seg, Site, SiteKind, Template, TyKind, Use,
+        Vis,
     },
     layout::{self, DepTarget, File, Layout, resolve_path},
     outline::Kind,
@@ -438,13 +441,33 @@ impl Loaded {
 
     /// Builds the module tree of every crate from the `mod` declarations.
     pub fn lay(self) -> Laid {
+        let mut macros: Vec<(String, u32, u32)> = Vec::new();
+        for (blob, facts) in self.by_blob.iter().enumerate() {
+            let defined = facts.defs.iter().enumerate();
+            let defined = defined.filter(|(_, d)| matches!(d.kind, Kind::MacroRules | Kind::Macro));
+            macros.extend(
+                defined.map(|(i, d)| (facts.name(d.name).to_string(), blob as u32, i as u32)),
+            );
+        }
+        macros.sort_unstable();
         let mut laid = Laid {
+            macros,
+            accepted: Vec::new(),
+            accepted_from: Vec::new(),
             modules: Vec::new(),
             children: Vec::new(),
             by_place: Vec::new(),
             roots: vec![NONE; self.layout.crates.len()],
             loaded: self,
         };
+        for facts in &laid.loaded.by_blob {
+            laid.accepted_from.push(laid.accepted.len() as u32);
+            let gives = |t: &Template| {
+                laid.every_rule(facts.name(t.name), |_, rule| rule.rest == Rest::Items)
+            };
+            let accepted: Vec<bool> = facts.templates.iter().map(gives).collect();
+            laid.accepted.extend(accepted);
+        }
         // The crate that last took each file, so that a file is in a crate once, and the
         // module that it got there.
         let mut taken = vec![NONE; laid.loaded.files.len()];
@@ -483,6 +506,12 @@ impl Loaded {
 /// [`Loaded`], with the module tree of every crate.
 pub struct Laid {
     pub loaded: Loaded,
+    /// Every macro definition: its name, blob and row, sorted.
+    macros: Vec<(String, u32, u32)>,
+    /// For each template of each blob, whether its macro gives its items back in place. The
+    /// templates of a blob start at its `accepted_from`.
+    accepted: Vec<bool>,
+    accepted_from: Vec<u32>,
     pub modules: Vec<Module>,
     /// `(parent module, the mod item's def, child module)`, sorted.
     children: Vec<(u32, DefId, u32)>,
@@ -495,6 +524,50 @@ pub struct Laid {
 type Todo = Vec<(u32, u32, DefId, Option<String>)>;
 
 impl Laid {
+    /// Whether the repository has a `macro_rules!` named `name`, and `holds` for every rule
+    /// of every one of them. Another kind of macro of that name makes it false.
+    fn every_rule(&self, name: &str, holds: impl Fn(&Facts, &MacroRule) -> bool) -> bool {
+        let from = self.macros.partition_point(|m| m.0.as_str() < name);
+        let named = self.macros[from..].iter().take_while(|m| m.0 == name);
+        let mut any = false;
+        for &(_, blob, def) in named {
+            let facts = &self.loaded.by_blob[blob as usize];
+            let rules = facts.rules_of(def);
+            if rules.is_empty() || !rules.iter().all(|r| holds(facts, r)) {
+                return false;
+            }
+            any = true;
+        }
+        any
+    }
+
+    /// Whether the template scope `scope` of the module scope `host` holds items of the
+    /// module.
+    fn accepts(&self, file: u32, host: u32, scope: u32) -> bool {
+        let blob = self.loaded.blob_of[file as usize] as usize;
+        let templates = &self.loaded.by_blob[blob].templates;
+        match templates.binary_search_by_key(&(host, scope), |t| (t.host, t.scope)) {
+            Ok(i) => self.accepted[self.accepted_from[blob] as usize + i],
+            Err(_) => false,
+        }
+    }
+
+    /// Whether a scope is in the braces of a macro call that may use its tokens in any way.
+    fn rejected(&self, file: u32, mut scope: u32) -> bool {
+        let facts = self.loaded.facts(file);
+        let host = facts.module_of(scope);
+        loop {
+            let s = facts.scopes[scope as usize];
+            if s.module {
+                return false;
+            }
+            if s.template && !self.accepts(file, host, scope) {
+                return true;
+            }
+            scope = s.parent;
+        }
+    }
+
     /// Adds the modules of one file of a crate, and queues the files of its `mod`
     /// declarations.
     fn add_file(
@@ -535,6 +608,10 @@ impl Laid {
         for (scope, def) in inline {
             let d = &facts.defs[def as usize];
             let parent = module[facts.module_of(d.scope) as usize];
+            // In a module that is not laid, or in braces that are not items for certain.
+            if parent == NONE || self.rejected(file, d.scope) {
+                continue;
+            }
             let dir = match (
                 &self.modules[parent as usize].dir,
                 facts.scopes[scope as usize],
@@ -558,6 +635,9 @@ impl Laid {
             let d = &facts.defs[m.def as usize];
             let scope = facts.module_of(d.scope);
             let parent = module[scope as usize];
+            if parent == NONE {
+                continue;
+            }
             let Some(dir) = &self.modules[parent as usize].dir else {
                 continue;
             };
@@ -620,7 +700,10 @@ impl Laid {
         for (m, module) in self.modules.iter().enumerate() {
             let facts = self.loaded.facts(module.file);
             for (o, owner) in facts.owners.iter().enumerate() {
-                if owner.kind != OwnerKind::Impl || facts.module_of(owner.scope) != module.scope {
+                if owner.kind != OwnerKind::Impl
+                    || facts.module_of(owner.scope) != module.scope
+                    || self.rejected(module.file, owner.scope)
+                {
                     continue;
                 }
                 let place = Place {
@@ -672,6 +755,7 @@ impl Laid {
         }
         open_methods.sort_unstable();
         open_methods.dedup();
+
         let mut by_trait: Vec<u32> = (0..impls.len() as u32)
             .filter(|&i| impls[i as usize].trait_ != NO_DEF)
             .collect();
@@ -754,13 +838,16 @@ impl World {
             path: u.path,
             import: true,
             tokens: false,
+            guard: NONE,
             method: None,
         };
         self.outcomes(file, &at, out)
     }
 
-    /// The outcome of each segment of a site's path, in `out`.
-    pub fn site(&self, file: u32, site: &Site, out: &mut Vec<Outcome>) {
+    /// The outcome of each segment of the path of the site `index` of a file, in `out`.
+    pub fn site(&self, file: u32, index: u32, out: &mut Vec<Outcome>) {
+        let facts = self.facts(file);
+        let site = &facts.sites[index as usize];
         let at = At {
             scope: site.scope,
             within: site.within,
@@ -768,6 +855,7 @@ impl World {
             path: site.path,
             import: false,
             tokens: site.recv == Recv::Tokens,
+            guard: facts.guard_of(index),
             method: (site.kind == SiteKind::Method).then_some(site),
         };
         self.outcomes(file, &at, out)
@@ -780,6 +868,10 @@ impl World {
         let facts = self.facts(file);
         let scope = facts.module_of(site.scope);
         let laid = &self.laid;
+        if laid.rejected(file, site.scope) {
+            let n = site.path.len.max(1) as usize;
+            return out.resize(n, Outcome::Unknown(Reason::MacroArgs));
+        }
         let from = laid.by_place.partition_point(|&m| {
             let m = &laid.modules[m as usize];
             (m.file, m.scope) < (file, scope)
@@ -924,6 +1016,8 @@ struct At<'a> {
     import: bool,
     /// The site is a call read from the tokens of a macro's arguments.
     tokens: bool,
+    /// The guard of the macro argument that holds the site, or [`NONE`].
+    guard: u32,
     method: Option<&'a Site>,
 }
 
@@ -967,8 +1061,9 @@ impl<'w> Resolver<'w> {
     /// The outcomes of a site's segments at one place.
     fn site(&self, file: u32, place: Place, site: &At, out: &mut Vec<Outcome>) {
         let facts = self.facts(file);
-        if site.tokens {
-            return out.push(Outcome::Unknown(Reason::MacroArgs));
+        if site.tokens || !self.guards_pass(place, site.guard) {
+            let n = site.path.len.max(1) as usize;
+            return out.resize(n, Outcome::Unknown(Reason::MacroArgs));
         }
         if let Some(call) = site.method {
             return out.push(self.call(place.module, call, 0).0);
@@ -1041,6 +1136,95 @@ impl<'w> Resolver<'w> {
             }
         }
         out.extend(steps.iter().map(|&s| self.outcome(s)));
+    }
+
+    /// Whether the macro arguments around a site are code of the place of the call: every
+    /// guard from `guard` out passes.
+    fn guards_pass(&self, place: Place, mut guard: u32) -> bool {
+        let facts = self.file_of(place.module);
+        while let Some(g) = facts.guards.get(guard as usize) {
+            let segs = facts.segs(g.name);
+            let name = facts.name(segs[segs.len() - 1].name);
+            let named = match segs.len() {
+                // A macro of that name that is imported from another crate is not ours.
+                1 => !self.imports_external(place, segs[0].name),
+                n => {
+                    let prefix = PathRef {
+                        len: n as u32 - 1,
+                        ..g.name
+                    };
+                    let mut guard = Guard::default();
+                    let mut steps = Vec::new();
+                    matches!(
+                        self.walk(
+                            place,
+                            NONE,
+                            facts,
+                            prefix,
+                            Ns::Type,
+                            false,
+                            &mut guard,
+                            &mut steps
+                        ),
+                        Some(Step::Module(_))
+                    )
+                }
+            };
+            if !named || !self.takes_expr(name, g.count as usize, g.arg as usize) {
+                return false;
+            }
+            guard = g.parent;
+        }
+        true
+    }
+
+    /// Whether a `use` in scope at a place binds `name` to a name of another crate.
+    fn imports_external(&self, place: Place, name: u32) -> bool {
+        let facts = self.file_of(place.module);
+        let mut scope = place.scope;
+        loop {
+            let uses = facts.uses_named(scope, name);
+            let first = (uses.as_ptr() as usize - facts.uses.as_ptr() as usize) / size_of::<Use>();
+            for (k, u) in uses.iter().enumerate() {
+                let at = Place {
+                    module: place.module,
+                    scope,
+                };
+                let key = (self.module(place.module).file, (first + k) as u32, Ns::Type);
+                let step = self.import(at, facts, u, key, Ns::Type, &mut Guard::default());
+                if !matches!(
+                    step,
+                    None | Some(Step::Module(_) | Step::Unknown(Reason::Macro))
+                ) {
+                    return true;
+                }
+            }
+            let s = facts.scopes[scope as usize];
+            if s.module {
+                return false;
+            }
+            scope = s.parent;
+        }
+    }
+
+    /// Whether every `macro_rules!` named `name` in the repository takes argument `arg` of a
+    /// call with `count` arguments as an expression of the place of the call.
+    fn takes_expr(&self, name: &str, count: usize, arg: usize) -> bool {
+        let fits = Cell::new(false);
+        let every = self.laid.every_rule(name, |facts, rule| {
+            let args = facts.rule_args(rule);
+            let kind = match rule.rest {
+                Rest::Opaque | Rest::Items => return false,
+                // The rule does not take a call of that many arguments.
+                Rest::End if args.len() != count => return true,
+                Rest::Any(_) if args.len() > count => return true,
+                Rest::End => args.get(arg).copied(),
+                Rest::Any(k) => Some(args.get(arg).copied().unwrap_or(k)),
+            };
+            fits.set(true);
+            kind == Some(ArgKind::Expr)
+        });
+        every && fits.get()
     }
 
     fn outcome(&self, step: Step) -> Outcome {
@@ -1257,14 +1441,19 @@ impl<'w> Resolver<'w> {
         let mut scope = place.scope;
         let mut shadowed = false;
         loop {
-            match self.in_scope(place.module, scope, name, ns, None, guard) {
+            let s = facts.scopes[scope as usize];
+            // The items of a template are items of its module: looked up there.
+            let found = match s.template {
+                true => Found::Not { shadow: false },
+                false => self.in_scope(place.module, scope, name, ns, None, guard),
+            };
+            match found {
                 Found::Is(Step::Def(..) | Step::Module(_)) if shadowed => {
                     return Step::Unknown(Reason::ExternalGlob);
                 }
                 Found::Is(step) => return step,
                 Found::Not { shadow } => shadowed |= shadow,
             }
-            let s = facts.scopes[scope as usize];
             if s.module {
                 break;
             }
@@ -1450,56 +1639,75 @@ impl<'w> Resolver<'w> {
             Some(from) => self.visible(vis, m, from),
             None => Some(true),
         };
+        // The scope, and for a module the braces of the macro calls that hold items of it.
+        let hosted = match facts.scopes[scope as usize].module {
+            true => facts.templates_of(scope),
+            false => &[],
+        };
+        let laid = self.laid;
+        let accepted = |t: &&Template| !laid.rejected(module.file, t.scope);
+        // A macro call that is not read as items may declare any name: in the module, or in
+        // the braces of a call that is.
+        let hidden = facts.scopes[scope as usize].macros
+            || hosted.iter().any(|t| {
+                laid.rejected(module.file, t.scope) || facts.scopes[t.scope as usize].macros
+            });
+        let members =
+            || std::iter::once(scope).chain(hosted.iter().filter(accepted).map(|t| t.scope));
         let mut bound: Option<Step> = None;
         if let Some(sym) = facts.sym(name) {
-            let defs = facts.defs_named(NONE, scope, sym);
-            let first = facts.def_index(defs);
-            for (k, d) in defs.iter().enumerate() {
-                let fits = match ns {
-                    Ns::Type => matches!(
-                        d.kind,
-                        Kind::Mod
-                            | Kind::Struct
-                            | Kind::Enum
-                            | Kind::Union
-                            | Kind::Trait
-                            | Kind::Type
-                    ),
-                    Ns::Value => {
-                        matches!(d.kind, Kind::Fn | Kind::Const | Kind::Static)
-                            || (d.kind == Kind::Struct && d.flags & CTOR != 0)
-                    }
-                };
-                if !fits {
-                    continue;
-                }
-                let id = DefId {
-                    file: module.file,
-                    def: first + k as u32,
-                };
-                match visible(d.vis) {
-                    Some(false) => {}
-                    None => merge(&mut bound, Step::Unknown(Reason::Visibility)),
-                    Some(true) if d.kind == Kind::Mod => merge(&mut bound, self.child(m, id)),
-                    Some(true) => merge(&mut bound, Step::Def(id, m)),
-                }
-            }
-            if bound.is_none() {
-                let uses = facts.uses_named(scope, sym);
-                let first =
-                    (uses.as_ptr() as usize - facts.uses.as_ptr() as usize) / size_of::<Use>();
-                for (k, u) in uses.iter().enumerate() {
-                    if visible(u.vis) == Some(false) {
+            for scope in members() {
+                let defs = facts.defs_named(NONE, scope, sym);
+                let first = facts.def_index(defs);
+                for (k, d) in defs.iter().enumerate() {
+                    let fits = match ns {
+                        Ns::Type => matches!(
+                            d.kind,
+                            Kind::Mod
+                                | Kind::Struct
+                                | Kind::Enum
+                                | Kind::Union
+                                | Kind::Trait
+                                | Kind::Type
+                        ),
+                        Ns::Value => {
+                            matches!(d.kind, Kind::Fn | Kind::Const | Kind::Static)
+                                || (d.kind == Kind::Struct && d.flags & CTOR != 0)
+                        }
+                    };
+                    if !fits {
                         continue;
                     }
-                    let at = Place { module: m, scope };
-                    let key = (module.file, (first + k) as u32, ns);
-                    if let Some(step) = self.import(at, facts, u, key, ns, guard) {
-                        let step = match visible(u.vis) {
-                            None => Step::Unknown(Reason::Visibility),
-                            _ => step,
-                        };
-                        merge(&mut bound, step);
+                    let id = DefId {
+                        file: module.file,
+                        def: first + k as u32,
+                    };
+                    match visible(d.vis) {
+                        Some(false) => {}
+                        None => merge(&mut bound, Step::Unknown(Reason::Visibility)),
+                        Some(true) if d.kind == Kind::Mod => merge(&mut bound, self.child(m, id)),
+                        Some(true) => merge(&mut bound, Step::Def(id, m)),
+                    }
+                }
+            }
+            for scope in members() {
+                if bound.is_none() {
+                    let uses = facts.uses_named(scope, sym);
+                    let first =
+                        (uses.as_ptr() as usize - facts.uses.as_ptr() as usize) / size_of::<Use>();
+                    for (k, u) in uses.iter().enumerate() {
+                        if visible(u.vis) == Some(false) {
+                            continue;
+                        }
+                        let at = Place { module: m, scope };
+                        let key = (module.file, (first + k) as u32, ns);
+                        if let Some(step) = self.import(at, facts, u, key, ns, guard) {
+                            let step = match visible(u.vis) {
+                                None => Step::Unknown(Reason::Visibility),
+                                _ => step,
+                            };
+                            merge(&mut bound, step);
+                        }
                     }
                 }
             }
@@ -1507,43 +1715,45 @@ impl<'w> Resolver<'w> {
         if let Some(step) = bound {
             return Found::Is(step);
         }
-        if facts.scopes[scope as usize].macros {
+        if hidden {
             return Found::Is(Step::Unknown(Reason::Macro));
         }
         // Globs. A name that one glob gives for certain is the answer; where two give
         // different items, a use of the name does not compile.
-        let globs = facts.uses_named(scope, NONE);
-        let first = (globs.as_ptr() as usize - facts.uses.as_ptr() as usize) / size_of::<Use>();
         let (mut given, mut unknown, mut shadow): (Option<Step>, Option<Reason>, bool) =
             (None, None, false);
-        for (k, u) in globs.iter().enumerate() {
-            if visible(u.vis) != Some(true) {
-                continue;
-            }
-            let at = Place { module: m, scope };
-            let key = (module.file, (first + k) as u32, Ns::Type);
-            // A glob whose own path is being resolved gives it no name: the least fixpoint.
-            if guard.uses.contains(&key) {
-                continue;
-            }
-            let found = match self.import(at, facts, u, key, Ns::Type, guard) {
-                Some(Step::Module(g)) => {
-                    let s = self.module(g).scope;
-                    self.in_scope(g, s, name, ns, Some(m), guard)
+        for scope in members() {
+            let globs = facts.uses_named(scope, NONE);
+            let first = (globs.as_ptr() as usize - facts.uses.as_ptr() as usize) / size_of::<Use>();
+            for (k, u) in globs.iter().enumerate() {
+                if visible(u.vis) != Some(true) {
+                    continue;
                 }
-                Some(Step::Def(id, home)) => match self.variant(id, home, name) {
-                    Some(step) => Found::Is(step),
-                    None => Found::Not { shadow: false },
-                },
-                Some(Step::External(_)) => Found::Not { shadow: true },
-                Some(Step::TraitFn(_)) => Found::Not { shadow: false },
-                Some(Step::Unknown(r)) => Found::Is(Step::Unknown(r)),
-                None => Found::Is(Step::Unknown(Reason::Glob)),
-            };
-            match found {
-                Found::Is(Step::Unknown(r)) => unknown = Some(unknown.unwrap_or(r)),
-                Found::Is(step) => merge(&mut given, step),
-                Found::Not { shadow: s } => shadow |= s,
+                let at = Place { module: m, scope };
+                let key = (module.file, (first + k) as u32, Ns::Type);
+                // A glob whose own path is being resolved gives it no name: the least fixpoint.
+                if guard.uses.contains(&key) {
+                    continue;
+                }
+                let found = match self.import(at, facts, u, key, Ns::Type, guard) {
+                    Some(Step::Module(g)) => {
+                        let s = self.module(g).scope;
+                        self.in_scope(g, s, name, ns, Some(m), guard)
+                    }
+                    Some(Step::Def(id, home)) => match self.variant(id, home, name) {
+                        Some(step) => Found::Is(step),
+                        None => Found::Not { shadow: false },
+                    },
+                    Some(Step::External(_)) => Found::Not { shadow: true },
+                    Some(Step::TraitFn(_)) => Found::Not { shadow: false },
+                    Some(Step::Unknown(r)) => Found::Is(Step::Unknown(r)),
+                    None => Found::Is(Step::Unknown(Reason::Glob)),
+                };
+                match found {
+                    Found::Is(Step::Unknown(r)) => unknown = Some(unknown.unwrap_or(r)),
+                    Found::Is(step) => merge(&mut given, step),
+                    Found::Not { shadow: s } => shadow |= s,
+                }
             }
         }
         match (given, unknown) {
@@ -1984,6 +2194,24 @@ impl<'w> Resolver<'w> {
                 match (last, sub(e.a).unref().peel()) {
                     (Some(Step::External(Ext::Some)), Some((Wrap::Option, t)))
                     | (Some(Step::External(Ext::Ok)), Some((Wrap::Result, t))) => t,
+                    // `Variant(x)` and `Struct(x)` of the repository: the type of the field.
+                    (Some(Step::Def(id, home)), _) if home != NONE => {
+                        let f = self.facts(id.file);
+                        let def = &f.defs[id.def as usize];
+                        let at = Place {
+                            module: home,
+                            scope: def.scope,
+                        };
+                        match def.kind {
+                            Kind::Variant if def.ty != NONE => {
+                                self.eval_ty(at, def.owner, def.ty, &[], depth + 1)
+                            }
+                            Kind::Struct => {
+                                self.field_of(Type::of(Core::Def(id, home)), "0", depth)
+                            }
+                            _ => Type::UNKNOWN,
+                        }
+                    }
                     _ => Type::UNKNOWN,
                 }
             }

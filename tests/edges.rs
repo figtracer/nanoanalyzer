@@ -498,6 +498,63 @@ fn calls_in_macro_arguments() {
 }
 
 #[test]
+fn an_argument_that_a_macro_writes_in_place_is_code() {
+    let w = typed(
+        "macro_rules! same { ($a:expr, $b:expr $(,)?) => { if $a != $b { panic!() } }; }\n\
+         macro_rules! each { ($($x:expr),*) => { [$($x),*] }; }\n\
+         macro_rules! made { ($name:ident, $body:expr) => { fn $name() { $body; } }; }\n\
+         macro_rules! text { ($a:expr) => { stringify!($a) }; }\n\
+         macro_rules! held { ($a:expr) => { { use other::free; $a } }; }\n\
+         macro_rules! moved { ($a:expr) => { mod m { fn f() { $a; } } }; }\n\
+         macro_rules! dropped { ($a:expr) => { 1 }; }\n\
+         macro_rules! rules { (@x $a:expr) => { $a }; ($a:expr) => { $a }; }\n\
+         macro_rules! tokens { ($($t:tt)*) => { $($t)* }; }\n\
+         macro_rules! two { ($a:expr) => { $a }; }\n\
+         mod inner { macro_rules! two { ($a:expr) => { stringify!($a) }; } }\n\
+         made!(built, free().go());\n\
+         fn f(x: A) {\n  same!(x.go(), free().go());\n  same!(x.me(), each!(x.me(), x.me()),);\n\
+           text!(x.b()); held!(x.b()); moved!(x.b()); dropped!(x.b()); rules!(x.b());\n\
+           tokens!(x.b()); two!(x.b()); nowhere!(x.b()); same!(x.b());\n}\n",
+    );
+    assert_eq!(calls(&w, "go"), vec!["k::A::go"; 3]);
+    assert_eq!(calls(&w, "free"), vec!["k::free"; 2]);
+    assert_eq!(calls(&w, "me"), vec!["k::A::me"; 3]);
+    // Not written, not in place, not for certain an expression, or two macros of the name.
+    assert_eq!(calls(&w, "b"), vec!["unknown: macro arguments"; 9]);
+}
+
+#[test]
+fn items_in_the_braces_of_a_macro_that_gives_them_back() {
+    let w = Repo::krate(&[(
+        "lib.rs",
+        "macro_rules! cfg_a { ($($item:item)*) => { $( #[cfg(feature = \"a\")] $item )* } }\n\
+         macro_rules! odd { ($($item:item)*) => { mod hidden { $($item)* } } }\n\
+         cfg_a! {\n  pub fn made() {}\n  pub struct S;\n\
+           impl S { pub fn go(&self) { made(); helper(); } }\n\
+           pub mod inner { pub fn deep() { super::made(); } }\n  use crate::other::far;\n\
+           cfg_a! { fn nested() {} }\n}\n\
+         odd! { pub fn lost() { made(); } }\n\
+         mod other { pub fn far() {} }\nfn helper() {}\n\
+         fn f(s: S) { made(); s.go(); inner::deep(); far(); nested(); lost(); absent(); }\n",
+    )])
+    .world();
+    let at = |name| named(&w, "src/lib.rs", name);
+    // In `go`, in `deep`, in the braces of `odd!`, in `f`.
+    assert_eq!(
+        at("made"),
+        ["k::made", "k::made", "unknown: macro arguments", "k::made"]
+    );
+    assert_eq!(at("helper"), ["k::helper"]);
+    assert_eq!(at("go"), ["k::S::go"]);
+    assert_eq!(at("deep"), ["k::inner::deep"]);
+    assert_eq!(at("far"), ["k::other::far", "k::other::far"]);
+    assert_eq!(at("nested"), ["k::nested"]);
+    // `odd!` may declare any name.
+    assert_eq!(at("lost"), ["unknown: macro in scope"]);
+    assert_eq!(at("absent"), ["unknown: macro in scope"]);
+}
+
+#[test]
 fn macros_nested_past_the_bound_are_read_as_tokens() {
     let nest = |n: usize| format!("{}helper(){}", "vec![".repeat(n), "]".repeat(n));
     let text = format!(
@@ -704,6 +761,31 @@ fn a_receiver_is_seen_through_the_wrappers_of_the_standard_library() {
 }
 
 #[test]
+fn a_pattern_of_a_variant_binds_its_field_and_an_index_gives_an_element() {
+    let w = typed(
+        "pub enum E { One(A), Two(A, B), Named { a: A }, Gen(Vec<A>) }\n\
+         fn f(e: &E, t: T, v: Vec<A>, s: &[B], n: [A; 2]) {\n\
+           match e { E::One(x) => x.go(), E::Two(y, _) => y.go(), E::Gen(l) => l[0].go(), _ => {} }\n\
+           if let E::One(ref z) = *e { z.go(); }\n  let T(u) = t; u.go();\n\
+           v[0].go(); s[1].hit(); n[0].go(); v[..1].go();\n}\n",
+    );
+    assert_eq!(
+        calls(&w, "go"),
+        [
+            "k::A::go",
+            "unknown: method call", // two fields
+            "k::A::go",
+            "k::A::go",
+            "k::A::go",
+            "k::A::go",
+            "k::A::go",
+            "unknown: method call", // a range gives a slice
+        ]
+    );
+    assert_eq!(calls(&w, "hit"), ["k::B::hit"]);
+}
+
+#[test]
 fn a_bounded_receiver_dispatches_to_the_trait() {
     let w = typed(
         "pub trait Tr { fn m(&self); }\npub trait Other { fn o(&self); }\n\
@@ -778,7 +860,8 @@ fn a_method_that_a_macro_may_declare_is_not_external() {
     let w = typed(
         "macro_rules! cfg_x { ($($i:item)*) => { $($i)* } }\n\
          cfg_x! { pub trait Ext { fn lines(self); } impl Ext for &[u8] { fn lines(self) {} } }\n\
-         cfg_x! { impl P { fn go(&self) {} } }\n\
+         macro_rules! any { ($($t:tt)*) => { $($t)* } }\n\
+         any! { impl P { fn go(&self) {} } }\n\
          pub struct P(A);\n\
          impl std::ops::Deref for P { type Target = A; fn deref(&self) -> &A { &self.0 } }\n\
          fn f(rd: &[u8], p: P) { rd.lines(); rd.len(); p.go(); p.me(); }\n",
