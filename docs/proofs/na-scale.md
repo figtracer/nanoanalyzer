@@ -1,7 +1,7 @@
 # Proofs: na-scale
 
 Scale and speed section. It looks for work that grows faster than the input, repeated work,
-unbounded memory and store growth, and measures nanoanalyzer against sem. Branch
+unbounded memory and store growth, and measures nanoanalyzer against a similar engine. Branch
 `swarm/na-scale`, rebased on `origin/main` 40dd7b9.
 
 Work is measured with counters, which do not depend on the machine: the `--stats` lines and
