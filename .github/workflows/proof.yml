@@ -1,0 +1,64 @@
+name: proof
+on:
+  push:
+    branches: ['proof/**']
+permissions:
+  contents: read
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal -c rustfmt,clippy && rustc -vV && git --version && uname -a
+      - run: cargo fmt --all --check && cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+  repro:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {rev: '4d7437e', want: fail}
+          - {rev: 'HEAD', want: pass}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - run: rustup toolchain install stable --profile minimal && rustc -vV
+      - name: an_elided_lifetime_in_an_impl_header_is_a_signature_change at ${{ matrix.rev }}
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/t" "${{ matrix.rev }}"
+          git -C "$RUNNER_TEMP/t" log -1 --format='%H %s'
+          cd "$RUNNER_TEMP/t"
+          set +e
+          cargo test --locked --test itemdiff an_elided_lifetime_in_an_impl_header_is_a_signature_change 2>&1 | grep -E 'panicked|left:|right:|^test |test result'
+          code=${PIPESTATUS[0]}
+          echo "cargo test exit $code"
+          case "${{ matrix.want }}" in
+            pass) test $code = 0 ;;
+            *) test $code != 0 ;;
+          esac
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal && rustc -vV && cargo build --release --locked
+      - name: clone
+        run: |
+          mkdir -p "$RUNNER_TEMP/repos"
+          grep -v '^#' bench/compare/repos.tsv | while IFS="$(printf '\t')" read -r name url rev; do
+            git clone --quiet --filter=blob:none "$url" "$RUNNER_TEMP/repos/$name"
+          done
+      - run: python3 bench/itemdiff/test_score.py
+      - run: python3 bench/itemdiff/score.py --stateless "$RUNNER_TEMP/repos/stateless" --reth "$RUNNER_TEMP/repos/reth" --check -q
+      - run: python3 bench/queries/score.py --stateless "$RUNNER_TEMP/repos/stateless" --reth "$RUNNER_TEMP/repos/reth" --check -q
+      - run: python3 bench/queries/holdout/score.py --stateless "$RUNNER_TEMP/repos/stateless" --reth "$RUNNER_TEMP/repos/reth" --check -q
+      - name: compare, nanoanalyzer side
+        run: python3 bench/compare/score.py --repos "$RUNNER_TEMP/repos" --check
+      - name: compare oracle reproduces truth.json.gz
+        run: |
+          python3 bench/compare/oracle.py --repos "$RUNNER_TEMP/repos"
+          git diff --exit-code --stat bench/compare/truth.json.gz && echo "truth.json.gz reproduced byte for byte"
