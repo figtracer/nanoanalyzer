@@ -1658,3 +1658,14 @@ fn self_has_the_references_of_its_parameter() {
     assert_eq!(calls(&w, "count"), ["unknown: method call"]);
     assert_eq!(calls(&w, "clone"), ["unknown: method call"]);
 }
+
+#[test]
+fn a_clone_of_a_box_may_be_one_of_a_method_of_what_it_holds() {
+    // rustc: `K` is not `Clone`, so `b.clone()` is `K::clone`, which gives an `A`.
+    let w = typed(
+        "pub struct K;\nimpl K { pub fn clone(&self) -> A { A } pub fn m(&self) {} }\n\
+         impl A { pub fn m(&self) {} }\n\
+         fn f(b: Box<K>) { b.clone().m(); }\n",
+    );
+    assert_eq!(calls(&w, "m"), ["unknown: method call"]);
+}
