@@ -19,7 +19,7 @@ in `git log`, but object contents are read without them.
 | `symbols <rev> <query> [--limit N]` | Items whose name matches: exact, prefix, substring, then subsequence. Ignores case. |
 | `defs <rev> <name> [--from <path>]` | Items, named fields and enum variants named `name` (it can be qualified, for example `net::Config`), ranked. Items inside function bodies count, with the function in their container. Within a rank, a field comes after the others when the name is qualified, and an item inside a body comes last. In a trait impl, both the type and the trait qualify, so `Default::default` finds `<Wrap as Default>::default`. `Self::name` finds associated items, first those of types the `--from` file implements. With `--from`, a name that the file imports with `use a::B as name` finds `B` where the import points. A raw identifier matches with or without `r#`. If the `--from` file does not exist at `<rev>`, a warning goes to stderr and the ranking does not use it. Heuristic: see [design](design.md#limits). |
 | `refs <rev> <ident>` | Files whose identifier set contains `ident`, then each line where it is an identifier token. Syntactic candidates, not resolved. A qualified `Type::name` keeps the paths through `Type` (or `Self` inside its items), method calls and field accesses, and the definitions that `defs Type::name` finds, and drops other paths, other definitions and bare uses. Bare uses stay for a field, a variant, an item of a module (a file or an inline `mod`) or an item inside a function body, and every path stays when `Type` is a trait or `crate`, `self` or `super`. |
-| `callers <rev> <item>` | The calls that resolve to each definition that `<item>` names, with the item around each call, then the calls of that name with no exact answer and the reason. See [resolved edges](#resolved-edges). |
+| `callers <rev> <item>` | The calls that resolve to each definition that `<item>` names, with the item around each call, then the sites with no exact answer and the reason: calls of that name, and places that name the function as a value (`map(f)`). See [resolved edges](#resolved-edges). |
 | `callees <rev> <item>` | Each call inside the item: resolved, external, or unknown with the reason. |
 | `refs <rev> <item> --resolved` | As `callers`, for every path that names the item: calls, types, values and `use` leaves. |
 | `defs <rev> <name> --at <path>:<line>[:<col>]` | What the name resolves to at that place. |
@@ -114,7 +114,9 @@ k::run  (fn, src/lib.rs:5)
 Lines and columns start at 1; a column counts bytes. A caller line is the call's place and
 the item around it. `[dispatch]` marks a call through a trait object or `impl Trait` that can
 run this impl; `[impl]` marks, under a trait's function, a call of one of its impls. A
-function of a trait impl is shown as `k::S::area (impl Shape)`. A call that names another
+function of a trait impl is shown as `k::S::area (impl Shape)`. A place that names the
+function without a call is listed as unknown with the reason `named as a value, not called`:
+what calls the value is not followed. A call that names another
 crate's item is not listed; `callers` and `refs --resolved` count those of the same name
 (`external` in JSON).
 

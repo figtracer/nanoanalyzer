@@ -628,6 +628,32 @@ fn a_trait_method_on_a_reference_to_a_reference_is_unknown() {
 }
 
 #[test]
+fn a_module_and_its_function_of_the_same_name_in_the_braces_of_a_macro_call() {
+    // tokio: `cfg_io_std! { mod stdin; pub use stdin::{stdin, Stdin}; }`.
+    let w = Repo::krate(&[
+        (
+            "lib.rs",
+            "macro_rules! cfg_a { ($($item:item)*) => { $( #[cfg(feature = \"a\")] $item )* } }\n\
+             pub mod io { cfg_a! { mod stdin; pub use stdin::{stdin, Stdin}; } }\n\
+             use io::{stdin, Stdin};\nfn f() -> Stdin { stdin() }\n",
+        ),
+        (
+            "io/stdin.rs",
+            "pub struct Stdin;\npub fn stdin() -> Stdin { Stdin }\n",
+        ),
+    ])
+    .world();
+    let found = named(&w, "src/lib.rs", "stdin");
+    assert_eq!(found[0], "k::io::stdin::stdin");
+    // The module or the function, in the call and in every `use`.
+    assert!(
+        found.iter().all(|o| o.starts_with("k::io::stdin")),
+        "{found:?}"
+    );
+    assert_eq!(named(&w, "src/lib.rs", "Stdin")[0], "k::io::stdin::Stdin");
+}
+
+#[test]
 fn callers_lists_a_function_that_is_named_as_a_value() {
     let w = Repo::krate(&[(
         "lib.rs",

@@ -124,9 +124,10 @@ the exact name sets of its subdirectories, so each node has a name record beside
 ## Resolved edges
 
 `callers`, `callees`, `refs --resolved` and `defs --at` resolve paths from syntax and
-manifests alone: no build, no type inference. The rule is that an answer is exact or it is
-`unknown` with a reason. Measured against rust-analyzer, 99.98% or more of the resolved sites
-agree ([results](results.md#resolved-edges)).
+manifests alone: no build. The type of a receiver is followed only through steps that the
+syntax makes certain. The rule is that an answer is exact or it is `unknown` with a reason.
+Measured against rust-analyzer, 99.98% or more of the resolved sites agree
+([results](results.md#resolved-edges)).
 
 Three layers, each a function of the one before:
 
@@ -134,8 +135,12 @@ Three layers, each a function of the one before:
    with `u32` indices and interned names: scopes (the file, inline modules, blocks that
    declare items), `mod` declarations, definitions sorted by `(owner, scope, name)`, `use`
    leaves sorted by `(scope, name)`, impl and trait headers, and sites. A site is a path or a
-   method call with its line, column, scope and enclosing item. A record depends only on its
-   blob, so a body edit rebuilds one record. Only the edge commands write facts.
+   method call with its line, column, scope and enclosing item. Types are rows (`types`),
+   and the value of a receiver is a row of `exprs`: a constructor, a call, a field, a
+   binding's source, each pointing at the rows that it is made of. Equal rows are stored
+   once. The rules of each `macro_rules!` are rows too: for each argument, whether the rule
+   takes an expression and writes it where the call is. A record depends only on its blob,
+   so a body edit rebuilds one record. Only the edge commands write facts.
 2. **Layout** (`src/layout.rs`), read at query time from the `Cargo.toml` blobs: packages,
    their targets (library, binaries, tests, examples, benches, build script), editions, and
    dependencies by path, by `workspace = true`, or through a `[patch]` table of the workspace
@@ -158,21 +163,46 @@ What resolves:
   An item that only a trait impl has resolves if the trait has no generic arguments, and an
   associated type resolves to the trait's declaration;
 - `Trait::function(..)` to the trait's function, as a dispatch;
-- method calls where the receiver's type is declared: `self`, `self.field`, a parameter or a
-  `let` with a type. `dyn Trait` and `impl Trait` give a dispatch with the impls in the
+- method calls where the type of the receiver follows from the syntax. The type starts at a
+  declared type (`self`, a parameter, a `let` or closure parameter with a type, a field, a
+  const), a struct literal or constructor, or the return type of a resolved call (`-> Self`
+  included). It goes through `&`, `*`, `?`, `.await`, a field, `Box`/`Rc`/`Arc`/`Pin`, a
+  `Deref` impl of the repository, an element (`for x in list`, `list[i]`) of a `Vec`, slice
+  or array, the payload of `Some`/`Ok`, and the one field of a variant or tuple struct of the
+  repository in a pattern. A binding is the one in scope at the call. The method is the
+  inherent one, then the one of a trait impl of the type, then the one of the `Deref`
+  target, as rustc looks;
+- a receiver with bounds (`T: Trait`, a `where` clause, `impl Trait`, `dyn Trait`): a
+  dispatch to the one bound trait that declares the method, with the impls in the
   repository;
+- a method on a type of the standard library (`Vec`, `Option`, `Result`, a slice, an
+  iterator, a type of another crate) is `external`, unless a trait or a macro of the
+  repository may declare a method of that name;
 - calls in the arguments of the standard macros that take expressions (`assert_eq!`,
   `println!`, `vec!` and 17 more), which are parsed as expressions;
-- `mod name;` at the top of the braces of a macro call, as `cfg_unix! { mod sys; }`, if its
+- calls in an argument of a `macro_rules!` of the repository, if every rule of every macro
+  of that name takes the argument as `$x:expr` and writes it as code of the place of the
+  call: not under a module, impl or trait of the macro, not in a block beside an item or
+  import of the macro, not in the arguments of another macro (`rgtest!(name, |dir, cmd|
+  { .. })`, `assert_ready!(fut.poll())`);
+- items in the braces of a macro call in a module, as `cfg_rt! { fn spawn() {} }`, if every
+  rule of every macro of that name is `($($i:item)*) => { $( #[..] $i )* }`: the items are
+  items of the module. The braces are read as items in a scope of their own, and the
+  resolver takes the scope only after it has checked the macro;
+- `mod name;` at the top of the braces of any macro call, as `cfg_unix! { mod sys; }`, if its
   file is where a declaration at that place puts it.
 
 What is unknown, never guessed, each with its reason in the output:
 
-- method calls on any other receiver (inferred types, fields of other values, call chains,
-  `self: Pin<..>`, deref): the largest group;
-- names in a scope with a macro call in item position, unless an item or named import of the
-  scope binds them (the macro may declare any name), and calls in the arguments of other
-  macros;
+- method calls on any other receiver: a generic return type, a tuple or a closure parameter
+  without a type, a type that a macro declares, a method that only a derive or a blanket
+  impl gives. A trait impl's method is unknown if the receiver may be behind more references
+  than the method takes (`&&T` for `&self`, `&T` for `self`): an impl of the trait for `&T`
+  in another crate comes first for rustc. A method is unknown if a macro call of its file
+  may declare its `cfg` twin;
+- names in a scope with a macro call in item position that is not read as items, unless an
+  item or named import of the scope binds them (the macro may declare any name); a name
+  that the braces of such a call also declare; and calls in the arguments of other macros;
 - names behind a glob of an unknown module, or shadowed by a glob of another crate;
 - two definitions of one name (two `#[cfg]`s), generic parameters and locals, `<T as
   Trait>::` paths, trait and derived items with no written impl, impls of traits with generic
@@ -186,11 +216,18 @@ Limits:
   `unknown`; code that a `cfg` disables resolves like any other.
 - The macro namespace is not modelled: a `use` of a macro resolves to the module or item of
   that name, if there is one.
-- A user macro named like a standard expression macro is read as the standard one.
+- A user macro named like a standard expression macro is read as the standard one. A macro
+  is found by its name: a macro of another crate that is named like a `macro_rules!` of the
+  repository, and brought in by `#[macro_use]`, is read as that one.
 - Module trees that a macro builds elsewhere are not followed (serde's `crate_root!`): their
   files are in no crate.
-- `callers` lists the calls. A function used as a value (`map(f)`), an operator that calls a
-  trait function, and a call with a turbofish inside another macro are not listed as unknown.
+- A type has at least the references of its value, not always the same number. `self` has
+  none: a trait method that takes `self` by value, called on `self` in a `&self` function,
+  resolves to the impl of the type.
+- `callers` lists the calls, and a function that is named as a value (`map(f)`, a function
+  pointer) as unknown. An operator that calls a trait function, an implicit call (`.await`,
+  `?`, `for`), a name in the tokens of an unread macro (`criterion_group!(benches, f)`) and
+  a `use` leaf are not listed.
 - Resolution runs over every site of the name at each query: nothing resolved is stored.
 
 ## swarm
