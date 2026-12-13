@@ -309,7 +309,7 @@ impl Found {
             .filter_map(|f| Some((f.path.clone(), f.item.clone()?)))
             .collect();
         let empty = Side::load(&mut s.ix, empty_tree(&self.tree))?;
-        let selection = side.reach_items(empty, &items);
+        let selection = side.reach_items(empty, &items, MAX_DISTANCE);
         {
             let side = &selection.cone.scoped.sides.new;
             let reached = &selection.cone.new;

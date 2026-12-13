@@ -1497,8 +1497,13 @@ impl<'a> Walk<'a> {
     /// Walks backward from the seeds. A unit is expanded at most twice: when it is first
     /// reached, and when a certain chain reaches a unit that was possible.
     /// What the seeds reach, and the tables for the next walk of the side.
-    fn run(mut self, seeds: &[Seed]) -> (Reached, Tables) {
+    fn run(mut self, seeds: &[Seed], within: u32) -> (Reached, Tables) {
         let mut queue: Vec<u32> = Vec::new();
+        // Steps from the seeds, for a walk `within` some steps; units that far go no farther.
+        let mut steps: Vec<u32> = match within {
+            u32::MAX => Vec::new(),
+            _ => vec![0; self.out.level.len()],
+        };
         for s in seeds {
             let level = match s.why {
                 SeedWhy::Import | SeedWhy::Reads => Level::Possible,
@@ -1513,6 +1518,10 @@ impl<'a> Walk<'a> {
             let unit = queue[head];
             head += 1;
             let level = self.out.level[unit as usize];
+            let far = steps.get(unit as usize).map_or(0, |n| n + 1);
+            if far > within {
+                continue;
+            }
             self.preds(unit, &mut preds);
             for &(pred, step, exact) in &preds {
                 self.out.counters.edges += 1;
@@ -1524,6 +1533,9 @@ impl<'a> Walk<'a> {
                     self.out.level[pred as usize] = reached;
                     self.out.next[pred as usize] = unit;
                     self.out.step[pred as usize] = step;
+                    if let Some(n) = steps.get_mut(pred as usize) {
+                        *n = far;
+                    }
                     queue.push(pred);
                 }
             }
@@ -1800,9 +1812,9 @@ impl Side {
         }
     }
 
-    /// The walk of `tests` from items of this side, as if their bodies changed: what reaches
-    /// them, and the tests that do. `empty` is the side of an empty tree.
-    pub fn reach_items(self, empty: Side, items: &[(String, Item)]) -> Selection {
+    /// The walk of `tests` from items of this side, as if their bodies changed, `within`
+    /// steps: what reaches them, and the tests that do. `empty` is the side of an empty tree.
+    pub fn reach_items(self, empty: Side, items: &[(String, Item)], within: u32) -> Selection {
         let mut seeds = Vec::new();
         for (path, it) in items {
             self.seed_item(path, it, SeedWhy::Changed, false, &mut seeds);
@@ -1822,7 +1834,7 @@ impl Side {
             new_seeds: seeds,
             widened: Vec::new(),
         }
-        .walk()
+        .walk_within(within)
         .select()
     }
 
@@ -1948,12 +1960,17 @@ impl Side {
 }
 
 impl Scoped {
-    pub fn walk(mut self) -> Cone {
+    pub fn walk(self) -> Cone {
+        self.walk_within(u32::MAX)
+    }
+
+    /// The walk, with units `within` steps of a seed at most: what is farther is not reached.
+    pub fn walk_within(mut self, within: u32) -> Cone {
         let tables = take(&mut self.sides.old.tables);
-        let (old, tables) = Walk::new(&self.sides.old, tables).run(&self.old_seeds);
+        let (old, tables) = Walk::new(&self.sides.old, tables).run(&self.old_seeds, within);
         self.sides.old.tables = tables;
         let tables = take(&mut self.sides.new.tables);
-        let (new, tables) = Walk::new(&self.sides.new, tables).run(&self.new_seeds);
+        let (new, tables) = Walk::new(&self.sides.new, tables).run(&self.new_seeds, within);
         self.sides.new.tables = tables;
         Cone {
             scoped: self,
