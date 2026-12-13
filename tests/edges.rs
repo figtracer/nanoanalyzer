@@ -555,6 +555,34 @@ fn items_in_the_braces_of_a_macro_that_gives_them_back() {
 }
 
 #[test]
+fn callers_lists_a_function_that_is_named_as_a_value() {
+    let w = Repo::krate(&[(
+        "lib.rs",
+        "fn helper(x: &u8) -> u8 { *x }\n\
+         fn run(v: Vec<u8>) { let f = helper; v.iter().map(helper); helper(&1); }\n\
+         fn local() { let helper = 1; let _ = helper; }\n",
+    )])
+    .world();
+    let refs = edges::refs(&w, "helper", true);
+    let callers: Vec<u32> = refs.targets[0].1.iter().map(|(at, _)| at.col).collect();
+    assert_eq!(callers, [59]);
+    let unknown: Vec<(u32, u32, &str)> = refs
+        .unknown
+        .iter()
+        .map(|(at, r)| (at.line, at.col, r.as_str()))
+        .collect();
+    assert_eq!(
+        unknown,
+        [
+            (2, 29, "named as a value, not called"),
+            (2, 50, "named as a value, not called")
+        ]
+    );
+    // Every path that names it, called or not.
+    assert_eq!(edges::refs(&w, "helper", false).targets[0].1.len(), 3);
+}
+
+#[test]
 fn macros_nested_past_the_bound_are_read_as_tokens() {
     let nest = |n: usize| format!("{}helper(){}", "vec![".repeat(n), "]".repeat(n));
     let text = format!(

@@ -85,6 +85,8 @@ pub enum Reason {
     Split,
     /// Imports that nest too deeply.
     Depth,
+    /// The function is named as a value: what calls the value is not known.
+    NotCalled,
 }
 
 impl Reason {
@@ -110,6 +112,7 @@ impl Reason {
             Reason::Visibility => "restricted visibility",
             Reason::Split => "differs between crates",
             Reason::Depth => "imports nest too deeply",
+            Reason::NotCalled => "named as a value, not called",
         }
     }
 }

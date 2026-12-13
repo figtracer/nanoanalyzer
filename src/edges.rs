@@ -280,7 +280,9 @@ pub fn refs(world: &World, spec: &str, calls: bool) -> Refs {
     // The trait methods whose calls through a trait object can run a target.
     let mut dispatch: Vec<(DefId, Vec<DefId>)> = Vec::new();
     occurrences(world, all_files(world), Some(&names), |o| {
-        if calls && !(o.last && o.kind.is_call()) {
+        // A function that is named as a value may be called from there: `map(f)`.
+        let value = calls && o.last && o.kind == OccKind::Site(SiteKind::Value);
+        if calls && !(o.last && o.kind.is_call()) && !value {
             return;
         }
         let via = match o.kind {
@@ -294,6 +296,23 @@ pub fn refs(world: &World, spec: &str, calls: bool) -> Refs {
             }
         };
         let written = world.facts(o.file).name(o.seg.name) == name;
+        if value {
+            let names_target = |id: DefId| {
+                let from = implements.partition_point(|&(i, _)| i < id);
+                targets.iter().any(|t| t.0 == id) || implements.get(from).is_some_and(|i| i.0 == id)
+            };
+            match o.outcome {
+                Outcome::Resolved(id) if names_target(id) => {
+                    refs.unknown.push((At::of(&o), Reason::NotCalled));
+                }
+                // A local of that name is not the function.
+                Outcome::Unknown(r) if written && r != Reason::Bound => {
+                    refs.unknown.push((At::of(&o), r));
+                }
+                _ => {}
+            }
+            return;
+        }
         match o.outcome {
             Outcome::Resolved(id) => {
                 add(id, via);
