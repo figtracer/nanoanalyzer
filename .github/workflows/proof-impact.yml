@@ -73,10 +73,13 @@ jobs:
           rustup toolchain install stable --profile minimal
           git fetch --quiet --depth 1 origin b60e4c6b88572b822ac02c40794d1fe80e561b1f
           git worktree add -q "$RUNNER_TEMP/base" FETCH_HEAD
-          (cd "$RUNNER_TEMP/base" && cargo build --release --locked)
-          cp "$CARGO_TARGET_DIR/release/nanoanalyzer" "$RUNNER_TEMP/nanoanalyzer-base"
+          # Its own target directory: cargo reuses an artifact of the same crate built from
+          # another path, so a shared one would give the same binary twice.
+          (cd "$RUNNER_TEMP/base" && CARGO_TARGET_DIR="$RUNNER_TEMP/base-target" cargo build --release --locked)
+          cp "$RUNNER_TEMP/base-target/release/nanoanalyzer" "$RUNNER_TEMP/nanoanalyzer-base"
           cargo build --release --locked
           cp "$CARGO_TARGET_DIR/release/nanoanalyzer" "$RUNNER_TEMP/nanoanalyzer"
+          ! cmp -s "$RUNNER_TEMP/nanoanalyzer" "$RUNNER_TEMP/nanoanalyzer-base"
       - name: Install nextest
         run: curl -LsSf https://get.nexte.st/latest/linux | tar zxf - -C "${CARGO_HOME:-$HOME/.cargo}/bin"
       - name: Clone
