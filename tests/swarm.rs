@@ -445,3 +445,29 @@ fn a_ref_named_twice_is_one_branch() {
     assert_eq!(r.joined.diffed.branches.len(), 1);
     assert!(r.joined.collisions.is_empty());
 }
+
+/// na-swarm-4: a trait method's new signature did not meet a new impl of the trait in another
+/// branch. Since container keys drop spaces (`<Bar as Tr>` keys as `<BarasTr>`), the trait
+/// was not found in the impl's container. (With a path, `<Bar as crate::Tr>`, the last
+/// segment of the key was still `Tr>`, so only an imported trait shows it.)
+#[test]
+fn a_trait_method_change_meets_a_new_impl_of_the_trait() {
+    let lib = "pub trait Tr {\n    fn m(&self);\n}\n";
+    let repo = Repo::new(&[("src/lib.rs", lib), ("src/b.rs", "pub struct Bar;\n")]);
+    repo.branch(
+        "sig",
+        &[(
+            "src/lib.rs",
+            &lib.replace("fn m(&self)", "fn m(&self, n: u8)"),
+        )],
+    );
+    repo.branch(
+        "impl",
+        &[(
+            "src/b.rs",
+            "use crate::Tr;\n\npub struct Bar;\n\nimpl Tr for Bar {\n    fn m(&self) {}\n}\n",
+        )],
+    );
+    let r = repo.swarm(&["sig", "impl"]);
+    assert_eq!(collisions(&r), ["Semantic 0 1 Tr::m <Bar as Tr>::m"]);
+}
