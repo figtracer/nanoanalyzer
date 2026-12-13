@@ -1070,10 +1070,15 @@ fn pair_groups<'a, T, K: Ord>(
 /// Drops generic arguments: `Foo<T>` becomes `Foo`, and `<Foo<T> as Tr<U>>` becomes
 /// `<Foo as Tr>`.
 fn strip_generics(s: &str) -> String {
-    if let Some(inner) = s.strip_prefix('<').and_then(|s| s.strip_suffix('>')) {
-        return format!("<{}>", strip_generics(inner));
+    // A segment wrapped in `<` and `>` keeps them, and loses the generics inside. A loop, not
+    // recursion, so that the depth of the wrapping needs no stack.
+    let mut s = s;
+    let mut wraps = 0;
+    while let Some(inner) = s.strip_prefix('<').and_then(|s| s.strip_suffix('>')) {
+        s = inner;
+        wraps += 1;
     }
-    let mut out = String::new();
+    let mut out = "<".repeat(wraps);
     let mut depth = 0usize;
     let mut prev = ' ';
     for c in s.chars() {
@@ -1085,6 +1090,7 @@ fn strip_generics(s: &str) -> String {
         }
         prev = c;
     }
+    out.push_str(&">".repeat(wraps));
     out
 }
 
