@@ -1857,6 +1857,8 @@ impl Selection {
                 let filter = match &p.what {
                     What::All => None,
                     What::Under(m) if m.is_empty() => None,
+                    // rustdoc names a test `<file> - <item path> (line <n>)`.
+                    What::Under(m) if p.bin == Bin::Doc => Some(m.clone()),
                     What::Under(m) => Some(format!("{m}::")),
                     What::Test(n) => Some(n.clone()),
                 };
