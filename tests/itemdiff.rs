@@ -1569,3 +1569,22 @@ fn a_macro_whose_definition_rustc_rejects_is_not_expanded() {
         assert_eq!(generated(&src), ["One"], "{rules}");
     }
 }
+
+#[test]
+fn dollar_crate_in_a_matcher_is_a_token_and_binds_nothing() {
+    // rustc reads `$crate` in a matcher as one token, also before `:ident`, and no token of a
+    // call written in a file is equal to it. rustc 1.98 defines `Two` for each call below in
+    // editions 2015 to 2024; the expander read `$crate:ident` as a binding and listed `One`.
+    for (rule, call) in [
+        ("$crate:ident", "a"),
+        ("$crate:ident", "crate"),
+        ("$($crate:ident),*", "a, b"),
+        ("$crate", "a"),
+    ] {
+        let src = format!(
+            "macro_rules! m {{\n    ({rule}) => {{ pub struct One; }};\n    \
+             ($($t:tt)*) => {{ pub struct Two; }};\n}}\nm!({call});\n"
+        );
+        assert_eq!(generated(&src), ["Two"], "({rule}) m!({call})");
+    }
+}
