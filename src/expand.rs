@@ -110,18 +110,32 @@ impl Tt {
 /// in another way. In an expansion, two tokens from different places can touch (a binding, a
 /// token of the transcriber, a separator, two iterations), and rustc never joins them. Two
 /// words would be one name or one literal with a prefix or a suffix (`r` and a string are a
-/// raw string, which ends at another quote), and `/` before `/` or `*` would start a comment.
-/// Operators need no space: the parser gets them one character at a time.
+/// raw string, which ends at another quote), `/` before `/` or `*` would start a comment, and
+/// a number and a `.` would be another number (`1` `.` `5` is not `1.5`, `1.` `x` is not
+/// `1.x`). Operators need no space: the parser gets them one character at a time.
 fn emit(out: &mut String, text: &str) {
     // A name can hold characters that are not alphanumeric, such as `℘`; all of them are
     // outside ASCII. A quote starts or ends a literal or a lifetime, and `#` a raw one.
     let word = |c: char| c.is_alphanumeric() || !c.is_ascii() || "_'\"#".contains(c);
+    let dot = text.starts_with('.');
+    // The first rule puts a space before every other `.` after a number, so a `.` that is
+    // still at the end of a number is a part of it: `1.`.
+    let after_float = out.strip_suffix('.').is_some_and(ends_with_number);
     if out.ends_with(word) && text.starts_with(word)
         || out.ends_with('/') && text.starts_with(['/', '*'])
+        || dot && ends_with_number(out)
+        || after_float && (dot || text.starts_with(word))
     {
         out.push(' ');
     }
     out.push_str(text);
+}
+
+/// True if the text ends with a number: `1`, `0x1f`, `2.5`, `1u8`, but not the name `a1`.
+fn ends_with_number(text: &str) -> bool {
+    let name = |c: char| c.is_alphanumeric() || c == '_' || !c.is_ascii();
+    let before = text.trim_end_matches(name);
+    text[before.len()..].starts_with(|c: char| c.is_ascii_digit())
 }
 
 fn close_of(open: char) -> char {
