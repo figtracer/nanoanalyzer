@@ -333,15 +333,21 @@ def main():
             print("  MISSED:", row["missed_tests"], flush=True)
             print("  FILTER:", row["filter"][:2000], flush=True)
 
-    def base(args, docs, full=None):
-        """What --base-bin selects: `base_selected`, and with `full` `base_selected_secs`."""
+    def base(args, docs, sel=None, full=None):
+        """What --base-bin selects: `base_selected`. With `sel` and `full`, the seconds of
+        both selections, `selected_secs` and `base_selected_secs`: each the shorter of two
+        runs, in turns, so that neither gains from a warm cache."""
         if not a.base_bin:
-            return {}
-        sel = selection(a.base_bin, a.repo, a.store + "-base", args)
-        listed_tests = listed(a.repo, env, sel["nextest"])
-        row = {"base_selected": len(listed_tests) + sum(doc_selected(sel, libs, t) for t in docs)}
+            if full is None:
+                return {}
+            return {"selected_secs": round(selected_secs(sel, a.repo, env, full), 1)}
+        was = selection(a.base_bin, a.repo, a.store + "-base", args)
+        listed_tests = listed(a.repo, env, was["nextest"])
+        row = {"base_selected": len(listed_tests) + sum(doc_selected(was, libs, t) for t in docs)}
         if full is not None:
-            row["base_selected_secs"] = round(selected_secs(sel, a.repo, env, full), 1)
+            runs = [selected_secs(s, a.repo, env, full) for s in (sel, was, sel, was)]
+            row["selected_secs"] = round(min(runs[0], runs[2]), 1)
+            row["base_selected_secs"] = round(min(runs[1], runs[3]), 1)
         return row
 
     def count(row, check):
@@ -379,9 +385,8 @@ def main():
             "tests": total, "selected": len(selected) + docs_selected,
             "whole": [w["package"] for w in sel["whole"]], "all": sel["all"],
             "suite_secs": round(after["secs"], 1),
-            "selected_secs": round(selected_secs(sel, a.repo, env, after["secs"]), 1),
             "tests_secs": round(sel["secs"], 2),
-            **base([parent, commit], after["docs"], after["secs"]),
+            **base([parent, commit], after["docs"], sel, after["secs"]),
         }, "history")
         fns = changed_fns(a.bin, a.repo, a.store, parent, commit)
         rng.shuffle(fns)
