@@ -206,8 +206,11 @@ enum Frag {
     Vis,
     Ty,
     Expr,
+    Stmt,
     Pat,
     PatParam,
+    /// The pattern of a `let` in a `stmt`, which ends at its `:` or `=`.
+    LetPat,
 }
 
 #[derive(Clone, Debug)]
@@ -238,7 +241,8 @@ fn parse_matcher(tts: &[Tt]) -> Option<Vec<Pat>> {
                         "block" => Frag::Block,
                         "vis" => Frag::Vis,
                         "ty" | "path" => Frag::Ty,
-                        "expr" | "expr_2021" | "stmt" => Frag::Expr,
+                        "expr" | "expr_2021" => Frag::Expr,
+                        "stmt" => Frag::Stmt,
                         "pat" => Frag::Pat,
                         "pat_param" => Frag::PatParam,
                         _ => return None,
@@ -502,11 +506,13 @@ fn fragment_len(frag: Frag, toks: &[Tt], pos: usize, unsure: &Cell<bool>) -> Opt
                 });
             Some(if restricted { 2 } else { 1 })
         }
-        Frag::Ty | Frag::Expr | Frag::Pat | Frag::PatParam => {
+        Frag::Stmt => stmt_len(toks, pos, unsure),
+        Frag::Ty | Frag::Expr | Frag::Pat | Frag::PatParam | Frag::LetPat => {
             let stops: &[&str] = match frag {
                 Frag::Ty => &[",", ";", "=>", "=", "|", ":", ">", "as", "where"],
                 Frag::Expr => &[",", ";", "=>"],
                 Frag::Pat => &[",", "=>", "=", "if", "in"],
+                Frag::LetPat => &[",", ";", "=>", "=", ":", "else"],
                 _ => &[",", "=>", "=", "|", "if", "in"],
             };
             let ty = frag == Frag::Ty;
@@ -598,6 +604,138 @@ fn fragment_len(frag: Frag, toks: &[Tt], pos: usize, unsure: &Cell<bool>) -> Opt
             (end > pos).then_some(end - pos)
         }
     }
+}
+
+/// How many token trees a `stmt` fragment takes at `pos`. rustc reads a `let`, with a pattern,
+/// a type after `:` and an expression after `=`; an item, whose generics and final `;` belong
+/// to it; or an expression. Outer attributes come first.
+fn stmt_len(toks: &[Tt], pos: usize, unsure: &Cell<bool>) -> Option<usize> {
+    let mut i = pos;
+    while toks.get(i).is_some_and(|t| t.is("#"))
+        && toks.get(i + 1).is_some_and(|t| t.group('[').is_some())
+    {
+        i += 2;
+    }
+    let is = |j: usize, s: &str| toks.get(j).is_some_and(|t| t.is(s));
+    if is(i, "let") {
+        let mut j = i + 1;
+        j += fragment_len(Frag::LetPat, toks, j, unsure)?;
+        if is(j, ":") {
+            j += 1;
+            j += fragment_len(Frag::Ty, toks, j, unsure)?;
+        }
+        if is(j, "=") {
+            j += 1;
+            j += fragment_len(Frag::Expr, toks, j, unsure)?;
+        }
+        return Some(j - pos);
+    }
+    if let Some(kw) = item_keyword(toks, i) {
+        return item_end(toks, kw, unsure).map(|end| end - pos);
+    }
+    fragment_len(Frag::Expr, toks, i, unsure).map(|n| i + n - pos)
+}
+
+/// If an item starts at `i`, after its outer attributes, the position of its keyword, such as
+/// `fn` or `struct`, past the visibility and qualifiers. `None` for an expression, such as an
+/// `unsafe` or `const` block or a `static` closure.
+fn item_keyword(toks: &[Tt], i: usize) -> Option<usize> {
+    let is = |j: usize, s: &str| toks.get(j).is_some_and(|t| t.is(s));
+    let ident =
+        |j: usize| matches!(toks.get(j), Some(Tt::Leaf { kind, .. }) if *kind == SyntaxKind::IDENT);
+    let mut j = i;
+    if is(j, "pub") {
+        j += 1;
+        if toks.get(j).is_some_and(|t| t.group('(').is_some()) {
+            j += 1;
+        }
+    }
+    loop {
+        let t = toks.get(j)?;
+        match t.text()? {
+            "default" | "unsafe" | "async" | "safe" | "auto"
+                if toks.get(j + 1).is_some_and(|n| {
+                    n.group('{').is_none() && !n.is("move") && !n.is("|") && !n.is("||")
+                }) =>
+            {
+                j += 1
+            }
+            "const"
+                if !is(j + 1, "_")
+                    && !ident(j + 1)
+                    && toks.get(j + 1).is_some_and(|n| {
+                        n.group('{').is_none()
+                            && !n.is("|")
+                            && !n.is("||")
+                            && !n.is("move")
+                            && !n.is("async")
+                    }) =>
+            {
+                j += 1
+            }
+            "extern" => {
+                if matches!(toks.get(j + 1), Some(Tt::Leaf { kind, .. }) if kind.is_literal()) {
+                    j += 1;
+                }
+                // An extern block, `extern crate` or `extern "abi" fn`.
+                return Some(j);
+            }
+            "fn" | "struct" | "enum" | "trait" | "impl" | "type" | "mod" | "use" => {
+                return Some(j);
+            }
+            "const" | "static" if is(j + 1, "_") || is(j + 1, "mut") || ident(j + 1) => {
+                return Some(j);
+            }
+            "union" | "macro" if ident(j + 1) => return Some(j),
+            "macro_rules" if is(j + 1, "!") => return Some(j),
+            _ => return None,
+        }
+    }
+}
+
+/// The end of the item whose keyword is at `kw`: after the first `{` group outside generic
+/// arguments for an item with a body, or after its `;`. The expression of a `const` or
+/// `static` is read as an `expr`. `None`, with `unsure` set, if the item does not end there,
+/// which rustc rejects.
+fn item_end(toks: &[Tt], kw: usize, unsure: &Cell<bool>) -> Option<usize> {
+    let word = toks[kw].text().unwrap_or_default();
+    // `use a::{b, c};` and `extern crate a;` end at their `;`, not at a group.
+    let braced = !matches!(word, "use" | "type" | "const" | "static")
+        && !toks.get(kw + 1).is_some_and(|t| t.is("crate"));
+    let mut depth = 0i32;
+    let mut j = kw + 1;
+    while let Some(t) = toks.get(j) {
+        if depth == 0 {
+            if braced && t.group('{').is_some() {
+                return Some(j + 1);
+            }
+            match t.text() {
+                Some(";") => return Some(j + 1),
+                Some("=") if matches!(word, "const" | "static") => {
+                    let e = j + 1 + fragment_len(Frag::Expr, toks, j + 1, unsure)?;
+                    if toks.get(e).is_some_and(|t| t.is(";")) {
+                        return Some(e + 1);
+                    }
+                    break;
+                }
+                Some("," | "=>") => break,
+                _ => {}
+            }
+        }
+        match t.text() {
+            Some("<") => depth += 1,
+            Some("<<") => depth += 2,
+            Some(">" | ">=") => depth -= 1,
+            Some(">>" | ">>=") => depth -= 2,
+            _ => {}
+        }
+        if depth < 0 {
+            break;
+        }
+        j += 1;
+    }
+    unsure.set(true);
+    None
 }
 
 /// Where the block after the `->` of a closure ends. rustc reads a type there, so every `<`
