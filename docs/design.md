@@ -133,7 +133,9 @@ the exact name sets of its subdirectories, so each node has a name record beside
   only as far as that was checked; rounds 6 and 7 found shapes that it missed. So the CLI
   parses in a child process (`src/worker.rs`): the same binary, run with the hidden argument
   `__parse-worker`, started at the first file a command parses and kept for the rest of it.
-  It gets the text of each file on stdin and answers with the encoded outline on stdout. A
+  It gets the text of each file on stdin and answers with the encoded outline on stdout. It
+  ends when its input ends, and on Unix within about 0.1 s of the end of the command, even in
+  the middle of a parse, since it checks that its parent still runs. A
   stack overflow, or any other crash, in the parser or in a macro expansion then ends the
   child, not the command. The file goes to a fresh child once, since `ra_ap_syntax` frees
   trees a while after parsing and a child may die freeing the tree of a file whose outline it

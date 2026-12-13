@@ -18,13 +18,15 @@
 //!
 //! Protocol: the parent writes the text of each file as an 8-byte little-endian length and the
 //! bytes. The child answers with one status byte (0: an encoded outline, 1: an error message),
-//! an 8-byte length and the bytes. The child exits when its input ends.
+//! an 8-byte length and the bytes. The child exits when its input ends, or soon after its
+//! parent ends, even in the middle of a parse.
 
 use std::{
     io::{self, BufReader, BufWriter, Read, Write},
     path::PathBuf,
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     thread::JoinHandle,
+    time::Duration,
 };
 
 use crate::outline::{self, Outline, Refused};
@@ -34,6 +36,12 @@ pub const WORKER_ARG: &str = "__parse-worker";
 
 /// The most bytes of the child's stderr kept to explain its death.
 const STDERR_KEPT: usize = 64 << 10;
+
+/// The environment variable that gives the child the pid of its parent.
+const PARENT_ENV: &str = "NANOANALYZER_PARSE_PARENT";
+
+/// How often the child checks that its parent still runs.
+const PARENT_POLL: Duration = Duration::from_millis(100);
 
 /// Parses files in a child process; see the [module docs](self).
 pub struct Worker {
@@ -108,6 +116,7 @@ impl Running {
             |e: io::Error| io::Error::new(e.kind(), format!("cannot start the parse process: {e}"));
         let mut child = Command::new(program().map_err(fail)?)
             .arg(WORKER_ARG)
+            .env(PARENT_ENV, std::process::id().to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -207,6 +216,37 @@ impl Drop for Running {
     }
 }
 
+/// Ends this process soon after its parent ends. The child notices the end of its input only
+/// between files, so a parent killed during a long parse would leave it running, with its
+/// memory, until that parse ends. A thread checks that the parent still runs, and ends the
+/// process when it is gone: a child whose parent ended has another parent. Best effort: if the
+/// thread cannot start, the child still ends at its next read or write.
+#[cfg(unix)]
+fn exit_with_parent() {
+    use std::os::unix::process::parent_id;
+    unsafe extern "C" {
+        fn _exit(status: std::ffi::c_int) -> !;
+    }
+    let parent = std::env::var(PARENT_ENV)
+        .ok()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or_else(parent_id);
+    let _ = std::thread::Builder::new()
+        .stack_size(64 << 10)
+        .spawn(move || {
+            loop {
+                if parent_id() != parent {
+                    // SAFETY: `_exit` ends the process at once; no one reads its output now.
+                    unsafe { _exit(1) }
+                }
+                std::thread::sleep(PARENT_POLL);
+            }
+        });
+}
+
+#[cfg(not(unix))]
+fn exit_with_parent() {}
+
 #[cfg(unix)]
 fn signal(status: &std::process::ExitStatus) -> Option<i32> {
     use std::os::unix::process::ExitStatusExt;
@@ -238,6 +278,7 @@ fn read_body(r: &mut impl Read, len: [u8; 8]) -> io::Result<Vec<u8>> {
 /// The parse process: reads files from stdin and writes their outlines to stdout, until stdin
 /// ends. See the [module docs](self).
 pub fn serve() -> io::Result<()> {
+    exit_with_parent();
     let mut input = io::stdin().lock();
     let mut out = BufWriter::new(io::stdout().lock());
     loop {
