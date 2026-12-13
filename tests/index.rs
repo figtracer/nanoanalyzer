@@ -1318,6 +1318,42 @@ fn the_nesting_scan_takes_linear_time() {
     );
 }
 
+/// Random repeated units over a vocabulary of tokens found more runs that ended too early,
+/// also after the first fixes: a `..=` in a `let` pattern ended the pattern as a `=` does; the
+/// `]` of an attribute counted as the end of an operand before `=>`, which the parser splits
+/// into `=` and `>`; the parser reads the bar after a struct literal as an operator, where the
+/// scan took it to open closure parameters; and the parser reads a contextual keyword such as
+/// `yeet` as a name, so the bar after it is an operator too. Fuzzed files of 200 such units
+/// had a bound of 13 to 17, and these of 200000 units overflowed the stack of the parse thread
+/// (SIGABRT).
+#[test]
+fn runs_found_by_fuzzing_end_only_where_the_parser_has_ended_every_construct() {
+    let n = 200_000;
+    let inputs = [
+        (
+            "`..=` in a `let` pattern",
+            format!("fn f() {{ x.y({}x) }}\n", "let ..= S {} ".repeat(n)),
+        ),
+        (
+            "`=>` after an attribute",
+            format!("fn f() {{ if {}x {{}} }}\n", "== x? || #[a] => ".repeat(n)),
+        ),
+        (
+            "`|` after a struct literal",
+            format!("fn f() {{ {}() }}\n", "S {} | | unsafe S {} ".repeat(n)),
+        ),
+        (
+            "`|` after `yeet`",
+            format!("fn f() {{ {}() }}\n", "S {} yeet | | ".repeat(n)),
+        ),
+    ];
+    let failed: Vec<String> = inputs
+        .iter()
+        .filter_map(|(name, text)| not_refused(name, text))
+        .collect();
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
 /// `ra_ap_syntax` frees each parse tree on a thread of its own, which it starts with the
 /// default stack size, and freeing a tree recurses with its depth. That thread holds the last
 /// reference to a tree when the tree is parsed and used while the thread sleeps between its
