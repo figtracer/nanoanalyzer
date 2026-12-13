@@ -525,9 +525,17 @@ fn fragment_len(frag: Frag, toks: &[Tt], pos: usize, unsure: &Cell<bool>) -> Opt
                 }
             }
             // Depth in generic lists. In a type every `<` opens one. In an expression or a
-            // pattern only the `<` of a turbofish or of a qualified path at the start does,
-            // and the lists nested in it; another `<` is a comparison.
+            // pattern, the `<` of a turbofish or of a qualified path where an operand or a
+            // subpattern starts does, and in an expression one in the type after `as`, and the
+            // lists nested in them. Another `<` is a comparison.
             let mut depth = 0i32;
+            // In an expression, inside the type after `as`: rustc parses a type there, so a
+            // `<` opens generic arguments, as in `x as HashMap<K, V>`.
+            let mut cast = false;
+            // In an expression or a pattern, whether an operand or a subpattern starts here,
+            // where a `<` can only open a qualified path, as in `a + <HashMap<K, V>>::new()`
+            // or `A | <T as Tr<A, B>>::C`.
+            let mut operand = true;
             while let Some(t) = toks.get(end) {
                 if depth == 0 && end > pos {
                     let stop = t.text().is_some_and(|s| stops.contains(&s))
@@ -544,7 +552,19 @@ fn fragment_len(frag: Frag, toks: &[Tt], pos: usize, unsure: &Cell<bool>) -> Opt
                         return None;
                     }
                 }
-                let generic = ty || depth > 0 || end == pos || toks[end - 1].is("::");
+                let prev = end.checked_sub(1).filter(|&p| p >= pos).map(|p| &toks[p]);
+                if frag == Frag::Expr && depth == 0 {
+                    // A `<` continues the type only after a path segment or a prefix such as
+                    // `&` or `dyn`: after `Box<T>` or `[u8; 4]` it is an operator.
+                    let after_args = prev.is_some_and(|p| {
+                        p.is(">") || p.is(">>") || p.group('(').is_some() || p.group('[').is_some()
+                    });
+                    let less = t.is("<") || t.is("<<");
+                    cast = t.is("as") || (cast && in_cast_type(t) && !(less && after_args));
+                }
+                let generic =
+                    ty || depth > 0 || operand || prev.is_some_and(|p| p.is("::")) || cast;
+                let open = depth;
                 match t.text() {
                     Some("<") if generic => depth += 1,
                     Some("<<") if generic => depth += 2,
@@ -555,9 +575,109 @@ fn fragment_len(frag: Frag, toks: &[Tt], pos: usize, unsure: &Cell<bool>) -> Opt
                 if depth < 0 {
                     break;
                 }
+                if !ty && depth == 0 {
+                    // A `>` that closes generic arguments ends an operand; an operator, or a
+                    // keyword such as `return`, starts one.
+                    operand = open == 0
+                        && t.text().is_some_and(|s| match frag {
+                            Frag::Expr => starts_operand(s),
+                            _ => starts_subpattern(s),
+                        });
+                }
                 end += 1;
             }
             (end > pos).then_some(end - pos)
+        }
+    }
+}
+
+/// Whether a subpattern follows the token `s` in a pattern, as after `|`, `@` or `..=`.
+fn starts_subpattern(s: &str) -> bool {
+    matches!(
+        s,
+        "|" | "@" | "&" | "&&" | ".." | "..=" | "..." | "mut" | "ref" | "box"
+    )
+}
+
+/// Whether an operand of an expression follows the token `s`: an operator or a keyword that
+/// takes an expression.
+fn starts_operand(s: &str) -> bool {
+    matches!(
+        s,
+        "+" | "-"
+            | "*"
+            | "/"
+            | "%"
+            | "^"
+            | "!"
+            | "&"
+            | "|"
+            | "&&"
+            | "||"
+            | "=="
+            | "!="
+            | "<"
+            | ">"
+            | "<="
+            | ">="
+            | "<<"
+            | ">>"
+            | "="
+            | "+="
+            | "-="
+            | "*="
+            | "/="
+            | "%="
+            | "^="
+            | "&="
+            | "|="
+            | "<<="
+            | ">>="
+            | ".."
+            | "..="
+            | "return"
+            | "break"
+            | "if"
+            | "while"
+            | "match"
+            | "in"
+            | "let"
+            | "else"
+            | "yield"
+    )
+}
+
+/// Whether `t` can continue the type after `as` in an expression, such as `&dyn Tr<A, B>`,
+/// `*const T`, `<T as Tr>::Out` or `fn(A) -> B`. A token that cannot, such as `+` or `>`
+/// outside generic arguments, ends the type.
+fn in_cast_type(t: &Tt) -> bool {
+    match t {
+        Tt::Group { open, .. } => matches!(open, '(' | '['),
+        Tt::Leaf { text, kind, .. } => {
+            matches!(kind, SyntaxKind::IDENT | SyntaxKind::LIFETIME_IDENT)
+                || matches!(
+                    text.as_str(),
+                    "::" | "<"
+                        | "<<"
+                        | "&"
+                        | "&&"
+                        | "*"
+                        | "->"
+                        | "!"
+                        | "mut"
+                        | "const"
+                        | "dyn"
+                        | "fn"
+                        | "unsafe"
+                        | "extern"
+                        | "for"
+                        | "Self"
+                        | "self"
+                        | "super"
+                        | "crate"
+                        | "_"
+                )
+                || kind == &SyntaxKind::STRING
         }
     }
 }
