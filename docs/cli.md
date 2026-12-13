@@ -34,6 +34,8 @@ counters: store reads 18 (77262 bytes), misses 0, writes 0 (0 bytes); git object
 Store reads and writes count records and their bytes; a miss is a record that was not there.
 Git objects are the trees and blobs read through `git cat-file`. Parse processes are the
 children started to parse files: one for the first file, and one more after each that died.
+`item-diff` prints a second line, `counters: rename candidates held N`: the most pairs of a
+removed and an added file that it held at once to pair renamed files.
 For the same store contents and arguments, every number is the same on every run.
 
 `--format json` prints one JSON object on one line for `index`, `defs`, `refs`, `item-diff` and

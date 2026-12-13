@@ -287,6 +287,7 @@ fn run(mut args: Vec<OsString>) -> io::Result<ExitCode> {
     ix.parse_in_child(Worker::new());
     let root = ix.derive(&tree)?;
     let mut out = io::stdout().lock();
+    let mut rename_candidates = None;
 
     match cmd {
         "index" if json => writeln!(
@@ -429,6 +430,7 @@ fn run(mut args: Vec<OsString>) -> io::Result<ExitCode> {
                     diff.nodes_read, diff.outlines_read
                 );
             }
+            rename_candidates = Some(diff.rename_candidates);
         }
         _ => unreachable!("arity checked"),
     }
@@ -461,6 +463,9 @@ fn run(mut args: Vec<OsString>) -> io::Result<ExitCode> {
             object_bytes,
             ix.parse_processes()
         );
+        if let Some(n) = rename_candidates {
+            eprintln!("counters: rename candidates held {n}");
+        }
     }
     Ok(ExitCode::SUCCESS)
 }

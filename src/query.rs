@@ -569,6 +569,8 @@ pub struct ItemDiff {
     pub nodes_read: u64,
     /// Outlines compared or listed.
     pub outlines_read: u64,
+    /// The most pairs of a removed and an added file that the rename pairing held at once.
+    pub rename_candidates: u64,
 }
 
 impl ItemDiff {
@@ -639,7 +641,9 @@ pub fn item_diff<S: ObjectSource>(ix: &mut Index<S>, from: &str, to: &str) -> io
     let added = sides(ix, w.added, &mut d)?;
 
     let (mut r_paired, mut a_paired) = (vec![false; removed.len()], vec![false; added.len()]);
-    for (r, a, kept) in pair_files(&removed, &added) {
+    let (pairs, held) = pair_files(&removed, &added);
+    d.rename_candidates = held;
+    for (r, a, kept) in pairs {
         r_paired[r] = true;
         a_paired[a] = true;
         let (old, new) = (&removed[r], &added[a]);
@@ -744,8 +748,9 @@ fn find_moves(files: &mut Vec<FileDiff>) {
 /// Pairs removed and added files as renames and returns `(removed, added, kept)`. Files with
 /// the same blob pair first. Then a removed file pairs with the added file that has the
 /// largest share of its `(container, kind, name)` item keys, if that share is at least
-/// [`RENAME_MIN_KEPT`]. Each file pairs at most once.
-fn pair_files(removed: &[Side], added: &[Side]) -> Vec<(usize, usize, Option<u8>)> {
+/// [`RENAME_MIN_KEPT`]. Each file pairs at most once. Also returns the most candidate pairs
+/// held at once.
+fn pair_files(removed: &[Side], added: &[Side]) -> (Vec<(usize, usize, Option<u8>)>, u64) {
     let mut pairs = Vec::new();
     let (mut r_used, mut a_used) = (vec![false; removed.len()], vec![false; added.len()]);
     let mut by_blob: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
@@ -787,6 +792,7 @@ fn pair_files(removed: &[Side], added: &[Side]) -> Vec<(usize, usize, Option<u8>
         }
     }
     candidates.sort();
+    let held = candidates.len() as u64;
     for (Reverse(kept), _, r, a) in candidates {
         if !r_used[r] && !a_used[a] {
             r_used[r] = true;
@@ -794,7 +800,7 @@ fn pair_files(removed: &[Side], added: &[Side]) -> Vec<(usize, usize, Option<u8>
             pairs.push((r, a, Some(kept as u8)));
         }
     }
-    pairs
+    (pairs, held)
 }
 
 type ItemKey<'a> = (&'a [String], Kind, &'a str);
