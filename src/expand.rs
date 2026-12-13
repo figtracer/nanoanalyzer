@@ -551,6 +551,12 @@ fn fragment_len(frag: Frag, toks: &[Tt], pos: usize, unsure: &Cell<bool>) -> Opt
                         unsure.set(true);
                         return None;
                     }
+                    if frag == Frag::Expr && !cast && t.is("->") {
+                        // The return type of a closure, as in `|x| -> Pair<A, B> { x }`.
+                        end = closure_body_end(toks, end + 1, unsure)?;
+                        operand = false;
+                        continue;
+                    }
                 }
                 let prev = end.checked_sub(1).filter(|&p| p >= pos).map(|p| &toks[p]);
                 if frag == Frag::Expr && depth == 0 {
@@ -589,6 +595,31 @@ fn fragment_len(frag: Frag, toks: &[Tt], pos: usize, unsure: &Cell<bool>) -> Opt
             (end > pos).then_some(end - pos)
         }
     }
+}
+
+/// Where the block after the `->` of a closure ends. rustc reads a type there, so every `<`
+/// opens generic arguments, and then a block, the first `{` group outside them. `None`, with
+/// `unsure` set, if no block comes first, which rustc rejects.
+fn closure_body_end(toks: &[Tt], from: usize, unsure: &Cell<bool>) -> Option<usize> {
+    let mut depth = 0i32;
+    for (i, t) in toks.iter().enumerate().skip(from) {
+        if depth == 0 && i > from && t.group('{').is_some() {
+            return Some(i + 1);
+        }
+        match t.text() {
+            Some("<") => depth += 1,
+            Some("<<") => depth += 2,
+            Some(">" | ">=") => depth -= 1,
+            Some(">>" | ">>=") => depth -= 2,
+            Some("," | ";" | "=>") if depth == 0 => break,
+            _ => {}
+        }
+        if depth < 0 {
+            break;
+        }
+    }
+    unsure.set(true);
+    None
 }
 
 /// Whether a subpattern follows the token `s` in a pattern, as after `|`, `@` or `..=`.

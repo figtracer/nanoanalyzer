@@ -219,8 +219,8 @@ the exact name sets of its subdirectories, so each node has a name record beside
   `pat_param`. A fragment that spans several tokens ends at the first token that may follow it
   by the `macro_rules!` follow-set rules, outside groups, generic lists (in an `expr` or a
   `pat`, those of a turbofish and of a qualified path where an operand or a subpattern starts,
-  and in an `expr` those of the type after `as`) and the parameters of a closure that starts
-  an `expr`. A `>=` or `>>` glued to the end of a `ty`, as in `m!(Vec<u8>= x)`, is not split,
+  and in an `expr` those of the type after `as` and of the return type of a closure) and the
+  parameters of a closure that starts an `expr`. A `>=` or `>>` glued to the end of a `ty`, as in `m!(Vec<u8>= x)`, is not split,
   as rustc splits it, so such a call can expand by another rule; rustfmt writes `Vec<u8> = x`. A call does not expand if a rule uses another fragment (such as
   `item` or `meta`), if no rule matches, if an `expr` holds a `|` that may start a closure
   elsewhere, or if the expansion does not parse. Calls inside an expansion or a function body
