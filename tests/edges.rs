@@ -496,6 +496,21 @@ fn calls_in_macro_arguments() {
 }
 
 #[test]
+fn macros_nested_past_the_bound_are_read_as_tokens() {
+    let nest = |n: usize| format!("{}helper(){}", "vec![".repeat(n), "]".repeat(n));
+    let text = format!(
+        "fn helper() -> u8 {{ 1 }}\nfn f() {{ {}; }}\nfn g() {{ {}; }}\n",
+        nest(8),
+        nest(9)
+    );
+    let w = Repo::krate(&[("lib.rs", &text)]).world();
+    assert_eq!(
+        named(&w, "src/lib.rs", "helper"),
+        ["k::helper", "unknown: macro arguments"]
+    );
+}
+
+#[test]
 fn a_trait_function_is_called_through_its_impls() {
     let w = Repo::krate(&[(
         "lib.rs",

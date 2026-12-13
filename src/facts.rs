@@ -555,6 +555,7 @@ fn build(text: &str) -> Facts {
     let mut x = Extract {
         line_starts: line_starts(text),
         shift: 0,
+        macro_depth: 0,
         names: BTreeMap::new(),
         out: Facts::default(),
         site_segs: Vec::new(),
@@ -600,6 +601,10 @@ const EXPR_MACROS: [&str; 20] = [
     "writeln",
 ];
 
+/// How deep standard macros in the arguments of standard macros are parsed; deeper ones are
+/// read as tokens.
+const MAX_MACRO_DEPTH: u32 = 8;
+
 /// The text before the arguments of a macro, when they are parsed as a call's.
 const ARGS_PREFIX: &str = "fn f(){f(";
 
@@ -632,6 +637,8 @@ struct Extract {
     /// What to add to an offset of the tree in hand to get the file's: not zero inside the
     /// arguments of a macro call, which are parsed apart.
     shift: i64,
+    /// How many macro calls deep the tree in hand is.
+    macro_depth: u32,
     /// Name to provisional id, in order of first use. [`Extract::finish`] ranks them.
     names: BTreeMap<String, u32>,
     out: Facts,
@@ -712,7 +719,10 @@ impl Extract {
             .and_then(|c| c.path()?.segment()?.name_ref())
             .map(|n| n.text().to_string());
         let text = tree.text().to_string();
-        let exprs = !in_items && name.is_some_and(|n| EXPR_MACROS.contains(&n.as_str()));
+        // Each level parses its text again: a bound keeps the work linear in the file.
+        let exprs = !in_items
+            && self.macro_depth < MAX_MACRO_DEPTH
+            && name.is_some_and(|n| EXPR_MACROS.contains(&n.as_str()));
         if exprs
             && text.len() >= 2
             && text.is_char_boundary(1)
@@ -747,7 +757,9 @@ impl Extract {
                     });
                 }
                 self.locals.push(bindings);
+                self.macro_depth += 1;
                 self.walk(&args);
+                self.macro_depth -= 1;
                 self.locals.pop();
                 self.shift = shift;
                 return;
