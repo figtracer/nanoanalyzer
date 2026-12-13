@@ -1480,3 +1480,18 @@ fn a_trait_out_of_scope_gives_no_method() {
     );
     assert_eq!(calls(&w, "m"), ["unknown: method call", "k::t::Outer::m"]);
 }
+
+#[test]
+fn a_blanket_impl_with_bounds_that_the_type_lacks_leaves_its_method() {
+    // rustc: the blanket impls need `Fn()` or `Need`, which `A` does not have; `B` has
+    // `Need`, so `b.n()` may be `Tn::n(self)`.
+    let w = typed(
+        "pub trait Tc { fn c(self); }\nimpl<F: Fn()> Tc for F { fn c(self) {} }\n\
+         pub trait Need {}\npub trait Tn { fn n(self); }\nimpl<T: Need> Tn for T { fn n(self) {} }\n\
+         impl Need for B {}\nimpl A { pub fn c(&self) {} pub fn n(&self) {} }\n\
+         impl B { pub fn n(&self) {} }\n\
+         fn f(a: A, b: B) { a.c(); a.n(); b.n(); }\n",
+    );
+    assert_eq!(calls(&w, "c"), ["k::A::c"]);
+    assert_eq!(calls(&w, "n"), ["k::A::n", "unknown: method call"]);
+}

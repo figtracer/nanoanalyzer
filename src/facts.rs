@@ -23,7 +23,7 @@ use crate::{
 };
 
 const MAGIC: &[u8; 4] = b"NAFX";
-const FORMAT: u8 = 11;
+const FORMAT: u8 = 12;
 
 /// No row: the file's root scope has no parent, a glob has no name, and so on.
 pub const NONE: u32 = u32::MAX;
@@ -182,6 +182,9 @@ pub struct Owner {
     /// The impl is for some arguments of the type only, as `impl Type<u8>`: an argument of
     /// the self type is not a generic parameter of the impl, or one is there twice.
     pub narrow: bool,
+    /// The [`TyKind::Param`] row of the bounds of the self type of an impl, if it is a
+    /// generic parameter of the impl, as `T` in `impl<T: Bound> Trait for T`.
+    pub self_bounds: u32,
     /// The trait of a trait impl.
     pub trait_path: PathRef,
     pub has_trait: bool,
@@ -657,6 +660,7 @@ impl Facts {
             w.varint(o.scope.into());
             opt(&mut w, o.def);
             path(&mut w, o.self_path);
+            opt(&mut w, o.self_bounds);
             path(&mut w, o.trait_path);
             w.varint(o.line.into());
         }
@@ -797,6 +801,7 @@ impl Facts {
                 scope: r.u32()?,
                 def: unopt(&mut r)?,
                 self_path: unpath(&mut r)?,
+                self_bounds: unopt(&mut r)?,
                 trait_path: unpath(&mut r)?,
                 line: r.u32()?,
             });
@@ -925,6 +930,7 @@ impl Facts {
                 o.scope < scopes
                     && in_or_none(o.def, defs)
                     && path_ok(o.self_path)
+                    && in_or_none(o.self_bounds, types)
                     && path_ok(o.trait_path)
             })
             && self.sites.iter().all(|s| {
@@ -1829,6 +1835,7 @@ impl Extract {
             scope: self.scope(),
             def,
             self_path: PathRef::default(),
+            self_bounds: NONE,
             by_ref: false,
             narrow: false,
             trait_path: PathRef::default(),
@@ -2010,6 +2017,13 @@ impl Extract {
                     owner.by_ref = matches!(it.self_ty(), Some(ast::Type::RefType(_)));
                     owner.narrow = self.narrow(it.self_ty());
                     owner.self_path = self.type_path(it.self_ty());
+                    let param = match bare(it.self_ty()) {
+                        Some(ast::Type::PathType(p)) => lone_name(p.path()),
+                        _ => None,
+                    };
+                    owner.self_bounds = param
+                        .and_then(|n| self.bound.iter().rfind(|g| g.name == n))
+                        .map_or(NONE, |g| g.ty);
                     owner.trait_path = match it.trait_() {
                         Some(ast::Type::PathType(p)) => {
                             owner.trait_args = p
@@ -2260,14 +2274,7 @@ impl Extract {
     /// The path of the self type of an impl, references and parentheses aside. Empty if the
     /// type is not a path or one trait.
     fn type_path(&mut self, ty: Option<ast::Type>) -> PathRef {
-        let mut ty = ty;
-        loop {
-            ty = match ty {
-                Some(ast::Type::RefType(r)) => r.ty(),
-                Some(ast::Type::ParenType(p)) => p.ty(),
-                other => break ty = other,
-            };
-        }
+        let ty = bare(ty);
         let bound = |list: Option<ast::TypeBoundList>| {
             let mut bounds = list?.bounds();
             match (bounds.next()?.ty()?, bounds.next()) {
@@ -2287,15 +2294,7 @@ impl Extract {
     /// Whether the self type of an impl has an argument that is not a generic parameter of
     /// its own: the impl is for some arguments of the type only.
     fn narrow(&self, ty: Option<ast::Type>) -> bool {
-        let mut ty = ty;
-        loop {
-            ty = match ty {
-                Some(ast::Type::RefType(r)) => r.ty(),
-                Some(ast::Type::ParenType(p)) => p.ty(),
-                other => break ty = other,
-            };
-        }
-        let Some(ast::Type::PathType(p)) = ty else {
+        let Some(ast::Type::PathType(p)) = bare(ty) else {
             return false;
         };
         let args = p
@@ -3020,6 +3019,17 @@ fn offset(at: TextSize, shift: i64) -> u32 {
 }
 
 /// The name of a path that is one plain segment without arguments.
+/// A type with its references and parentheses taken off.
+fn bare(mut ty: Option<ast::Type>) -> Option<ast::Type> {
+    loop {
+        ty = match ty {
+            Some(ast::Type::RefType(r)) => r.ty(),
+            Some(ast::Type::ParenType(p)) => p.ty(),
+            other => return other,
+        };
+    }
+}
+
 fn lone_name(path: Option<ast::Path>) -> Option<String> {
     let path = path?;
     let seg = path.segment()?;

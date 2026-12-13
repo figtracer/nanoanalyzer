@@ -552,6 +552,31 @@ pub struct Module {
     dir: Option<String>,
 }
 
+/// How an impl for a type that is not a definition of the repository may give a method to one
+/// that is, loosest first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Loose {
+    /// For any type: `impl<T> Trait for T`.
+    Any,
+    /// For any reference: `impl<T> Trait for &T`.
+    Ref,
+    /// For a pointer of the standard library: `impl Trait for Box<Type>`.
+    Boxed,
+    /// For a closure or a function: `impl<F: Fn()> Trait for F`.
+    Callable,
+}
+
+/// A method of an impl for a type that is not a definition of the repository.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct LooseFn {
+    name: String,
+    loose: Loose,
+    /// A trait of the repository that a type needs for the impl, by a bound, or [`NO_DEF`].
+    needs: DefId,
+    /// The trait of the impl, if it is of the repository.
+    of: DefId,
+}
+
 /// An impl whose self type is a definition of the repository. `impls` is sorted by `ty`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ImplRow {
@@ -864,7 +889,7 @@ impl Laid {
         }
         trait_names.sort_unstable();
         trait_names.dedup();
-        let mut loose_methods: Vec<String> = Vec::new();
+        let mut loose_methods: Vec<LooseFn> = Vec::new();
         for (m, module) in self.modules.iter().enumerate() {
             let facts = self.loaded.facts(module.file);
             for (o, owner) in facts.owners.iter().enumerate() {
@@ -887,10 +912,21 @@ impl Laid {
                     true => NO_DEF,
                     false => header(owner.self_path),
                 };
-                // A blanket impl, as `impl<T> Trait for T`, or one for a type of another
-                // crate that may hold a type of the repository, as `Box<Type>`: its methods
-                // and those of its trait.
-                if ty == NO_DEF && owner.has_trait && (owner.self_path.len != 0 || rejected) {
+                // A blanket impl, as `impl<T> Trait for T`, or one for a pointer that may hold
+                // a type of the repository, as `Box<Type>`: its methods and its trait's.
+                let generic = owner.self_path.flags & HEAD_BOUND != 0 && owner.self_path.len == 1;
+                let (callable, needs) = r.blanket_bounds(place, owner.self_bounds);
+                let loose = match r.type_of(place, NONE, owner.self_path) {
+                    _ if rejected => Some(Loose::Any),
+                    _ if generic && callable => Some(Loose::Callable),
+                    _ if generic && !owner.by_ref => Some(Loose::Any),
+                    _ if generic => Some(Loose::Ref),
+                    Step::External(Ext::Wrap(Wrap::Box | Wrap::Rc | Wrap::Arc | Wrap::Pin)) => {
+                        Some(Loose::Boxed)
+                    }
+                    _ => None,
+                };
+                if let Some(loose) = loose.filter(|_| owner.has_trait) {
                     let trait_ = header(owner.trait_path);
                     let names = match trait_ {
                         NO_DEF => {
@@ -907,8 +943,14 @@ impl Laid {
                             fn_names(f, f.defs[id.def as usize].link)
                         }
                     };
-                    loose_methods.extend(names.into_iter().map(str::to_string));
-                    loose_methods.extend(fn_names(facts, o as u32).into_iter().map(str::to_string));
+                    // The empty name stands for the impl itself.
+                    let names = names.into_iter().chain(fn_names(facts, o as u32));
+                    loose_methods.extend(std::iter::once("").chain(names).map(|n| LooseFn {
+                        name: n.to_string(),
+                        loose,
+                        needs,
+                        of: trait_,
+                    }));
                 }
                 if ty != NO_DEF {
                     impls.push(ImplRow {
@@ -1006,7 +1048,7 @@ pub struct World {
     open_methods: Vec<String>,
     /// The names of the methods of blanket impls of the repository, and of impls for a type
     /// of another crate, as `Box<Type>`, sorted.
-    loose_methods: Vec<String>,
+    loose_methods: Vec<LooseFn>,
     /// `(file, name)` of each function in braces that a macro of the file may use in any
     /// way: the macro may declare the `cfg` twin of a function of that name. Sorted.
     twins: Vec<(u32, u32)>,
@@ -1273,7 +1315,7 @@ struct Resolver<'w> {
     impls: &'w [ImplRow],
     trait_names: &'w [String],
     open_methods: &'w [String],
-    loose_methods: &'w [String],
+    loose_methods: &'w [LooseFn],
     twins: &'w [(u32, u32)],
 }
 
@@ -2141,7 +2183,10 @@ impl<'w> Resolver<'w> {
                     // as `Iterator` for `Box<I>`: found before the type's own methods.
                     let given =
                         matches!(t.core, Core::Def(id, _) if self.given_selves(id, name) != 0);
-                    if POINTER_METHODS.contains(&name) || given || open(self.loose_methods) {
+                    if POINTER_METHODS.contains(&name)
+                        || given
+                        || self.loose(name, Loose::Boxed, None)
+                    {
                         let same = if name == "clone" { t } else { Type::UNKNOWN };
                         return (Outcome::Unknown(Reason::Method), same);
                     }
@@ -2171,10 +2216,10 @@ impl<'w> Resolver<'w> {
             match self.impl_item(id, name, Ns::Value, Some(true)) {
                 Some(Step::Def(m, _))
                     if self.has_twin(m)
-                        || self.yields(m, refs)
+                        || self.yields(id, m, name, refs)
                         || self.outrun(id, m, name)
                         || self.unscoped(place, id, m, name)
-                        || open(self.loose_methods) =>
+                        || self.loose(name, Loose::Any, Some(id)) =>
                 {
                     return unknown;
                 }
@@ -2246,10 +2291,7 @@ impl<'w> Resolver<'w> {
         mut rows: Vec<(Place, u32, u32)>,
         name: &str,
     ) -> Option<(DefId, u32)> {
-        let loose = self
-            .loose_methods
-            .binary_search_by(|n| n.as_str().cmp(name));
-        if std_selves(name, str::is_empty) != 0 || loose.is_ok() {
+        if std_selves(name, str::is_empty) != 0 || self.loose(name, Loose::Callable, None) {
             return None;
         }
         let mut seen: Vec<DefId> = Vec::new();
@@ -2321,18 +2363,66 @@ impl<'w> Resolver<'w> {
     /// the type, as `impl<T: Trait> Trait for &T` of another crate: rustc takes the first
     /// type of the receiver's dereferences that has the method. `refs` is how many references
     /// the receiver is behind, at most.
-    fn yields(&self, method: DefId, refs: u32) -> bool {
+    fn yields(&self, ty: DefId, method: DefId, name: &str, refs: u32) -> bool {
         let facts = self.facts(method.file);
         let def = &facts.defs[method.def as usize];
-        let of_trait = facts
-            .owners
-            .get(def.owner as usize)
-            .is_some_and(|o| o.has_trait);
+        let of_trait = self.loose(name, Loose::Ref, Some(ty))
+            || facts
+                .owners
+                .get(def.owner as usize)
+                .is_some_and(|o| o.has_trait);
         let within = match facts.self_kind(def) {
             SelfKind::Ref | SelfKind::Mut => 1,
             SelfKind::Value | SelfKind::Other => 0,
         };
         of_trait && refs > within
+    }
+
+    /// Whether an impl of the repository for a type that is not one of its definitions has
+    /// a method `name`, is at least as loose as `least`, and may be for the type `ty`.
+    fn loose(&self, name: &str, least: Loose, ty: Option<DefId>) -> bool {
+        let from = self
+            .loose_methods
+            .partition_point(|m| m.name.as_str() < name);
+        let named = self.loose_methods[from..]
+            .iter()
+            .take_while(|m| m.name == name);
+        named.into_iter().any(|m| {
+            m.loose <= least
+                && match (ty, m.needs) {
+                    (None, _) | (_, NO_DEF) => true,
+                    (Some(ty), needs) => {
+                        self.impls_of(ty).any(|r| r.trait_ == needs)
+                            || self
+                                .loose_methods
+                                .iter()
+                                .any(|l| l.loose == Loose::Any && l.of == needs)
+                    }
+                }
+        })
+    }
+
+    /// Whether a blanket impl's bounds, the row `bounds`, hold only for a closure or a
+    /// function, and a trait of the repository that they need, or [`NO_DEF`].
+    fn blanket_bounds(&self, place: Place, bounds: u32) -> (bool, DefId) {
+        let facts = self.file_of(place.module);
+        let Some(row) = facts.types.get(bounds as usize) else {
+            return (false, NO_DEF);
+        };
+        let mut found = (false, NO_DEF);
+        for &kid in facts.kids(row).iter().filter(|&&k| k != NONE) {
+            let path = facts.types[kid as usize].path;
+            let last = facts.segs(path).last().map(|s| facts.name(s.name));
+            if matches!(last, Some("Fn" | "FnMut" | "FnOnce")) {
+                found.0 = true;
+            }
+            if let Step::Def(id, _) = self.type_of(place, NONE, path)
+                && self.facts(id.file).defs[id.def as usize].kind == Kind::Trait
+            {
+                found.1 = id;
+            }
+        }
+        found
     }
 
     /// The ways that a method `name` that the standard library gives the type `ty` takes
@@ -2750,13 +2840,13 @@ impl<'w> Resolver<'w> {
     }
 }
 
-/// The names of the functions of an owner: an impl or a trait.
+/// The names of the methods of an owner: an impl or a trait.
 fn fn_names(facts: &Facts, owner: u32) -> Vec<&str> {
     let key = |o: u32| o.wrapping_add(1);
     let from = facts.defs.partition_point(|d| key(d.owner) < key(owner));
     let owned = facts.defs[from..].iter().take_while(|d| d.owner == owner);
     owned
-        .filter(|d| d.kind == Kind::Fn)
+        .filter(|d| d.kind == Kind::Fn && d.flags & METHOD != 0)
         .map(|d| facts.name(d.name))
         .collect()
 }

@@ -200,8 +200,9 @@ What is unknown, never guessed, each with its reason in the output:
 
 - method calls on any other receiver: a generic return type, a tuple or a closure parameter
   without a type, a type that a macro declares, a method that only a derive or a blanket
-  impl gives, and any method of a name that a blanket impl of the repository (`impl<T>
-  Trait for T`, `for &T`) or an impl for a type of another crate (`for Box<Type>`) has. A trait impl's method is unknown if the receiver may be behind more references
+  impl gives, and a method of a name that a blanket impl of the repository (`impl<T>
+  Trait for T`, `for &T`) or an impl for a pointer (`for Box<Type>`) has, unless the
+  blanket impl needs `Fn` or a trait of the repository that the type has no impl of. A trait impl's method is unknown if the receiver may be behind more references
   than the method takes (`&&T` for `&self`, `&T` for `self`): an impl of the trait for `&T`
   in another crate comes first for rustc. A method is unknown if a macro call of its file
   may declare its `cfg` twin;
