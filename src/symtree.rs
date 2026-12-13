@@ -430,11 +430,20 @@ impl<S: ObjectSource> Index<S> {
     }
 
     fn derive_blob(&mut self, blob: &str) -> io::Result<(Digest, Names)> {
-        if let Some(bytes) = self.store.get(Space::Outline, blob)? {
-            self.stats.blobs_reused += 1;
-            let names = Names::of_outline(&Outline::decode(&bytes)?);
-            return Ok((digest(&bytes), names));
-        }
+        let (bytes, outline) = match self.store.get(Space::Outline, blob)? {
+            Some(bytes) => {
+                self.stats.blobs_reused += 1;
+                let outline = Outline::decode(&bytes)?;
+                (bytes, outline)
+            }
+            None => self.parse_blob(blob)?,
+        };
+        Ok((digest(&bytes), Names::of_outline(&outline)))
+    }
+
+    /// Parses a blob whose outline is not in the store, and stores the outline. Returns the
+    /// record and the outline, so the caller need not read the record back.
+    fn parse_blob(&mut self, blob: &str) -> io::Result<(Vec<u8>, Outline)> {
         let source = self.source.blob(blob)?;
         let (bytes, outline) = match &mut self.worker {
             Some(w) => {
@@ -449,7 +458,7 @@ impl<S: ObjectSource> Index<S> {
         };
         self.store.put(Space::Outline, blob, &bytes)?;
         self.stats.blobs_parsed += 1;
-        Ok((digest(&bytes), Names::of_outline(&outline)))
+        Ok((bytes, outline))
     }
 
     pub fn node(&mut self, tree: &str) -> io::Result<Node> {
@@ -479,12 +488,7 @@ impl<S: ObjectSource> Index<S> {
             return Outline::decode(&bytes);
         }
         self.prefetch_outlines(&[blob.to_string()])?;
-        self.derive_blob(blob)?;
-        let bytes = self
-            .store
-            .get(Space::Outline, blob)?
-            .ok_or_else(|| io::Error::other("outline vanished"))?;
-        Outline::decode(&bytes)
+        Ok(self.parse_blob(blob)?.1)
     }
 
     /// All indexed `.rs` files under `tree` as `(path, blob id)`, in tree order.
