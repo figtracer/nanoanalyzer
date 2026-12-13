@@ -1,0 +1,82 @@
+name: proof
+on:
+  push:
+    branches: ['proof/**']
+permissions:
+  contents: read
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal -c rustfmt,clippy && rustc -vV && git --version && uname -a
+      - run: cargo fmt --all --check && cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+      - run: python3 bench/itemdiff/test_score.py
+  scorers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal && cargo build --release --locked
+      - run: git clone --quiet --filter=blob:none https://github.com/paradigmxyz/stateless "$RUNNER_TEMP/stateless"
+      - run: python3 bench/itemdiff/score.py --stateless "$RUNNER_TEMP/stateless" --check
+      - run: python3 bench/queries/score.py --stateless "$RUNNER_TEMP/stateless" --check
+      - run: python3 bench/queries/holdout/score.py --stateless "$RUNNER_TEMP/stateless" --check
+  repro:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {rev: '5a56f41', test: shared_items_only_give_same_item_collisions, want: fail}
+          - {rev: '5a56f41', test: one_semantic_collision_per_changed_item_and_pair, want: fail}
+          - {rev: '04d0d25', test: a_removed_file_meets_any_change_in_it, want: fail}
+          - {rev: '04d0d25', test: two_branches_adding_one_file_collide, want: fail}
+          - {rev: '325d5aa', test: a_ref_named_twice_is_one_branch, want: fail}
+          - {rev: 'f1ff4f9', test: a_trait_method_change_meets_a_new_impl_of_the_trait, want: fail}
+          - {rev: 'HEAD', test: a_trait_method_change_meets_a_new_impl_of_the_trait, want: pass}
+          - {rev: 'HEAD', test: shared_items_only_give_same_item_collisions, want: pass}
+          - {rev: 'HEAD', test: one_semantic_collision_per_changed_item_and_pair, want: pass}
+          - {rev: 'HEAD', test: a_removed_file_meets_any_change_in_it, want: pass}
+          - {rev: 'HEAD', test: two_branches_adding_one_file_collide, want: pass}
+          - {rev: 'HEAD', test: a_ref_named_twice_is_one_branch, want: pass}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - run: rustup toolchain install stable --profile minimal && rustc -vV
+      - name: ${{ matrix.test }} at ${{ matrix.rev }}
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/t" "${{ matrix.rev }}"
+          git -C "$RUNNER_TEMP/t" log -1 --format='%H %s'
+          cd "$RUNNER_TEMP/t"
+          set +e
+          cargo test --locked --test swarm ${{ matrix.test }} -- --exact 2>&1 | grep -E 'panicked|left:|right:|^test |test result|assertion'
+          code=${PIPESTATUS[0]}
+          echo "cargo test exit $code"
+          case "${{ matrix.want }}" in
+            pass) test $code = 0 ;;
+            *) test $code != 0 ;;
+          esac
+  swarm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal && cargo build --release --locked
+      - name: clone reth and fetch the PR heads
+        run: |
+          git clone --quiet --bare https://github.com/paradigmxyz/reth.git "$RUNNER_TEMP/reth"
+          specs=$(cut -f1,2 bench/swarm/pairs.tsv | grep -v '^#' | tr '\t' '\n' | sort -u | sed 's|.*|+refs/pull/&/head:refs/pr/&|')
+          git -C "$RUNNER_TEMP/reth" fetch --quiet origin $specs
+      - name: truth
+        run: python3 bench/swarm/truth.py --reth "$RUNNER_TEMP/reth" --check
+      - name: score
+        run: python3 bench/swarm/score.py --reth "$RUNNER_TEMP/reth" --check
+      - name: speed, 40 branches
+        run: |
+          uptime
+          python3 bench/swarm/speed.py --reth "$RUNNER_TEMP/reth" --runs 7
