@@ -97,7 +97,8 @@ is not listed.
 
 ## swarm output
 
-Each branch is `b<n>`, in the order given (refs from `--refs` follow, sorted). A branch's
+Each branch is `b<n>`, in the order given (refs from `--refs` follow, sorted). A ref named
+twice, also as `x` and `refs/heads/x`, is one branch. A branch's
 changes are the `item-diff` rows from its merge base with `<base>` to its head. An item is
 named by its base-side place when it exists at the base, so an item of a renamed file, or one
 moved to another file, still meets the other branches' edits at its old place.
@@ -121,7 +122,7 @@ moved in, `<` moved out) and the first letters of the changed parts (`s`ignature
 
 | Collision | Meaning | Exact? |
 | --- | --- | --- |
-| `same item` | Both branches change, add or remove the same item. | Exact, by id |
+| `same item` | Both branches change, add or remove the same item, or add the same file; or one removes a file that the other changes. | Exact, by id |
 | `same container` | Both change different items of one impl, trait or inline module. | Exact, by id |
 | `same use group` | Both change `use` edges of one module. | Exact, by id |
 | `same file` | Both change different items directly in one file's module. | Exact, by id |
@@ -162,7 +163,8 @@ An item has `kind` (`fn`, `struct`, `enum`, `union`, `trait`, `impl`, `type`, `c
 `static`, `mod`, `macro_rules` or `macro`; in `defs` also `field` or `variant`), `name`, `qualified_name` (`container::name`) and
 `container` (a list of segments). An impl's name starts with `impl`.
 
-`swarm`: `items` is the item-by-branch matrix, one entry per item that any branch touches,
+`swarm`: an item's `kind` is an item kind, `use`, `toplevel`, or `file` for a file added or
+removed as a whole. `items` is the item-by-branch matrix, one entry per item that any branch touches,
 sorted by id hash. `scope` is `file`, `item` or `use`. `collisions` have `class`
 (`same_item`, `same_container` or `semantic`) and `heuristic` (true for `semantic`); the
 scope of a `same_container` is the scope of `item_a`. `merge_order` lists branch numbers.
