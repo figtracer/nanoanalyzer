@@ -18,14 +18,16 @@
 //!
 //! A run ends where every construct that started in the group has ended:
 //! - at a `;`, a `,` or a `=>` that follows the end of an operand (a name, a literal, a
-//!   lifetime, `?`, `_`, or a closing bracket), except a `,` between the bars of closure
-//!   parameters. After anything else, such as an operator or a keyword, the parser may still be
-//!   inside a construct: it takes the token into an error node there and goes on, so the token
-//!   is counted instead. After the `>` of generic arguments, a `;` or `,` ends the run unless
-//!   an operator follows: if that `>` compared, the parser goes on only with an operator;
+//!   lifetime, `?`, `_`, or a closing bracket other than the `]` of an attribute), except a
+//!   `,` between the bars of closure parameters. After anything else, such as an operator or
+//!   a keyword, the parser may still be inside a construct: it takes the token into an error
+//!   node there and goes on, so the token is counted instead. After the `>` of generic
+//!   arguments, a `;` or `,` ends the run unless an operator follows: if that `>` compared,
+//!   the parser goes on only with an operator;
 //! - at a `}` followed by `#` or by a token that cannot continue the construct the braces
 //!   belong to (not punctuation, `as`, `else` or `in`), unless the `}` is in closure
-//!   parameters, in the pattern of a `let` or of a `for` loop, or in generic arguments;
+//!   parameters, in the pattern of a `let` or of a `for` loop (which only a `=` of its own or
+//!   `in` ends, not `..=`), or in generic arguments;
 //! - at a `|` between the alternatives of a match arm's pattern, in the braces that follow
 //!   `match <expr>`, while the alternative before it is one that the parser reads as a whole
 //!   pattern: a name or path, a literal, a range, `_`, `&`, `ref`, `mut`, `box`, `@`, a macro
@@ -35,19 +37,22 @@
 //! A `|` opens closure parameters unless it follows the end of an operand. Between the bars, a
 //! `|` closes them if it follows the end of a pattern or type, and otherwise opens the
 //! parameters of a closure in the body: the parser ends parameters at a token that cannot
-//! continue them, such as `move`. `<` opens a group of its own unless it compares (after a
-//! literal, `)`, `]` or `?`, or before `=`), and `>` closes it; the end of a run closes every
-//! such group that is still open, since those were comparisons.
+//! continue them, such as `move`. A `|` right after a `}` may be either an operator, after a
+//! struct literal, or the start of a closure, after a block that ends a statement, so after one
+//! only a `;` ends the run. `<` opens a group of its own unless it compares (after a literal,
+//! `)`, `]` or `?`, or before `=`), and `>` closes it; the end of a run closes every such group
+//! that is still open, since those were comparisons.
 //!
 //! A name, literal or lifetime right after another one is not counted: two of them in a row
-//! never nest, so a macro call of many plain tokens adds nothing. Comments and doc comments
-//! add nothing.
+//! never nest, so a macro call of many plain tokens adds nothing. A contextual keyword such as
+//! `union` or `yeet` is a name here, as the parser reads it wherever a name may be. Comments
+//! and doc comments add nothing.
 
 use ra_ap_parser::{Edition, LexedStr, SyntaxKind, SyntaxKind::*};
 
 /// The largest nesting bound that [`outline::parse`](crate::outline::parse) accepts. The
-/// largest bound of the 123798 files of the cargo registry, reth and stateless was 770 when
-/// this was set (see `docs/design.md`), so this keeps a margin of 5 over real code.
+/// largest bound of the 123798 files of the cargo registry, reth and stateless is 815 (see
+/// `docs/design.md`), so this keeps a margin of 5 over real code.
 pub const MAX_NESTING: u32 = 4096;
 
 /// The nesting bound of `text`, and the byte offset of the deepest token found.
@@ -62,6 +67,7 @@ pub fn nesting(text: &str) -> (u32, usize) {
         prev_atom: false,
         prev_angle: false,
         prev_binary_pipe: false,
+        prev_pound: false,
         after_brace: false,
     };
     let mut joint = false;
@@ -71,12 +77,9 @@ pub fn nesting(text: &str) -> (u32, usize) {
             joint = false;
             continue;
         }
-        // The kind the parser sees: a contextual keyword such as `union` or `yeet` is one.
-        let kind = match raw {
-            IDENT => SyntaxKind::from_contextual_keyword(lexed.text(i), Edition::Edition2024)
-                .unwrap_or(IDENT),
-            k => k,
-        };
+        // A contextual keyword such as `union` or `yeet` stays a name: the parser reads it as
+        // one wherever a name may be, also after an operand, where a bar is an operator.
+        let kind = raw;
         let next = (i + 1 < lexed.len()).then(|| lexed.kind(i + 1));
         let after = (i + 1..lexed.len())
             .map(|j| lexed.kind(j))
@@ -215,6 +218,13 @@ struct Group {
     best: (u32, usize),
     /// Between the bars of closure parameters.
     params: bool,
+    /// A `|` followed a `}` in the current run. The parser reads that bar as an operator after
+    /// a struct literal, and as the start of a closure after a block that ends a statement, so
+    /// which bars open parameters is not known until the run ends, and neither a `}` nor a
+    /// `,` or `=>` ends it.
+    bars: bool,
+    /// The brackets of an attribute: their `]` does not end an operand.
+    attr: bool,
     /// Where a match arm's pattern is, in the braces of a `match`.
     pat: Pat,
     /// The last keyword of the current run.
@@ -235,6 +245,8 @@ impl Group {
             inner_at: at,
             best: (0, at),
             params: false,
+            bars: false,
+            attr: false,
             pat: if kind == Kind::Arms {
                 Pat::Init
             } else {
@@ -266,6 +278,7 @@ impl Group {
         self.run = 0;
         self.inner = 0;
         self.params = false;
+        self.bars = false;
         self.pat = if self.kind == Kind::Arms {
             Pat::Init
         } else {
@@ -299,6 +312,8 @@ struct Scan {
     /// The last token was a `>` that closed a `<` group.
     prev_angle: bool,
     prev_binary_pipe: bool,
+    /// The last token was the `#` or `#!` of an attribute.
+    prev_pound: bool,
     /// The last token was a `}`.
     after_brace: bool,
 }
@@ -362,7 +377,7 @@ impl Scan {
             // Not between the bars of closure parameters, in generic arguments, or in the
             // pattern of a `let` or `for`: the parser goes on there after a `}`.
             let g = self.top();
-            if !(g.params || g.head || g.kind == Kind::Angle) {
+            if !(g.params || g.bars || g.head || g.kind == Kind::Angle) {
                 self.end_statement();
             }
         }
@@ -403,22 +418,25 @@ impl Scan {
                     Kind::Bracket
                 };
                 self.open(g, at);
+                self.top().attr = kind == L_BRACK && self.prev_pound;
             }
             R_PAREN | R_BRACK | R_CURLY => {
+                let mut attr = false;
                 if self.brackets > 0 {
                     self.close_angles();
+                    attr = self.top().attr;
                     self.close();
                 } else {
                     self.top().count(at);
                 }
-                ends_expr = kind != R_CURLY;
-                ends_operand = true;
+                ends_expr = kind != R_CURLY && !attr;
+                ends_operand = !attr;
                 self.after_brace = kind == R_CURLY;
             }
             SEMICOLON if operand => self.end_statement(),
             COMMA => {
                 let g = self.top();
-                if g.params || !operand {
+                if g.params || g.bars || !operand {
                     g.count(at);
                 } else {
                     g.reset();
@@ -426,7 +444,7 @@ impl Scan {
             }
             // `=>`: the arm's pattern has ended.
             R_ANGLE if joint && self.prev == EQ => {
-                if self.prev_operand[1] {
+                if self.prev_operand[1] && !self.top().bars {
                     self.end_statement();
                 } else {
                     self.top().count(at);
@@ -473,6 +491,7 @@ impl Scan {
                 let (ends, prev) = (self.prev_ends_expr, self.prev);
                 let g = self.top();
                 g.count(at);
+                g.bars |= prev == R_CURLY;
                 if g.params {
                     // A closing bar follows the end of a pattern or type. Any other bar opens
                     // a closure in the body of the one whose parameters the parser has ended.
@@ -485,6 +504,8 @@ impl Scan {
             }
             _ => {
                 let repeat = atom && self.prev_atom;
+                // Only a `=` of its own ends a pattern: `..=`, `==` or `=>` does not.
+                let lone = !(joint && self.prev.is_punct()) && !matches!(next, Some(EQ | R_ANGLE));
                 let g = self.top();
                 if !repeat {
                     g.count(at);
@@ -514,7 +535,7 @@ impl Scan {
                     g.in_impl |= kind == IMPL_KW;
                     g.keyword = kind;
                 }
-                if matches!(kind, EQ | IN_KW) {
+                if kind == IN_KW || (kind == EQ && lone) {
                     g.head = false;
                 }
                 ends_expr = atom
@@ -533,6 +554,7 @@ impl Scan {
                 ends_operand = ends_expr;
             }
         }
+        self.prev_pound = kind == POUND || (kind == BANG && self.prev == POUND);
         self.prev = kind;
         self.prev_ends_expr = ends_expr;
         self.prev_operand = [ends_operand, self.prev_operand[0]];
