@@ -1558,3 +1558,15 @@ fn a_default_method_of_a_trait_impl_is_a_method_of_the_type() {
     assert_eq!(calls(&w, "tap"), ["k::Tr::tap"]);
     assert_eq!(calls(&w, "hit"), ["k::B::hit"]);
 }
+
+#[test]
+fn a_reference_has_the_standard_traits_of_what_it_points_to() {
+    // rustc: on `&mut J`, `y.count()` is `Iterator::count(self)` of the impl for `&mut I`,
+    // found by value before the inherent `J::count(self)` at `J`.
+    let w = typed(
+        "pub struct J;\nimpl J { pub fn count(self) -> usize { 0 } }\n\
+         impl Iterator for J { type Item = u8; fn next(&mut self) -> Option<u8> { None } }\n\
+         fn f(c: &mut J, j: J) { let y = c; y.count(); j.count(); }\n",
+    );
+    assert_eq!(calls(&w, "count"), ["unknown: method call", "k::J::count"]);
+}
