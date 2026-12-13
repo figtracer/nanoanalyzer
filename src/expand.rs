@@ -369,9 +369,23 @@ impl Matcher {
         };
         match first {
             Pat::Lit(s) => {
-                if toks.get(pos)?.is(s) {
+                let tok = toks.get(pos)?;
+                if tok.is(s) {
                     self.seq(rest, toks, pos + 1, b, k)
                 } else {
+                    // rustc compares names, and the names of lifetimes, in Unicode normal form
+                    // C, which this module does not compute: two names that are not ASCII may
+                    // still be the same.
+                    let name = |x: &str| {
+                        let x = x.strip_prefix('\'').unwrap_or(x);
+                        x.chars().next().is_some_and(|c| !c.is_ascii_punctuation())
+                    };
+                    if (word(tok) || lifetime(tok))
+                        && name(s)
+                        && !(s.is_ascii() && tok.text().is_some_and(str::is_ascii))
+                    {
+                        self.unsure.set(true);
+                    }
                     None
                 }
             }
