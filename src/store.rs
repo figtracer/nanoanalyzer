@@ -3,6 +3,7 @@
 //! of its bytes, so a damaged record is derived again instead of failing every reader.
 
 use std::{
+    cell::Cell,
     fs, io,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
@@ -47,17 +48,18 @@ pub struct StoreIo {
     pub write_bytes: u64,
 }
 
+/// The counters behind [`StoreIo`]. A store is used by one thread.
 #[derive(Default)]
 struct Counters {
-    reads: AtomicU64,
-    read_bytes: AtomicU64,
-    misses: AtomicU64,
-    writes: AtomicU64,
-    write_bytes: AtomicU64,
+    reads: Cell<u64>,
+    read_bytes: Cell<u64>,
+    misses: Cell<u64>,
+    writes: Cell<u64>,
+    write_bytes: Cell<u64>,
 }
 
-fn bump(c: &AtomicU64, n: u64) {
-    c.fetch_add(n, Ordering::Relaxed);
+fn bump(c: &Cell<u64>, n: u64) {
+    c.set(c.get() + n);
 }
 
 impl Store {
@@ -72,13 +74,12 @@ impl Store {
     /// The reads and writes of this store so far.
     pub fn io(&self) -> StoreIo {
         let c = &self.io;
-        let get = |a: &AtomicU64| a.load(Ordering::Relaxed);
         StoreIo {
-            reads: get(&c.reads),
-            read_bytes: get(&c.read_bytes),
-            misses: get(&c.misses),
-            writes: get(&c.writes),
-            write_bytes: get(&c.write_bytes),
+            reads: c.reads.get(),
+            read_bytes: c.read_bytes.get(),
+            misses: c.misses.get(),
+            writes: c.writes.get(),
+            write_bytes: c.write_bytes.get(),
         }
     }
 
