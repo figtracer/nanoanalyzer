@@ -440,7 +440,10 @@ impl Matcher {
             };
             if let Some(start) = start {
                 let found = self.seq(inner, toks, start, Binds::new(), &mut |q, ib| {
-                    if q == pos {
+                    // Without a separator, rustc rejects a repetition that can match no
+                    // tokens. With one, an iteration may be empty: the separator gives the
+                    // progress.
+                    if q == pos && sep.is_none() {
                         return None;
                     }
                     let iters = Some(Rc::new(Iteration {
