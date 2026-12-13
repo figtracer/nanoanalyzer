@@ -582,6 +582,62 @@ fn trailing_comma_in_macro_arguments_that_the_macro_distinguishes_is_a_change() 
 }
 
 #[test]
+fn visibility_and_attribute_changes_of_a_use_are_changes() {
+    // `use` to `pub use` adds a re-export, and a `#[cfg]` on a `use` makes it conditional.
+    // The edges keep their paths, so only the visibility and the attributes tell.
+    let before = "mod a;\n\
+                  use a::B;\n\
+                  #[cfg(test)]\n\
+                  use a::C;\n\
+                  use a::{D, E};\n\
+                  #[doc(inline)]\n\
+                  pub use a::G;\n\
+                  mod m {\n    use super::a::H;\n}\n";
+    let after = "mod a;\n\
+                 pub use a::B;\n\
+                 use a::C;\n\
+                 #[cfg(feature = \"x\")]\n\
+                 pub(crate) use a::{E, D};\n\
+                 #[doc(inline)]\n\
+                 pub use a::{G, I};\n\
+                 mod m {\n    pub use super::a::H;\n}\n";
+    let diff = cli_diff(&[("src/lib.rs", before)], &[("src/lib.rs", after)]);
+    assert_eq!(
+        diff,
+        "src/lib.rs (modified)\n  \
+         + use a::I\n  \
+         ~ use a::B [signature]  `use a::B` -> `pub use a::B`  :2\n  \
+         ~ use a::C [attrs]  :3\n  \
+         ~ use a::D [signature, attrs]  `use a::D` -> `pub(crate) use a::D`  :5\n  \
+         ~ use a::E [signature, attrs]  `use a::E` -> `pub(crate) use a::E`  :5\n  \
+         ~ use super::a::H  (in m) [signature]  `use super::a::H` -> `pub use super::a::H`  :9\n\
+         # 1 files: 0 added, 0 removed, 0 changed items\n"
+    );
+    let json = cli_run(
+        &[("src/lib.rs", before)],
+        &[("src/lib.rs", after)],
+        &["--format", "json", "item-diff", "HEAD~1", "HEAD"],
+    );
+    assert!(
+        json.contains(concat!(
+            r#"{"op":"~","kind":"use","path":"a::D","alias":null,"glob":false,"container":[],"#,
+            r#""line":5,"vis":"pub(crate)","old_vis":"","changed":["signature","attrs"]}"#
+        )),
+        "{json}"
+    );
+
+    // Order and layout inside a use tree are not changes.
+    let diff = cli_diff(
+        &[("src/lib.rs", "#[cfg(x)]\npub use a::{B, C};\n")],
+        &[(
+            "src/lib.rs",
+            "#[cfg(x)]\npub use a::{\n    C,\n    B,\n};\n",
+        )],
+    );
+    assert_eq!(diff, "# 0 files: 0 added, 0 removed, 0 changed items\n");
+}
+
+#[test]
 fn json_output_with_moves_is_version_2() {
     // A version 1 consumer reads a moved item as a `-` in the old file and a `+` in the new
     // one. Moves now give one `>` entry and drop the `-`, so the version changes.
