@@ -12,9 +12,11 @@ For each commit C (first parent P) of the newest that change .rs files:
 A test is selected when `cargo nextest list -E <filter>` matches it, with the filter that
 `tests` prints, or, for a documentation test, when a printed `cargo test --doc` command's
 filter is in its name. The suite is `cargo nextest run --workspace` and
-`cargo test --workspace --doc`. Python 3 standard library only.
+`cargo test --workspace --doc`. A nextest test counts only if its result repeats: it is run
+twice more on each side, and one that changes its result is flaky and left out.
 
-Writes one JSON line per check to --out, and a summary to stdout.
+Writes one JSON line per check to --out, and a summary to stdout. Exits 1 if a test is
+missed. Python 3 standard library only.
 """
 
 import argparse
@@ -22,7 +24,6 @@ import json
 import os
 import random
 import re
-import subprocess
 import sys
 import time
 
@@ -31,6 +32,7 @@ from benchlib import run  # noqa: E402
 
 BUILD_DEADLINE = 3600
 MUTANT = 'panic!("nanoanalyzer mutant");'
+REPEATS = 2
 
 
 def sh(cmd, repo, env=None, deadline=BUILD_DEADLINE):
@@ -64,12 +66,16 @@ def lib_packages(repo):
     return out
 
 
-def nextest_results(repo, env):
-    """`{binary-id$name: passed}` of a full nextest run, its seconds, and whether it built."""
+def nextest(repo, env, expr=None):
+    """`{package::binary$name: passed}` of a nextest run, its seconds, and whether it built.
+    Names are as nextest's libtest JSON gives them."""
     env = dict(env, NEXTEST_EXPERIMENTAL_LIBTEST_JSON="1")
+    cmd = ["cargo", "nextest", "run", "--workspace", "--no-fail-fast", "--no-tests=pass",
+           "--message-format", "libtest-json"]
+    if expr:
+        cmd += ["-E", expr]
     t = time.monotonic()
-    p = sh(["cargo", "nextest", "run", "--workspace", "--no-fail-fast", "--no-tests=pass",
-            "--message-format", "libtest-json"], repo, env)
+    p = sh(cmd, repo, env)
     secs = time.monotonic() - t
     out = {}
     for line in p.stdout.decode(errors="replace").splitlines():
@@ -79,8 +85,7 @@ def nextest_results(repo, env):
             continue
         if ev.get("type") == "test" and ev.get("event") in ("ok", "failed"):
             out[ev["name"]] = ev["event"] == "ok"
-    built = bool(out) or p.returncode == 0
-    return out, secs, built
+    return out, secs, bool(out) or p.returncode == 0
 
 
 DOC_SUITE = re.compile(r"^\s*Doc-tests (\S+)")
@@ -98,15 +103,35 @@ def doc_results(repo, env, cmd=None):
         if m := DOC_SUITE.match(line):
             crate = m.group(1)
         elif (m := DOC_TEST.match(line)) and crate:
-            # `src/lib.rs - a (line 3) - compile fail` and the like: the name up to the line.
             out[f"{crate}${m.group(1)}"] = m.group(2) == "ok"
     return out, secs
 
 
 def suite(repo, env):
-    tests, secs, built = nextest_results(repo, env)
+    tests, secs, built = nextest(repo, env)
     docs, doc_secs = doc_results(repo, env)
     return {"tests": tests, "docs": docs, "secs": secs + doc_secs, "built": built}
+
+
+def only(names):
+    """A nextest filter for exactly these tests."""
+    terms = []
+    for n in sorted(names):
+        binary, test = n.split("$", 1)
+        package, name = binary.split("::", 1)
+        terms.append(f"(package(={package}) & binary(={name}) & test(={test}))")
+    return " | ".join(terms)
+
+
+def steady(repo, env, results):
+    """The tests of `{name: passed}` that give the same result in REPEATS more runs."""
+    keep = set(results)
+    for _ in range(REPEATS):
+        if not keep:
+            break
+        again, _, _ = nextest(repo, env, only(keep))
+        keep = {t for t in keep if again.get(t) == results[t]}
+    return keep
 
 
 def selection(binary, repo, store, args):
@@ -122,19 +147,19 @@ def selection(binary, repo, store, args):
 
 
 def listed(repo, env, expr):
-    """The nextest tests that `expr` matches, and all of them."""
+    """The nextest tests that `expr` matches, named as in `nextest`."""
     p = sh(["cargo", "nextest", "list", "--workspace", "-E", expr, "--message-format", "json"],
            repo, env)
     if p.returncode != 0:
-        sys.exit(f"nextest list -E {expr}: {p.stderr.decode(errors="replace")[:6000]}")
-    data = json.loads(p.stdout)
-    selected, every = set(), set()
-    for bid, s in data["rust-suites"].items():
+        err = p.stderr.decode(errors="replace")[:6000]
+        sys.exit(f"nextest list -E {expr}: {err}")
+    out = set()
+    for bid, s in json.loads(p.stdout)["rust-suites"].items():
+        binary = f"{bid.split('::')[0]}::{s['binary-name']}"
         for name, case in s["testcases"].items():
-            every.add(f"{bid}${name}")
             if case["filter-match"]["status"] == "matches":
-                selected.add(f"{bid}${name}")
-    return selected, every
+                out.add(f"{binary}${name}")
+    return out
 
 
 def doc_selected(sel, libs, test):
@@ -152,16 +177,31 @@ def doc_selected(sel, libs, test):
     return False
 
 
-def check(sel, repo, env, libs, failing):
-    """The tests of `failing` that the selection misses, and the selected nextest tests."""
-    selected, every = listed(repo, env, sel["nextest"])
-    missed = []
+def missed(sel, repo, env, libs, failing, docs):
+    """The tests of `failing` that the selection misses, and the nextest tests it selects."""
+    selected = listed(repo, env, sel["nextest"])
+    out = []
     for t in sorted(failing):
-        is_doc = t not in every
-        ok = doc_selected(sel, libs, t) if is_doc else t in selected
+        ok = doc_selected(sel, libs, t) if t in docs else t in selected
         if not ok:
-            missed.append(t)
-    return missed, selected, every
+            out.append(t)
+    return out, selected
+
+
+def selected_secs(sel, repo, env, full):
+    """The seconds of a run of the selection: nextest with the filter, then the doc tests of
+    the printed commands. A selection of everything takes the full suite's time."""
+    if sel["all"]:
+        return full
+    _, secs, _ = nextest(repo, env, sel["nextest"])
+    for c in sel["cargo"]:
+        whole = c.startswith("cargo test -p ") and len(c.split()) == 4
+        if " --doc" in c or whole:
+            cmd = c.split() + ([] if " --doc" in c else ["--doc"])
+            # `cargo test -p k --doc -- 'a' 'b'`: the filters are quoted for a shell.
+            _, s = doc_results(repo, env, [w.strip("'") for w in cmd])
+            secs += s
+    return secs
 
 
 def changed_fns(binary, repo, store, parent, commit):
@@ -180,15 +220,27 @@ def changed_fns(binary, repo, store, parent, commit):
     return out
 
 
+def matching_brace(text, i):
+    depth = 0
+    for j in range(i, len(text)):
+        if text[j] == "{":
+            depth += 1
+        elif text[j] == "}":
+            depth -= 1
+            if depth == 0:
+                return j
+    return len(text)
+
+
 def mutate(repo, path, line, name, kind):
-    """Puts a mutant into the body of `fn name` at `line`. Returns its text, or None."""
+    """Puts a mutant into the body of `fn name` at `line`. Returns what it did, or None."""
     full = os.path.join(repo, path)
     with open(full) as f:
         text = f.read()
     starts = [0]
     for ln in text.splitlines(keepends=True):
         starts.append(starts[-1] + len(ln))
-    at = starts[line - 1] if line - 1 < len(starts) else len(text)
+    at = starts[min(line - 1, len(starts) - 1)]
     m = re.compile(r"\bfn\s+(r#)?" + re.escape(name) + r"\b").search(text, at)
     if not m:
         return None
@@ -206,74 +258,34 @@ def mutate(repo, path, line, name, kind):
         i += 1
     else:
         return None
-    body = i + 1
     if kind == "constant":
-        end = matching_brace(text, i)
-        lit = re.compile(r"(?<![\w.])(\d+)(?![\w.])").search(text, body, end)
+        lit = re.compile(r"(?<![\w.])(\d+)(?![\w.])").search(text, i + 1, matching_brace(text, i))
         if not lit:
             return None
         new = str(int(lit.group(1)) + 1)
         text = text[:lit.start()] + new + text[lit.end():]
         what = f"{lit.group(1)} -> {new}"
     else:
-        text = text[:body] + MUTANT + text[body:]
+        text = text[:i + 1] + MUTANT + text[i + 1:]
         what = "panic"
     with open(full, "w") as f:
         f.write(text)
     return what
 
 
-def matching_brace(text, i):
-    depth = 0
-    for j in range(i, len(text)):
-        if text[j] == "{":
-            depth += 1
-        elif text[j] == "}":
-            depth -= 1
-            if depth == 0:
-                return j
-    return len(text)
-
-
-def selected_secs(sel, repo, env, full):
-    """The seconds of a run of the selection: nextest with the filter, then the doc tests of
-    the printed commands. A selection of everything takes the full suite's time."""
-    if sel["all"]:
-        return full
-    t = time.monotonic()
-    sh(["cargo", "nextest", "run", "--workspace", "--no-fail-fast", "--no-tests=pass",
-        "-E", sel["nextest"]], repo, env)
-    for c in sel["cargo"]:
-        whole = c.startswith("cargo test -p ") and len(c.split()) == 4
-        if " --doc" in c or whole:
-            cmd = c.split() + ([] if " --doc" in c else ["--doc"])
-            # `cargo test -p k --doc -- 'a' 'b'`: the filters are quoted for a shell.
-            cmd = [w.strip("'") for w in cmd]
-            sh(cmd, repo, env)
-    return time.monotonic() - t
-
-
-def failing_now(before, after):
-    """Tests that pass before and fail after, or fail after and did not exist before."""
-    out = set()
+def changed_results(before, after, broke_only):
+    """Tests whose result differs between two runs, as `{name: result after}`. A test new
+    in `after` counts when it fails. With `broke_only`, only tests that fail after and did
+    not fail before."""
+    out = {}
     for kind in ("tests", "docs"):
         for t, ok in after[kind].items():
-            if not ok and before[kind].get(t, False):
-                out.add(t)
-            if not ok and t not in before[kind]:
-                out.add(t)
-    return out
-
-
-def flipped(before, after):
-    """Tests whose result differs, and new tests that fail."""
-    out = set()
-    for kind in ("tests", "docs"):
-        for t, ok in after[kind].items():
-            if t in before[kind] and before[kind][t] != ok:
-                out.add(t)
-            if t not in before[kind] and not ok:
-                out.add(t)
+            was = before[kind].get(t)
+            if broke_only:
+                if not ok and was is not False:
+                    out[t] = ok
+            elif (was is not None and was != ok) or (was is None and not ok):
+                out[t] = ok
     return out
 
 
@@ -292,7 +304,7 @@ def main():
     env = dict(os.environ, RUSTFLAGS="--cap-lints=warn", CARGO_TERM_COLOR="never")
     rng = random.Random(a.seed)
     out = open(a.out, "a")
-    totals = {"history": 0, "mutants": 0, "failing": 0, "missed": 0}
+    totals = {"history": 0, "mutants": 0, "failing": 0, "flaky": 0, "missed": 0}
 
     def emit(row):
         out.write(json.dumps(row) + "\n")
@@ -301,33 +313,43 @@ def main():
         if row.get("missed_tests"):
             print("  MISSED:", row["missed_tests"], flush=True)
 
+    def count(row, check):
+        totals[check] += 1
+        for k in ("failing", "flaky", "missed"):
+            totals[k] += row[k]
+        emit(row)
+
     for commit in commits(a.repo, a.rev, a.commits, a.skip):
         parent = git(a.repo, "rev-parse", f"{commit}^")
         git(a.repo, "checkout", "-q", "--force", parent)
         before = suite(a.repo, env)
         git(a.repo, "checkout", "-q", "--force", commit)
         after = suite(a.repo, env)
-        libs = lib_packages(a.repo)
         if not (before["built"] and after["built"]):
             emit({"commit": commit, "check": "history", "skipped": "does not build"})
             continue
+        libs = lib_packages(a.repo)
+        total = len(after["tests"]) + len(after["docs"])
+        # History: the tests whose result changed, if it repeats on both sides.
+        flipped = changed_results(before, after, False)
+        keep = steady(a.repo, env, {t: ok for t, ok in flipped.items() if t in after["tests"]})
+        git(a.repo, "checkout", "-q", "--force", parent)
+        old = {t: before["tests"][t] for t in keep if t in before["tests"]}
+        keep = steady(a.repo, env, old) | {t for t in keep if t not in old}
+        git(a.repo, "checkout", "-q", "--force", commit)
+        failing = keep | {t for t in flipped if t in after["docs"]}
         sel = selection(a.bin, a.repo, a.store, [parent, commit])
-        changed = flipped(before, after)
-        missed, selected, every = check(sel, a.repo, env, libs, changed)
-        docs_all = set(after["docs"])
-        docs_sel = {t for t in docs_all if doc_selected(sel, libs, t)}
-        sel_secs = selected_secs(sel, a.repo, env, after["secs"])
-        totals["history"] += 1
-        totals["failing"] += len(changed)
-        totals["missed"] += len(missed)
-        emit({
-            "commit": commit, "check": "history", "flipped": len(changed),
-            "missed": len(missed), "missed_tests": missed,
-            "tests": len(every) + len(docs_all), "selected": len(selected) + len(docs_sel),
+        miss, selected = missed(sel, a.repo, env, libs, failing, after["docs"])
+        docs_selected = sum(doc_selected(sel, libs, t) for t in after["docs"])
+        count({
+            "commit": commit, "check": "history", "failing": len(failing),
+            "flaky": len(flipped) - len(failing), "missed": len(miss), "missed_tests": miss,
+            "tests": total, "selected": len(selected) + docs_selected,
             "whole": [w["package"] for w in sel["whole"]], "all": sel["all"],
-            "suite_secs": round(after["secs"], 1), "selected_secs": round(sel_secs, 1),
+            "suite_secs": round(after["secs"], 1),
+            "selected_secs": round(selected_secs(sel, a.repo, env, after["secs"]), 1),
             "tests_secs": round(sel["secs"], 2),
-        })
+        }, "history")
         fns = changed_fns(a.bin, a.repo, a.store, parent, commit)
         rng.shuffle(fns)
         done = 0
@@ -335,8 +357,9 @@ def main():
             if done >= a.mutants:
                 break
             kind = "constant" if done % 2 else "panic"
-            what = mutate(a.repo, path, line, name, kind) or (
-                kind == "constant" and mutate(a.repo, path, line, name, "panic"))
+            what = mutate(a.repo, path, line, name, kind)
+            if not what and kind == "constant":
+                kind, what = "panic", mutate(a.repo, path, line, name, "panic")
             if not what:
                 continue
             mutant = suite(a.repo, env)
@@ -345,21 +368,24 @@ def main():
                 continue
             done += 1
             sel = selection(a.bin, a.repo, a.store, [commit])
-            failing = failing_now(after, mutant)
-            missed, selected, every = check(sel, a.repo, env, libs, failing)
+            broke = changed_results(after, mutant, True)
+            keep = steady(a.repo, env, {t: ok for t, ok in broke.items() if t in mutant["tests"]})
+            # The mutant's failures must pass again without it.
             git(a.repo, "checkout", "-q", "--force", commit)
-            totals["mutants"] += 1
-            totals["failing"] += len(failing)
-            totals["missed"] += len(missed)
-            emit({
+            keep = steady(a.repo, env, {t: True for t in keep})
+            failing = keep | {t for t in broke if t in mutant["docs"]}
+            # The selection is listed on the mutant's tree, where it was made.
+            mutate(a.repo, path, line, name, kind)
+            miss, selected = missed(sel, a.repo, env, libs, failing, mutant["docs"])
+            git(a.repo, "checkout", "-q", "--force", commit)
+            count({
                 "commit": commit, "check": "mutant", "path": path, "fn": name, "line": line,
-                "mutant": what, "failing": len(failing), "missed": len(missed),
-                "missed_tests": missed, "tests": len(every) + len(after["docs"]),
+                "mutant": what, "failing": len(failing), "flaky": len(broke) - len(failing),
+                "missed": len(miss), "missed_tests": miss, "tests": total,
                 "selected": len(selected), "whole": [w["package"] for w in sel["whole"]],
                 "all": sel["all"],
-            })
+            }, "mutants")
     print("TOTAL", json.dumps(totals))
-    # A missed test fails the run.
     sys.exit(1 if totals["missed"] else 0)
 
 
