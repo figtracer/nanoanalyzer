@@ -348,20 +348,35 @@ impl<S: ObjectSource> Index<S> {
                     (start, size) = (i + 1, 0);
                 }
             }
+            // A slice whose thread cannot start, as under an address-space limit, is not
+            // parsed ahead: the walk parses its files.
             let parsed: Vec<(Vec<io::Result<Vec<u8>>>, u64)> = std::thread::scope(|s| {
                 let threads: Vec<_> = slices
                     .iter()
                     .map(|slice| {
-                        s.spawn(move || {
-                            let mut w = Worker::new();
-                            let out = slice.iter().map(|src| w.outline(src)).collect();
-                            (out, w.processes_started())
-                        })
+                        std::thread::Builder::new()
+                            .stack_size(AHEAD_STACK)
+                            .spawn_scoped(s, move || {
+                                let mut w = Worker::new();
+                                let out = slice.iter().map(|src| w.outline(src)).collect();
+                                (out, w.processes_started())
+                            })
+                            .ok()
                     })
                     .collect();
                 threads
                     .into_iter()
-                    .map(|t| t.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
+                    .zip(&slices)
+                    .map(|(t, slice)| match t {
+                        Some(t) => t.join().unwrap_or_else(|p| std::panic::resume_unwind(p)),
+                        None => (
+                            slice
+                                .iter()
+                                .map(|_| Err(io::ErrorKind::Other.into()))
+                                .collect(),
+                            0,
+                        ),
+                    })
                     .collect()
             });
             for (id, outline) in batch.iter().zip(parsed.iter().flat_map(|(o, _)| o)) {
@@ -664,6 +679,10 @@ impl<S: ObjectSource> Index<S> {
 
 /// The most parse processes that [`Index::parse_ahead`] runs at once.
 const MAX_PARSE_PROCESSES: usize = 8;
+
+/// Stack of a thread that drives a parse process in [`Index::parse_ahead`]. It only checks
+/// the nesting bound, which does not recurse, and talks to the process.
+const AHEAD_STACK: usize = 1 << 20;
 
 /// The most blobs that [`Index::parse_ahead`] holds in memory at once.
 const PARSE_AHEAD_BATCH: usize = 4096;
