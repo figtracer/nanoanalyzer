@@ -67,3 +67,14 @@ def hunks(repo, tree, path):
             out.append(f"{start}-{i}")
             start = None
     return out
+
+
+def renames(repo, base, head):
+    """{old path: new path} of the files that git sees renamed from `base` to `head`."""
+    _, out = git(repo, "diff", "-M", "--name-status", base, head)
+    pairs = {}
+    for line in out.split("\n"):
+        parts = line.split("\t")
+        if len(parts) == 3 and parts[0].startswith("R"):
+            pairs[parts[1]] = parts[2]
+    return pairs
