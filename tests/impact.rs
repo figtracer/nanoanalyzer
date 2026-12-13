@@ -358,3 +358,33 @@ fn files_that_no_code_names_select_nothing() {
         assert_eq!(cargo_lines(&repo), want, "{path}");
     }
 }
+
+#[test]
+fn a_name_reaches_only_crates_that_can_see_the_item() {
+    let pkg = |n: &str, deps: &str| {
+        format!("[package]\nname = \"{n}\"\nedition = \"2021\"\n[dependencies]\n{deps}")
+    };
+    let (a, b, c) = (
+        pkg("a", ""),
+        pkg("b", ""),
+        pkg("c", "a = { path = \"../a\" }\n"),
+    );
+    let user = "pub fn go(x: &dyn std::any::Any) -> bool { x.is::<u8>() && x.helper() }\n#[test]\nfn t() { go(&1u8); }\n";
+    let files = [
+        (
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"a\", \"b\", \"c\"]\n",
+        ),
+        ("a/Cargo.toml", a.as_str()),
+        ("a/src/lib.rs", "pub fn helper() -> bool { true }\n"),
+        ("b/Cargo.toml", b.as_str()),
+        ("b/src/lib.rs", user),
+        ("c/Cargo.toml", c.as_str()),
+        ("c/src/lib.rs", user),
+    ];
+    let repo = Repo::new(&files);
+    repo.commit(&[("a/src/lib.rs", "pub fn helper() -> bool { false }\n")]);
+    let out = repo.run(&["tests", "HEAD~1..HEAD"]);
+    assert!(out.contains("cargo test -p c"), "{out}");
+    assert!(!out.contains("cargo test -p b"), "{out}");
+}
