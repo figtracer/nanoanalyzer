@@ -1,0 +1,103 @@
+name: proof
+on:
+  push:
+    branches: ['proof/**']
+permissions:
+  contents: read
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal -c rustfmt,clippy && rustc -vV && git --version && uname -a && ldd --version | head -1
+      - run: cargo fmt --all --check && cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+  repro:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        case:
+          - {rev: 8295d62, filter: the_nesting_bound_misses}
+          - {rev: 2e1ac1c, filter: directories_nested}
+          - {rev: HEAD, filter: the_nesting_bound_misses}
+          - {rev: HEAD, filter: directories_nested}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - run: rustup toolchain install stable --profile minimal && rustc -vV
+      - name: the tests at ${{ matrix.case.rev }}
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/t" "${{ matrix.case.rev }}"
+          git -C "$RUNNER_TEMP/t" log -1 --format='%H %s'
+          cd "$RUNNER_TEMP/t"
+          set +e
+          cargo test --locked --test index "${{ matrix.case.filter }}" 2>&1 | tail -60
+          code=${PIPESTATUS[0]}
+          echo "cargo test exit $code"
+          case "${{ matrix.case.rev }}" in
+            HEAD) test $code = 0 ;;
+            *) test $code != 0 ;;
+          esac
+  matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        bin: [base, new]
+        env: [none, 128M, 256M, 512M, 1024M, 2048M, '-s']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - run: rustup toolchain install stable --profile minimal && rustc -vV
+      - name: build the binary under test
+        run: |
+          case "${{ matrix.bin }}" in
+            base) rev=78b6e6f ;;
+            new) rev=HEAD ;;
+          esac
+          git worktree add --detach "$RUNNER_TEMP/bin" "$rev"
+          git -C "$RUNNER_TEMP/bin" log -1 --format='%H %s'
+          cargo build --release --locked --manifest-path "$RUNNER_TEMP/bin/Cargo.toml" --target-dir "$RUNNER_TEMP/bt"
+          echo "MATRIX_BIN=$RUNNER_TEMP/bt/release/nanoanalyzer" >> "$GITHUB_ENV"
+      - run: cargo test --release --locked --test matrix --no-run
+      - name: matrix
+        env:
+          MATRIX_ENVS: ${{ matrix.env }}
+        run: timeout 6000 cargo test --release --locked --test matrix -- --ignored --nocapture
+  oom:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal && rustc -vV
+      - run: cargo build --release --locked
+      - run: git clone -q --depth 2 https://github.com/paradigmxyz/reth "$RUNNER_TEMP/reth" && git -C "$RUNNER_TEMP/reth" log -1 --format='%H %s'
+      - run: bash proof/oom.sh "$PWD/target/release/nanoanalyzer" "$RUNNER_TEMP/reth"
+  cost:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - run: rustup toolchain install stable --profile minimal && rustc -vV && nproc
+      - name: build base and new
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/base" 78b6e6f
+          cargo build --release --locked --manifest-path "$RUNNER_TEMP/base/Cargo.toml" --target-dir "$RUNNER_TEMP/tb"
+          cargo build --release --locked --bin nanoanalyzer --example r8_same
+      - run: git clone -q --depth 1 https://github.com/paradigmxyz/reth "$RUNNER_TEMP/reth" && git -C "$RUNNER_TEMP/reth" log -1 --format='%H %s'
+      - run: bash proof/cost.sh "$RUNNER_TEMP/tb/release/nanoanalyzer" "$PWD/target/release/nanoanalyzer" "$RUNNER_TEMP/reth" 8
+      - name: outlines of the child and of outline::parse are equal
+        run: |
+          (git -C "$RUNNER_TEMP/reth" ls-files '*.rs' | sed "s|^|$RUNNER_TEMP/reth/|"; find ~/.cargo/registry/src -name '*.rs' -type f) > "$RUNNER_TEMP/files"
+          wc -l < "$RUNNER_TEMP/files"
+          ./target/release/examples/r8_same "$RUNNER_TEMP/files" 2> "$RUNNER_TEMP/same.err"
+          head -5 "$RUNNER_TEMP/same.err"
+          ! grep -q DIFF "$RUNNER_TEMP/same.err"
