@@ -611,8 +611,17 @@ fn declares(kind: SyntaxKind, text: &str) -> bool {
     ) || (kind == K::IDENT && matches!(text, "union" | "macro_rules"))
 }
 
+/// A comment of any kind: the lexer gives documentation comments kinds of their own.
+fn comment(kind: SyntaxKind) -> bool {
+    use SyntaxKind as K;
+    matches!(
+        kind,
+        K::COMMENT | K::DOC_COMMENT | K::INNER_DOC_COMMENT | K::OUTER_DOC_COMMENT
+    )
+}
+
 fn trivia(kind: SyntaxKind) -> bool {
-    matches!(kind, SyntaxKind::WHITESPACE | SyntaxKind::COMMENT)
+    kind == SyntaxKind::WHITESPACE || comment(kind)
 }
 
 fn prev_token(t: &SyntaxToken) -> Option<SyntaxToken> {
@@ -866,7 +875,7 @@ impl Build {
         use SyntaxKind as K;
         let at: u32 = t.text_range().start().into();
         match t.kind() {
-            K::COMMENT => self.comment(t, at),
+            k if comment(k) => self.comment(t, at),
             K::STRING if self.attr == Some(true) => {
                 // The words of the string that can be names.
                 let text = t.text();
