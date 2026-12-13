@@ -580,6 +580,23 @@ fn a_twin_in_the_braces_of_another_macro_call_makes_the_name_unknown() {
 }
 
 #[test]
+fn a_method_with_a_twin_in_the_braces_of_another_macro_call_is_unknown() {
+    // tokio's `OpenOptions::custom_flags`: one in `feature! { #![unix] .. }`, one in
+    // `cfg_windows! { .. }`.
+    let w = typed(
+        "macro_rules! cfg_w { ($($item:item)*) => { $( #[cfg(windows)] $item )* } }\n\
+         macro_rules! feature {\n\
+           (#![$meta:meta] $($item:item)*) => { $( #[cfg($meta)] $item )* }\n}\n\
+         pub struct O;\n\
+         feature! { #![unix] impl O { pub fn flags(&self) {} } }\n\
+         cfg_w! { impl O { pub fn flags(&self) {} pub fn only(&self) {} } }\n\
+         fn f(o: O) { o.flags(); o.only(); }\n",
+    );
+    assert_eq!(calls(&w, "flags"), ["unknown: method call"]);
+    assert_eq!(calls(&w, "only"), ["k::O::only"]);
+}
+
+#[test]
 fn callers_lists_a_function_that_is_named_as_a_value() {
     let w = Repo::krate(&[(
         "lib.rs",
