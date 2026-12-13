@@ -25,7 +25,7 @@ use crate::{
 };
 
 const MAGIC: &[u8; 4] = b"NAMK";
-const FORMAT: u8 = 1;
+const FORMAT: u8 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum UnitKind {
@@ -474,6 +474,16 @@ const INERT: &[&str] = &[
     "miri",
 ];
 
+/// Test attributes that make one test of the function's name.
+const PLAIN_TESTS: &[&str] = &[
+    "test",
+    "core::prelude::v1::test",
+    "std::prelude::v1::test",
+    "async_std::test",
+    "test_log::test",
+    "tokio::test",
+];
+
 /// Attribute macros of common crates that rewrite a function and make no test of it.
 const NOT_TESTS: &[&str] = &[
     "async_recursion",
@@ -514,7 +524,10 @@ fn attr_of(path: &str) -> Attr {
         "cfg" | "cfg_attr" => Attr::Cfg,
         "doc" => Attr::Doc,
         "bench" => Attr::Bench,
-        "test" | "should_panic" | "ignore" => Attr::Test,
+        "should_panic" | "ignore" => Attr::Test,
+        // Another `test` is an attribute macro, which may add tests of other names.
+        "test" if PLAIN_TESTS.contains(&path) => Attr::Test,
+        "test" => Attr::Unknown,
         "ctor"
         | "dtor"
         | "global_allocator"

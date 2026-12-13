@@ -1822,6 +1822,10 @@ impl Side {
                 }
                 let mut name = under();
                 match u.kind {
+                    // An attribute macro may add tests of other names to the module.
+                    UnitKind::Fn if u.flags & marks::ATTR_MACRO != 0 => {
+                        push(bin, What::Under(name.join("::")))
+                    }
                     UnitKind::Fn | UnitKind::Mod => {
                         name.push(m.name(u.name).to_string());
                         let name = name.join("::");
