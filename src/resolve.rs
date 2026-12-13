@@ -2385,14 +2385,15 @@ impl<'w> Resolver<'w> {
         }
     }
 
-    /// Whether a method of a trait impl may yield to an impl of the trait for a reference to
-    /// the type, as `impl<T: Trait> Trait for &T` of another crate: rustc takes the first
-    /// type of the receiver's dereferences that has the method. `refs` is how many references
-    /// the receiver is behind, at most.
+    /// Whether a method may yield to an impl of a trait for a reference to the type, as
+    /// `impl<T: Trait> Trait for &T` of another crate or of the repository, or `Iterator` for
+    /// `&mut I`: rustc takes the first type of the receiver's dereferences that has the
+    /// method. `refs` is how many references the receiver is behind, at most.
     fn yields(&self, ty: DefId, method: DefId, name: &str, refs: u32) -> bool {
         let facts = self.facts(method.file);
         let def = &facts.defs[method.def as usize];
         let of_trait = self.loose(name, Loose::Ref, Some(ty))
+            || self.given_selves(ty, name) != 0
             || facts
                 .owners
                 .get(def.owner as usize)
