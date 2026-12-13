@@ -4,16 +4,15 @@ machine; the counters do not depend on it."""
 
 import json, os, re, shutil, statistics, subprocess, sys, time
 
+from benchlib import DEADLINE, run as run_bounded
+
 GNU_TIME = sys.platform.startswith("linux") and os.path.exists("/usr/bin/time")
 
-# Every command runs under a hard deadline, killed with SIGKILL when it passes it.
-DEADLINE_S = 600
 
+def bounded(cmd, deadline=DEADLINE):
+    """`cmd` under `timeout -s KILL`, as `benchlib.run` runs it, for commands started otherwise."""
+    return ["timeout", "-s", "KILL", str(deadline), *cmd]
 
-def bounded(cmd, deadline=DEADLINE_S):
-    """`cmd` under `timeout -s KILL`, where `timeout` exists."""
-    tool = shutil.which("timeout") or shutil.which("gtimeout")
-    return ([tool, "-s", "KILL", str(deadline)] if tool else []) + list(cmd)
 
 NA_LINES = {
     "counters": (re.compile(
@@ -32,9 +31,9 @@ NA_LINES = {
 
 def run(cmd, env=None, cwd=None):
     """Runs `cmd` and returns status, wall time, peak RSS (Linux only) and its output."""
-    full = (["/usr/bin/time", "-f", "maxrss_kb %M"] if GNU_TIME else []) + bounded(cmd)
+    full = (["/usr/bin/time", "-f", "maxrss_kb %M"] if GNU_TIME else []) + list(cmd)
     t0 = time.monotonic()
-    p = subprocess.run(full, env=env, cwd=cwd, capture_output=True)
+    p = run_bounded(full, cwd=cwd, env=env)
     wall = time.monotonic() - t0
     err = p.stderr.decode(errors="replace")
     rec = {"status": p.returncode, "wall_s": round(wall, 4)}
@@ -87,5 +86,5 @@ def emit(obj):
 
 
 def git(repo, *args):
-    return subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True,
+    return subprocess.run(bounded(["git", "-C", repo, *args]), capture_output=True, text=True,
                           check=True).stdout.strip()
