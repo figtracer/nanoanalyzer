@@ -2225,7 +2225,7 @@ impl<'w> Resolver<'w> {
                     t = inner;
                     continue;
                 }
-                (Some((Wrap::Box | Wrap::Rc | Wrap::Arc | Wrap::Pin, inner)), _) => {
+                (Some((w @ (Wrap::Box | Wrap::Rc | Wrap::Arc | Wrap::Pin), inner)), _) => {
                     // The pointer has the traits of the standard library that the type has,
                     // as `Iterator` for `Box<I>`: found before the type's own methods.
                     let given =
@@ -2234,7 +2234,14 @@ impl<'w> Resolver<'w> {
                         || given
                         || self.loose(name, Loose::Boxed, None)
                     {
-                        let same = if name == "clone" { t } else { Type::UNKNOWN };
+                        // `Box<T>` is `Clone` only if `T` is: else the clone is of what `T`
+                        // dereferences to.
+                        let keeps = w != Wrap::Box || self.cloned(t);
+                        let same = if name == "clone" && keeps {
+                            t
+                        } else {
+                            Type::UNKNOWN
+                        };
                         return (Outcome::Unknown(Reason::Method), same);
                     }
                     t = inner;
@@ -2282,7 +2289,9 @@ impl<'w> Resolver<'w> {
             // No impl has it: a derive, a blanket impl, or the target of `Deref`.
             let same = matches!(name, "clone" | "to_owned");
             match self.deref_target(id, depth) {
-                _ if same => return (Outcome::Unknown(Reason::Method), t),
+                // A type that is not `Clone` has the clone of what it dereferences to.
+                _ if same && self.cloned(t) => return (Outcome::Unknown(Reason::Method), t),
+                _ if same => return unknown,
                 Some(target)
                     if !POINTER_METHODS.contains(&name)
                         && !open(self.open_methods)
@@ -2294,6 +2303,12 @@ impl<'w> Resolver<'w> {
             }
         }
         unknown
+    }
+
+    /// Whether a clone of `t` is of type `t`: it is unless the type may not be `Clone` and
+    /// dereferences to another.
+    fn cloned(&self, t: Type) -> bool {
+        !matches!(t.core, Core::Def(id, _) if self.deref_impls(id).next().is_some())
     }
 
     /// The method `name` that the trait itself declares.

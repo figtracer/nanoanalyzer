@@ -211,7 +211,9 @@ What is unknown, never guessed, each with its reason in the output:
   method is unknown if the receiver may be behind more references than the method takes
   (`&&T` for `&self`, `&T` for `self`) and an impl for `&T` may have its name: one of its
   trait in another crate, one of the standard library (`Iterator` for `&mut I`), or a
-  blanket one of the repository. A method is unknown if a macro call of its file may
+  blanket one of the repository. A `clone` is of the receiver's type only if the type has
+  no `Deref` impl: else it may not be `Clone`, and the clone is of the target. A method is
+  unknown if a macro call of its file may
   declare its `cfg` twin;
 - names in a scope with a macro call in item position that is not read as items, unless an
   item or named import of the scope binds them (the macro may declare any name); a name
