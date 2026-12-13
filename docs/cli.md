@@ -79,6 +79,7 @@ The lines under a header are:
 | `> fn name [signature, attrs]  from <old path>  :line` | Item moved from another file with the same body, listed under the new file only. The brackets list what else changed, if anything. A signature change also shows the old and the new signature. |
 | `~ fn name [signature, body, attrs]  :line` | Item changed. `attrs` covers the attributes and doc comments of the item, of its fields and variants, and the inner ones of a `mod`, `impl` or `trait`. A signature change also shows the old and the new signature. |
 | `+ use path` / `- use path` | `use` edge added or removed in a modified or renamed file. |
+| `~ use path [signature, attrs]  :line` | `use` edge kept in a modified or renamed file, with a new visibility (`signature`, which also shows the old and the new `use`) or new attributes or doc comments (`attrs`), such as `use a::B` that became `pub use a::B` or gained a `#[cfg]`. |
 | `+ N use edges` / `- N use edges` | The `use` edges of an added or removed file, counted. |
 | `+ toplevel <label>  :line` | File-level code added outside every item. The label is the text of an inner attribute or `extern crate`, `name!` for a macro call, the header of an extern block, `inner doc comments` or `other tokens`. |
 | `- toplevel <label>  :line` / `~ toplevel <label>  :line` | File-level code removed or changed. |
@@ -142,7 +143,9 @@ is the text that the text output shows in brackets.
 `item-diff`: `files` and `changes` are in the order of the text output. `status` is `added`,
 `removed`, `modified` or `renamed`. For a renamed file, `renamed_from` is the old path and
 `kept` is the share of kept item names in percent, or `null` for the same content. Both are
-`null` for other files. `use_edges` counts the `use` edges of an added or removed file. `totals`
+`null` for other files. `use_edges` counts the `use` edges of an added or removed file. A `use`
+change has `kind` `use`, `path`, `alias`, `glob`, `container`, `line` and `vis`, the visibility
+(`"pub"`, `"pub(crate)"` or `""`); a `~` one also has `old_vis` and `changed`. `totals`
 counts like the last line of the text output, with `moved` always present.
 
 ```json

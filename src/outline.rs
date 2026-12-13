@@ -15,7 +15,7 @@ use crate::{
 };
 
 const MAGIC: &[u8; 4] = b"NAOL";
-const FORMAT: u8 = 4;
+const FORMAT: u8 = 5;
 
 /// Every file is parsed with one fixed edition, because the edition is a crate-level fact that
 /// the bytes of a blob do not carry.
@@ -179,6 +179,10 @@ pub struct UseEdge {
     pub alias: Option<String>,
     pub glob: bool,
     pub line: u32,
+    /// The normalized visibility of the `use` item, such as `pub` or `pub(crate)`, or empty.
+    pub vis: String,
+    /// Hash of the attributes and doc comments of the `use` item, as [`Item::attr_hash`].
+    pub attr_hash: [u8; 16],
 }
 
 /// File-level code outside every outlined item: an inner attribute, an `extern crate`, a
@@ -247,6 +251,8 @@ impl Outline {
             }
             w.u8(u.glob.into());
             w.varint(u.line.into());
+            w.str(&u.vis);
+            w.fixed(&u.attr_hash);
         }
         w.varint(self.toplevel.len() as u64);
         for t in &self.toplevel {
@@ -290,6 +296,8 @@ impl Outline {
                 alias: if r.u8()? != 0 { Some(r.str()?) } else { None },
                 glob: r.u8()? != 0,
                 line: r.u32()?,
+                vis: r.str()?,
+                attr_hash: r.array()?,
             });
         }
         let n = r.count()?;
@@ -685,6 +693,11 @@ impl Builder {
                     let Some(tree) = it.use_tree() else { continue };
                     let line =
                         self.push(Kind::Use, normalize(tree.syntax()), it.syntax(), container);
+                    // Each edge carries the visibility and attributes of its item, so that
+                    // `item-diff` sees `use` become `pub use`, or gain a `#[cfg]`.
+                    let attr_hash = self.out.items.last().map_or([0; 16], |u| u.attr_hash);
+                    let vis = ast::HasVisibility::visibility(&it)
+                        .map_or_else(String::new, |v| normalize(v.syntax()));
                     let mut leaves = Vec::new();
                     flatten_use(&tree, "", &mut leaves);
                     for (path, alias, glob) in leaves {
@@ -694,6 +707,8 @@ impl Builder {
                             alias,
                             glob,
                             line,
+                            vis: vis.clone(),
+                            attr_hash,
                         });
                     }
                 }

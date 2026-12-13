@@ -591,6 +591,7 @@ fn summary(diff: &ItemDiff) -> Vec<(String, FileStatus, Vec<String>)> {
                     ),
                     Change::UseAdded(u) => format!("+use {}", u.path),
                     Change::UseRemoved(u) => format!("-use {}", u.path),
+                    Change::UseChanged { new, .. } => format!("~use {}", new.path),
                     Change::TopLevelAdded(t) => format!("+toplevel {}", t.label),
                     Change::TopLevelRemoved(t) => format!("-toplevel {}", t.label),
                     Change::TopLevelChanged { new, .. } => format!("~toplevel {}", new.label),

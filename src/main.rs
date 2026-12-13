@@ -440,6 +440,23 @@ fn write_item_diff_text(out: &mut impl Write, diff: &ItemDiff) -> io::Result<()>
                 }
                 Change::UseAdded(u) => writeln!(out, "  + use {}", use_text(u))?,
                 Change::UseRemoved(u) => writeln!(out, "  - use {}", use_text(u))?,
+                Change::UseChanged { old, new, .. } => {
+                    write!(
+                        out,
+                        "  ~ use {} [{}]",
+                        use_text(new),
+                        changed_parts(c).join(", ")
+                    )?;
+                    if old.vis != new.vis {
+                        write!(
+                            out,
+                            "  `{}` -> `{}`",
+                            use_signature(old),
+                            use_signature(new)
+                        )?;
+                    }
+                    writeln!(out, "  :{}", new.line)?;
+                }
                 Change::TopLevelAdded(t) => writeln!(out, "  + toplevel {}  :{}", t.label, t.line)?,
                 Change::TopLevelRemoved(t) => {
                     writeln!(out, "  - toplevel {}  :{}", t.label, t.line)?
@@ -529,13 +546,25 @@ fn write_item_diff_json(
                         js_list(changed_parts(c))
                     ),
                     Change::UseAdded(u) | Change::UseRemoved(u) => format!(
-                        "{{\"op\":\"{}\",\"kind\":\"use\",\"path\":{},\"alias\":{},\"glob\":{},\"container\":{},\"line\":{}}}",
+                        "{{\"op\":\"{}\",\"kind\":\"use\",\"path\":{},\"alias\":{},\"glob\":{},\"container\":{},\"line\":{},\"vis\":{}}}",
                         if matches!(c, Change::UseAdded(_)) { '+' } else { '-' },
                         js(&u.path),
                         u.alias.as_deref().map_or("null".into(), js),
                         u.glob,
                         js_list(&u.container),
-                        u.line
+                        u.line,
+                        js(&u.vis)
+                    ),
+                    Change::UseChanged { old, new: u, .. } => format!(
+                        "{{\"op\":\"~\",\"kind\":\"use\",\"path\":{},\"alias\":{},\"glob\":{},\"container\":{},\"line\":{},\"vis\":{},\"old_vis\":{},\"changed\":{}}}",
+                        js(&u.path),
+                        u.alias.as_deref().map_or("null".into(), js),
+                        u.glob,
+                        js_list(&u.container),
+                        u.line,
+                        js(&u.vis),
+                        js(&old.vis),
+                        js_list(changed_parts(c))
                     ),
                     Change::TopLevelAdded(t)
                     | Change::TopLevelRemoved(t)
@@ -593,6 +622,9 @@ fn changed_parts(c: &Change) -> Vec<&'static str> {
             ..
         } => (signature, body, attrs),
         Change::Moved {
+            signature, attrs, ..
+        }
+        | Change::UseChanged {
             signature, attrs, ..
         } => (signature, &false, attrs),
         _ => return Vec::new(),
@@ -691,6 +723,15 @@ fn label(it: &Item) -> String {
 }
 
 fn use_text(u: &UseEdge) -> String {
+    let mut s = use_path(u);
+    if !u.container.is_empty() {
+        s.push_str(&format!("  (in {})", u.container.join("::")));
+    }
+    s
+}
+
+/// The imported path of a `use` edge: `a::b`, `a::*` or `a::b as c`.
+fn use_path(u: &UseEdge) -> String {
     let mut s = u.path.clone();
     if u.glob {
         s.push_str("::*");
@@ -699,10 +740,15 @@ fn use_text(u: &UseEdge) -> String {
         s.push_str(" as ");
         s.push_str(a);
     }
-    if !u.container.is_empty() {
-        s.push_str(&format!("  (in {})", u.container.join("::")));
-    }
     s
+}
+
+/// A `use` edge as a one-leaf `use` item, with its visibility: `pub use a::b`.
+fn use_signature(u: &UseEdge) -> String {
+    match u.vis.as_str() {
+        "" => format!("use {}", use_path(u)),
+        vis => format!("{vis} use {}", use_path(u)),
+    }
 }
 
 fn usage_err(msg: &str) -> io::Error {
