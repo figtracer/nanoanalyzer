@@ -480,7 +480,7 @@ fn fragment_len(frag: Frag, toks: &[Tt], pos: usize, unsure: &Cell<bool>) -> Opt
     match frag {
         Frag::Tt => tok.map(|_| 1),
         Frag::Block => tok?.group('{').map(|_| 1),
-        Frag::Ident => tok?.text().filter(|s| is_ident(s)).map(|_| 1),
+        Frag::Ident => word(tok?).then_some(1),
         Frag::Lifetime => (leaf_kind(tok)? == SyntaxKind::LIFETIME_IDENT).then_some(1),
         Frag::Literal => {
             if literal(tok?) {
@@ -559,12 +559,7 @@ fn cannot_begin(frag: Frag, t: &Tt) -> bool {
         "as", "struct", "enum", "trait", "type", "mod", "use", "pub", "where", "in", "else",
         "abstract", "final", "override", "priv", "unsized", "virtual", "macro",
     ];
-    // A name, raw (`r#type`) or not, or a keyword.
-    let word = s
-        .strip_prefix("r#")
-        .unwrap_or(s)
-        .chars()
-        .all(|c| c.is_alphanumeric() || c == '_');
+    let word = word(t);
     match frag {
         Frag::Expr => {
             PUNCT.contains(&s)
@@ -586,7 +581,7 @@ fn cannot_begin(frag: Frag, t: &Tt) -> bool {
         // Every word starts a pattern.
         Frag::Pat | Frag::PatParam => {
             !word
-                && !["&", "&&", "-", "..", "...", "::", "<", "<<"].contains(&s)
+                && !["_", "&", "&&", "-", "..", "...", "::", "<", "<<"].contains(&s)
                 && !(frag == Frag::Pat && s == "|")
         }
         // A statement starts with anything but the end of its group.
@@ -1286,12 +1281,12 @@ impl<'a> Reader<'a> {
     }
 }
 
-fn is_ident(s: &str) -> bool {
-    let s = s.strip_prefix("r#").unwrap_or(s);
-    let mut chars = s.chars();
-    s != "_"
-        && chars.next().is_some_and(|c| c.is_alphabetic() || c == '_')
-        && chars.all(|c| c.is_alphanumeric() || c == '_')
+/// A name, raw (`r#type`) or not, or a keyword, as the lexer reads it. rustc reads names by
+/// the Unicode classes XID_Start and XID_Continue, so a name such as `℘` or `a·b` is not
+/// alphanumeric.
+fn word(t: &Tt) -> bool {
+    matches!(t, Tt::Leaf { kind, .. }
+        if *kind == SyntaxKind::IDENT || kind.is_keyword(crate::outline::EDITION))
 }
 
 /// Writes the transcriber with the bindings substituted.
