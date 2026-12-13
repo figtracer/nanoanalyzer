@@ -335,3 +335,26 @@ fn packages_outside_the_root_workspace_are_not_selected() {
     let lines = cargo_lines(&repo);
     assert!(lines.iter().all(|l| !l.contains("fuzz")), "{lines:?}");
 }
+
+#[test]
+fn files_that_no_code_names_select_nothing() {
+    let lib = "pub fn x() -> &'static str { include_str!(\"../data/used.txt\") }\n";
+    let files = [
+        ("Cargo.toml", MANIFEST),
+        ("src/lib.rs", lib),
+        ("data/used.txt", "a"),
+        ("AGENTS.md", "a"),
+        (".github/workflows/ci.yml", "a"),
+        (".env", "a"),
+    ];
+    for (path, want) in [
+        ("AGENTS.md", vec![]),
+        (".github/workflows/ci.yml", vec![]),
+        ("data/used.txt", vec!["cargo test -p k"]),
+        (".env", vec!["cargo test -p k"]),
+    ] {
+        let repo = Repo::new(&files);
+        repo.commit(&[(path, "b")]);
+        assert_eq!(cargo_lines(&repo), want, "{path}");
+    }
+}

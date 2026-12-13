@@ -1554,6 +1554,7 @@ fn impact_stats(s: &Selection, ix: &Index<GitSource>, json: bool) -> String {
         ("tokens", sum(|c| c.tokens)),
         ("sites", sum(|c| c.sites)),
         ("edges", sum(|c| c.edges)),
+        ("texts_read", s.cone.scoped.sides.texts_read),
         ("facts_parsed", f.parsed),
         ("facts_reused", f.reused),
         ("marks_parsed", m.parsed),
