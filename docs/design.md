@@ -305,7 +305,19 @@ an edge only where no chain of names leads from a test to a change.
 
 The walk is a breadth-first search over global unit indices: flat `Vec`s of levels, next
 units and steps, the uses of each name looked up once and kept in a sorted `Vec`, and the
-sites of a file by offset, built on first use. A unit is expanded at most twice: when it is
+sites of a file by offset, built on first use. The names of every distinct blob are hashed
+once, into a sorted `(hash, file, symbol)` table, so a lookup hashes nothing.
+
+A name with no exact answer reaches only crates that can see the unit. Code in a
+procedural macro crate runs in the compiler with only its dependencies, so it names other
+crates' items only in the tokens it writes (`quote!`); those edges go to the units that
+call the crate's macros (by the `#[proc_macro]` function names and `proc_macro_derive`
+names), in crates that can see the unit. A `macro_rules!` without `#[macro_export]`
+expands only in its own crate. A macro call resolves through `use .. as`; in an impl it
+declares associated items only, which reach whoever names the impl's type or trait. A
+changed lockfile is diffed package by package: a package is reached when any entry in its
+locked dependency closure is new, gone or different. A changed manifest is diffed key by
+key. A changed file outside every crate reaches the units whose string literals name it. A unit is expanded at most twice: when it is
 first reached, and when a certain chain reaches a unit that was possible. Both sides are
 walked, so a test that used a removed item is selected by its old place if it still exists.
 
@@ -523,12 +535,15 @@ cell may abort, crash, panic or hang; each takes less than 60 s in a release bui
 macOS does not enforce `ulimit -v`, so that column runs on Linux only.
 
 - `tests` is static. It is not sound where code reaches a change through a name that no
-  token holds: a procedural macro's output (selected as a whole package only when the
-  change is in the macro's package), `include!` of generated code, a test that reads a file
-  by a computed path that names no part of the file's path, and a build script that reads
-  files of other packages. `bench/impact/mutate.py` checks it against real test failures.
-- `Cargo.lock` and the workspace manifest select every package: the versions of registry
-  crates are not mapped to their users.
+  token holds: code that a procedural macro builds from strings rather than `quote!`
+  tokens, `include!` of generated code, a test that reads a file by a computed path that
+  names no part of the file's path, and a build script that reads files of other packages.
+  `bench/impact/mutate.py` checks it against real test failures.
+- An integration test that runs the package's binary selects every test of its target when
+  the binary reaches a change: which test runs which path is not static. On ripgrep this
+  keeps most commits near every test.
+- A manifest change other than descriptive keys and `[workspace.dependencies]` still
+  selects the package and its dependents, or every package for the workspace manifest.
 - `impact` lists items, not crates: a change that only a whole-package rule covers shows no
   reached items.
 

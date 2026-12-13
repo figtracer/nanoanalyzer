@@ -196,18 +196,28 @@ that is reached selects the package's integration tests.
 Whole packages, with their dependents, are selected for what items do not show: a
 `Cargo.toml` of a package, a build script or procedural macro that a change reaches, a
 `#[cfg]` item whose attributes changed, file-level code, code that runs without being named
-(`#[ctor]`, `#[global_allocator]`), a macro that may declare items under names it does not
-write (`paste!`, a macro of another crate), a `.rs` file in no crate, and a file that is not
-Rust code but whose name or directory a `.rs` file mentions (`include_str!`, test data). The
-workspace manifest, `Cargo.lock`, `.cargo/`, `.config/` and the toolchain file select every
-package. A changed file that no `.rs` file names (`README.md`, `.github/`) selects nothing,
-except a hidden file such as `.env`. Only members of the root workspace are selected.
+(`#[ctor]`, `#[global_allocator]`), and a macro that may declare items under names it does
+not write (`paste!`, a macro of another crate) outside an impl. A `Cargo.lock` change selects
+the packages whose locked dependencies changed; a workspace manifest change of
+`[workspace.dependencies]` only, the packages that use those; keys that only describe a
+package (`description`, `keywords`, `[package.metadata]`) select nothing. Any other change
+of the workspace manifest, `.cargo/`, `.config/` and the toolchain file selects every
+package.
+
+A changed file that is not in a crate selects the units whose string literals name it, by
+file name or by a directory below its package (`include_str!("data/x.txt")`,
+`trybuild` cases under `tests/ui/`). A file that no string names selects nothing, except a
+hidden file such as `.env` and a `.rs` file in no crate, which select their package. Inner
+doc comments select the doc tests of their module; `#![doc(..)]` selects the package. Only
+members of the root workspace are selected.
 
 `impact --format json` has `changed` and `reached` (`item`, `kind`, `path`, `line`,
 `certain`, `side`, `next`, `step`), `all` and `whole`. `tests --format json` has `tests`
 (`package`, `target`, `select`: `all`, `under` or `test`, `name`, `certain`, `place`,
 `reason`), `all`, `whole`, `nextest` and `cargo`. `--stats` prints the walk's counters: names
-looked up, tokens, sites, edges, and the marks and facts records parsed and reused.
+looked up, tokens, sites, edges, the marks and facts records parsed and reused, the test
+functions known and selected, and `why`: for each cause, how many selected tests have it on
+their chain (`exact` when none).
 
 ## swarm output
 

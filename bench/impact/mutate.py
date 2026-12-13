@@ -391,8 +391,13 @@ def main():
         failing = keep | {t for t in flipped if t in after["docs"]}
         sel = selection(a.bin, a.repo, a.store, [parent, commit])
         miss, selected = missed(sel, a.repo, env, libs, failing, after["docs"])
-        # A missed test counts only if its result repeats when it runs by itself.
+        # A missed test counts only if its result repeats when it runs by itself, on both
+        # sides.
         real = alone(a.repo, env, {t: after["tests"][t] for t in miss if t in after["tests"]})
+        git(a.repo, "checkout", "-q", "--force", parent)
+        real = alone(a.repo, env, {t: before["tests"][t] for t in real if t in before["tests"]}) | {
+            t for t in real if t not in before["tests"]}
+        git(a.repo, "checkout", "-q", "--force", commit)
         alone_flaky = [t for t in miss if t in after["tests"] and t not in real]
         miss = [t for t in miss if t not in alone_flaky]
         failing -= set(alone_flaky)
