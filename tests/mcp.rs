@@ -939,7 +939,7 @@ fn warm_calls_reuse_records_and_revisions() {
     );
     let names = |line: &str| -> u64 {
         let n = line.split("walks built the uses of ").nth(1).expect(line);
-        n.trim_end_matches(" names").parse().expect(line)
+        n.split(" names").next().expect(line).parse().expect(line)
     };
     assert!(names(calls[4].1) > 0, "{}", calls[4].1);
     assert_eq!(names(calls[5].1), names(calls[4].1), "{}", calls[5].1);

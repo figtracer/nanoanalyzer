@@ -798,7 +798,8 @@ impl Session {
             let l = self.loads.counters;
             eprintln!(
                 "counters: cache hits {} ({} bytes), held {} records ({} bytes), evictions {}; \
-                 revisions loaded {}, reused {}; walks built the uses of {} names",
+                 revisions loaded {}, reused {}; walks built the uses of {} names, expanded {} \
+                 units, looked at {} uses",
                 io.cache_hits - io0.cache_hits,
                 io.cache_hit_bytes - io0.cache_hit_bytes,
                 io.cache_records,
@@ -806,7 +807,9 @@ impl Session {
                 io.cache_evictions - io0.cache_evictions,
                 l.built,
                 l.reused,
-                l.walk_names
+                l.walk_names,
+                l.walk_units,
+                l.walk_uses
             );
         }
     }
@@ -818,14 +821,16 @@ enum Load {
     Side(Box<Side>),
 }
 
-/// How many revisions [`Loads`] built and how many it served from memory, and for how many
-/// names the walks built their uses, since it started. A side keeps those uses for its next
-/// walk.
+/// How many revisions [`Loads`] built and how many it served from memory, for how many
+/// names the walks built their uses, and how many units and uses they looked at, since it
+/// started. A side keeps those uses for its next walk.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct LoadCounters {
     pub built: u64,
     pub reused: u64,
     pub walk_names: u64,
+    pub walk_units: u64,
+    pub walk_uses: u64,
 }
 
 /// The revisions that recent commands loaded, by tree, oldest first. A load is a pure function
@@ -890,7 +895,11 @@ impl Loads {
     /// Holds the two sides of a finished walk again.
     pub fn give_back(&mut self, selection: Selection) {
         let cone = selection.cone;
-        self.counters.walk_names += cone.old.counters.names + cone.new.counters.names;
+        for c in [&cone.old.counters, &cone.new.counters] {
+            self.counters.walk_names += c.names;
+            self.counters.walk_units += c.units;
+            self.counters.walk_uses += c.uses;
+        }
         let sides = cone.scoped.sides;
         for side in [sides.old, sides.new] {
             let tree = side.tree.clone();

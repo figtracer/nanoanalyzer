@@ -443,11 +443,12 @@ no record from disk and builds nothing again. With `NANOANALYZER_COUNTERS=1`, ea
 its counters to stderr, and a second line:
 
 ```text
-counters: cache hits 276 (8012345 bytes), held 1402 records (41000000 bytes), evictions 0; revisions loaded 1, reused 3; walks built the uses of 812 names
+counters: cache hits 276 (8012345 bytes), held 1402 records (41000000 bytes), evictions 0; revisions loaded 1, reused 3; walks built the uses of 812 names, expanded 9120 units, looked at 30544 uses
 ```
 
-Cache hits and evictions are this call's; records held, revisions loaded and reused, and the
-names whose uses the walks built are totals since the server started.
+Cache hits and evictions are this call's; records held, revisions loaded and reused, the
+names whose uses the walks built, and the units and uses they looked at are totals since the
+server started.
 
 ## Store
 

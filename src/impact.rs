@@ -60,6 +60,9 @@ pub struct Side {
     base: Vec<u32>,
     /// The file of each global unit.
     file_of: Vec<u32>,
+    /// For each file, a class of the files whose items code in a file can name alike: the
+    /// same crates and procedural macro package.
+    file_class: Vec<u32>,
     /// For each distinct blob, the hash of each name of its marks.
     hashes: Vec<Vec<u64>>,
     /// `(hash of a name, file, symbol)` for each name in a file's marks, sorted: a lookup
@@ -127,6 +130,10 @@ pub struct Counters {
     pub sites: u64,
     /// Edges followed.
     pub edges: u64,
+    /// Units expanded.
+    pub units: u64,
+    /// Uses of a name looked at for a unit expanded.
+    pub uses: u64,
 }
 
 /// A use of a name: the unit that holds it and what it can be a use of.
@@ -422,6 +429,7 @@ impl Side {
             blob_of,
             base: Vec::new(),
             file_of: Vec::new(),
+            file_class: Vec::new(),
             hashes: Vec::new(),
             by_name: Vec::new(),
             definers: Vec::new(),
@@ -736,6 +744,19 @@ impl Side {
             }
             packages.push(self.proc_macro_package(file as u32).unwrap_or(NONE));
         }
+        let mut keys: Vec<(u32, &[u64], u32)> = (0..files)
+            .map(|f| (packages[f], &crates[f * w..f * w + w], f as u32))
+            .collect();
+        keys.sort_unstable();
+        let mut class = vec![0; files];
+        let mut n = 0;
+        for (k, key) in keys.iter().enumerate() {
+            if k > 0 && (key.0, key.1) != (keys[k - 1].0, keys[k - 1].1) {
+                n += 1;
+            }
+            class[key.2 as usize] = n;
+        }
+        self.file_class = class;
         (self.file_sees, self.file_calls, self.file_crates) = (sees, calls, crates);
         self.words = w;
         self.file_macro_package = packages;
@@ -1082,9 +1103,9 @@ struct Walk<'a> {
     side: &'a Side,
     t: Tables,
     out: Reached,
-    /// For each [`Tables::uses`], the indices of its uses with no exact answer whose unit
-    /// this walk had not reached when it last looked, in order; None before it looks.
-    pending: Vec<Option<Vec<u32>>>,
+    /// For each [`Tables::uses`], its uses with no exact answer whose unit this walk had
+    /// not reached when it last looked; None before it looks.
+    pending: Vec<Option<Pending>>,
 }
 
 /// The unit that a walk expands, as [`Walk::step`] needs it.
@@ -1105,21 +1126,99 @@ struct Uses {
     occs: Vec<Occ>,
     /// `(target unit, index into occs)` of the exact uses, sorted.
     exact: Vec<(u32, u32)>,
-    /// Indices into occs of the uses with no exact answer.
+    /// Indices into occs of the uses with no exact answer, in order.
     wild: Vec<u32>,
+    /// The runs of `wild` whose units are in one file, in order.
+    runs: Vec<Run>,
+    /// `(class of a file, index into [`Tables::seen`])`: the runs whose uses can be uses of a
+    /// unit of a file of the class ([`Side::file_class`]), for the classes that walks asked,
+    /// sorted.
+    seen_by: Vec<(u32, u32)>,
+}
+
+/// What expanding a unit asks of the uses of one spelling of its names.
+#[derive(Clone, Copy)]
+struct Ask {
+    /// The index into [`Tables::uses`].
+    uses: u32,
+    /// The spelling is of the unit's own name, not one that the unit may declare.
+    own: bool,
+    /// The range of [`Uses::exact`] whose target is the unit.
+    exact: (u32, u32),
+    /// The index into [`Tables::seen`] of the runs that can name the unit.
+    seen: u32,
+}
+
+/// Uses with no exact answer whose units are in one file.
+#[derive(Clone, Copy)]
+struct Run {
+    file: u32,
+    /// The range of [`Uses::wild`].
+    start: u32,
+    end: u32,
+    /// A unit of the run is an exported macro, which expands in the crates that call it: a
+    /// use of the run can be one of a unit of any file.
+    anywhere: bool,
+}
+
+/// What a walk has left of the uses with no exact answer of a name: those of each run whose
+/// unit it had not reached when it last looked are first in the run's range of `wild`.
+#[derive(Clone)]
+struct Pending {
+    /// [`Uses::wild`], reordered within each run.
+    wild: Vec<u32>,
+    /// For each run, how many of its uses are left.
+    left: Vec<u32>,
 }
 
 impl Uses {
-    fn new(occs: Vec<Occ>) -> Uses {
-        let (mut exact, mut wild) = (Vec::new(), Vec::new());
+    fn new(side: &Side, occs: Vec<Occ>) -> Uses {
+        let (mut exact, mut wild, mut runs) = (Vec::new(), Vec::new(), Vec::<Run>::new());
         for (i, o) in occs.iter().enumerate() {
-            match o.target {
-                Target::Unit(t) => exact.push((t, i as u32)),
-                _ => wild.push(i as u32),
+            if let Target::Unit(t) = o.target {
+                exact.push((t, i as u32));
+                continue;
+            }
+            let file = side.place(o.pred).0;
+            let anywhere = side.unit(o.pred).flags & marks::EXPORTED_MACRO != 0;
+            let at = wild.len() as u32;
+            wild.push(i as u32);
+            match runs.last_mut() {
+                Some(r) if r.file == file => {
+                    r.end = at + 1;
+                    r.anywhere |= anywhere;
+                }
+                _ => runs.push(Run {
+                    file,
+                    start: at,
+                    end: at + 1,
+                    anywhere,
+                }),
             }
         }
         exact.sort_unstable();
-        Uses { occs, exact, wild }
+        Uses {
+            occs,
+            exact,
+            wild,
+            runs,
+            seen_by: Vec::new(),
+        }
+    }
+
+    /// The index into `seen` of the runs whose uses can be uses of a unit of `file`.
+    fn seen_by(&mut self, side: &Side, file: u32, seen: &mut Vec<Vec<u32>>) -> u32 {
+        let class = side.file_class[file as usize];
+        let j = self.seen_by.partition_point(|s| s.0 < class);
+        if let Some(s) = self.seen_by.get(j).filter(|s| s.0 == class) {
+            return s.1;
+        }
+        let runs = self.runs.iter().enumerate();
+        let runs = runs.filter(|(_, r)| r.anywhere || side.can_name(r.file, file));
+        seen.push(runs.map(|(i, _)| i as u32).collect());
+        let k = seen.len() as u32 - 1;
+        self.seen_by.insert(j, (class, k));
+        k
     }
 }
 
@@ -1134,6 +1233,11 @@ struct Tables {
     /// `(hash of a name, index into uses)` of each name that was asked, sorted.
     occs: Vec<(u64, u32)>,
     uses: Vec<Uses>,
+    /// Lists of runs of [`Uses::runs`]: those that can name a class of files.
+    seen: Vec<Vec<u32>>,
+    /// For each unit, the range of `asks` that expanding it asks; `(NONE, 0)` until asked.
+    plans: Vec<(u32, u32)>,
+    asks: Vec<Ask>,
     /// The foreign items, once asked.
     foreign: Option<Vec<u32>>,
     /// `(package, units)`: the expansion sites of each procedural macro package that was
@@ -1154,6 +1258,7 @@ impl<'a> Walk<'a> {
             t = Tables {
                 site_at: vec![None; files],
                 by_at: vec![None; files],
+                plans: vec![(NONE, 0); units],
                 ..Tables::default()
             };
         }
@@ -1305,7 +1410,7 @@ impl<'a> Walk<'a> {
             }
         }
         let id = self.t.uses.len();
-        self.t.uses.push(Uses::new(list));
+        self.t.uses.push(Uses::new(side, list));
         self.t.occs.insert(i, (name, id as u32));
         id
     }
@@ -1505,9 +1610,12 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// Every unit that reaches `unit` in one step, each with the step.
-    fn preds(&mut self, unit: u32, out: &mut Vec<(u32, Step, bool)>) {
-        out.clear();
+    /// The range of [`Tables::asks`] that expanding `unit` asks.
+    fn plan(&mut self, unit: u32) -> (usize, usize) {
+        let (start, len) = self.t.plans[unit as usize];
+        if start != NONE {
+            return (start as usize, (start + len) as usize);
+        }
         let side = self.side;
         let (file, local) = side.place(unit);
         let m = side.marks(file);
@@ -1542,51 +1650,90 @@ impl<'a> Walk<'a> {
             a.1 |= b.1;
             a.0 == b.0
         });
+        let start = self.t.asks.len();
+        for (name, own) in names {
+            for spelling in side.spellings(name) {
+                let i = self.occs(spelling);
+                let t = &mut self.t;
+                let seen = t.uses[i].seen_by(side, file, &mut t.seen);
+                let exact = &t.uses[i].exact;
+                let from = exact.partition_point(|e| e.0 < unit);
+                let to = from + exact[from..].iter().take_while(|e| e.0 == unit).count();
+                t.asks.push(Ask {
+                    uses: i as u32,
+                    own,
+                    exact: (from as u32, to as u32),
+                    seen,
+                });
+            }
+        }
+        let end = self.t.asks.len();
+        self.t.plans[unit as usize] = (start as u32, (end - start) as u32);
+        (start, end)
+    }
+
+    /// Every unit that reaches `unit` in one step, each with the step.
+    fn preds(&mut self, unit: u32, out: &mut Vec<(u32, Step, bool)>) {
+        out.clear();
+        let side = self.side;
+        let (file, local) = side.place(unit);
+        let m = side.marks(file);
+        let u = m.units[local as usize];
+        let (from, to) = self.plan(unit);
         // What a step from this unit can give its unit: [`Walk::run`] takes it only if it
         // is more than that unit has.
         let at_most = self.out.level[unit as usize];
         let in_crate = side.crates_of(file).next().is_some();
-        for (name, own) in names {
+        for a in from..to {
+            let ask = self.t.asks[a];
+            let i = ask.uses as usize;
             let x = Expanding {
                 unit,
                 file,
-                own,
+                own: ask.own,
                 at_most,
                 in_crate,
             };
-            for spelling in side.spellings(name) {
-                let i = self.occs(spelling);
-                if self.pending.len() <= i {
-                    self.pending.resize(i + 1, None);
-                }
-                let uses = &self.t.uses[i];
-                let from = uses.exact.partition_point(|e| e.0 < unit);
-                let mine = uses.exact[from..].iter().take_while(|e| e.0 == unit);
-                let mine: Vec<u32> = mine.map(|e| e.1).collect();
-                let mut pending = self.pending[i].take().unwrap_or_else(|| uses.wild.clone());
-                // The exact uses of this unit and the pending ones in the order of the uses,
-                // dropping the pending uses whose unit is reached: the others cannot step to
-                // it.
-                let (mut next, mut keep) = (0, 0);
-                for p in 0..pending.len() {
-                    let k = pending[p];
-                    while next < mine.len() && mine[next] < k {
-                        self.step(i, mine[next], &x, out);
+            if self.pending.len() <= i {
+                self.pending.resize(i + 1, None);
+            }
+            let uses = &self.t.uses[i];
+            let mut pending = self.pending[i].take().unwrap_or_else(|| Pending {
+                wild: uses.wild.clone(),
+                left: uses.runs.iter().map(|r| r.end - r.start).collect(),
+            });
+            // The exact uses of this unit and the pending uses of the runs that can name it,
+            // in the order of the uses, dropping those whose unit is reached: the others
+            // cannot step to it.
+            let (mut next, end) = (ask.exact.0 as usize, ask.exact.1 as usize);
+            self.out.counters.uses += (end - next) as u64;
+            for n in 0..self.t.seen[ask.seen as usize].len() {
+                let r = self.t.seen[ask.seen as usize][n] as usize;
+                let start = self.t.uses[i].runs[r].start as usize;
+                let left = pending.left[r] as usize;
+                self.out.counters.uses += left as u64;
+                let mut keep = start;
+                for p in start..start + left {
+                    let k = pending.wild[p];
+                    while next < end && self.t.uses[i].exact[next].1 < k {
+                        self.step(i, self.t.uses[i].exact[next].1, &x, out);
                         next += 1;
                     }
-                    if self.out.level[self.t.uses[i].occs[k as usize].pred as usize] != Level::No {
+                    let pred = self.t.uses[i].occs[k as usize].pred;
+                    if self.out.level[pred as usize] != Level::No {
                         continue;
                     }
-                    pending[keep] = k;
+                    pending.wild[keep] = k;
                     keep += 1;
                     self.step(i, k, &x, out);
                 }
-                for &k in &mine[next..] {
-                    self.step(i, k, &x, out);
-                }
-                pending.truncate(keep);
-                self.pending[i] = Some(pending);
+                pending.left[r] = (keep - start) as u32;
             }
+            while next < end {
+                self.step(i, self.t.uses[i].exact[next].1, &x, out);
+                next += 1;
+            }
+            self.pending[i] = Some(pending);
         }
         // A file in no crate is compiled or read by the units that name it.
         if side.crates_of(file).next().is_none() {
@@ -1661,6 +1808,7 @@ impl<'a> Walk<'a> {
         while head < queue.len() {
             let unit = queue[head];
             head += 1;
+            self.out.counters.units += 1;
             let level = self.out.level[unit as usize];
             self.preds(unit, &mut preds);
             for &(pred, step, exact) in &preds {
