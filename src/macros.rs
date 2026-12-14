@@ -21,7 +21,7 @@
 //! expanded in it, round by round, and its surface by the key of its last round. A warm run
 //! reads them; a run that misses one reads every text again.
 
-use std::io;
+use std::{collections::BTreeMap, io};
 
 use ra_ap_syntax::{
     AstNode, SourceFile, SyntaxKind, SyntaxNode, TextRange,
@@ -31,7 +31,7 @@ use ra_ap_syntax::{
 use crate::{
     api,
     expand::{Code, MacroRules},
-    facts::{self, CFG, CallKind, Facts, Mark, MarkKind, NONE, Origins},
+    facts::{self, CFG, CallKind, Facts, MarkKind, NONE, Origins},
     nesting::{MAX_NESTING, nesting},
     outline::{EDITION, MacroUse, checked_text, line_starts, on_parse_stacks},
     resolve::Laid,
@@ -46,13 +46,24 @@ const MAX_ROUNDS: u32 = 8;
 /// is 128 for the whole chain.
 const MAX_DEPTH: u32 = 64;
 
-/// A call to expand: the file and [`Mark`] of the call, and of the `macro_rules!`.
+/// A call to expand: the file and [`Mark`] of the call, and of the `macro_rules!`; and the
+/// [`Decided::scopes`] entry of the other macros that a call written by its expansion names
+/// for certain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Decision {
     pub file: u32,
     pub call: u32,
     pub def_file: u32,
     pub def: u32,
+    pub scope: u32,
+}
+
+/// The calls of a round, by file, and the scopes that they name, each a sorted list of the
+/// `(file, mark)` of `macro_rules!`, one per name.
+#[derive(Default)]
+struct Decided {
+    calls: Vec<Decision>,
+    scopes: Vec<Vec<(u32, u32)>>,
 }
 
 /// A file whose calls were expanded, and the key of its facts and surface in the store.
@@ -96,6 +107,8 @@ struct Walk<'a> {
     krate: u32,
     /// For each file walked, the calls that it decided.
     out: Vec<(u32, Vec<Decision>)>,
+    /// The scopes of all walks, each once, with its index.
+    scopes: &'a mut BTreeMap<Vec<(u32, u32)>, u32>,
 }
 
 impl<'a> Walk<'a> {
@@ -178,12 +191,15 @@ impl<'a> Walk<'a> {
                     promote(&mut stack, left.into_iter(), used, cfg, file, mark.scope);
                 }
                 MarkKind::Call(_) => {
-                    if let Some((def_file, def)) = self.lookup(&stack, file, mark) {
+                    let name = facts.name(mark.item);
+                    if let Some((def_file, def)) = self.lookup(&stack, file, mark.scope, name) {
+                        let scope = self.scope(&stack, file, mark.scope);
                         decided.push(Decision {
                             file,
                             call: i,
                             def_file,
                             def,
+                            scope,
                         });
                     }
                 }
@@ -197,8 +213,7 @@ impl<'a> Walk<'a> {
     /// The `macro_rules!` that a call names for certain: the last one of its name in scope,
     /// unless a module with unknown macros comes after it, or it has a `cfg` and another one
     /// is in scope before it.
-    fn lookup(&self, stack: &[Entry], file: u32, mark: &Mark) -> Option<(u32, u32)> {
-        let name = self.laid.loaded.facts(file).name(mark.item);
+    fn lookup(&self, stack: &[Entry], file: u32, scope: u32, name: &str) -> Option<(u32, u32)> {
         // rustc compares names in Unicode normal form C: two names that are not ASCII may be
         // one.
         let may_be =
@@ -206,12 +221,31 @@ impl<'a> Walk<'a> {
         let mut found = stack
             .iter()
             .rev()
-            .filter(|e| self.visible(e, file, mark.scope) && may_be(e));
+            .filter(|e| self.visible(e, file, scope) && may_be(e));
         let last = found.next()?;
         if last.mark == NONE || last.name != name || (last.cfg && found.next().is_some()) {
             return None;
         }
         Some((last.def_file, last.mark))
+    }
+}
+
+impl Walk<'_> {
+    /// The index of the scope at `scope` of `file`: each name in scope with the macro that it
+    /// names for certain there.
+    fn scope(&mut self, stack: &[Entry], file: u32, scope: u32) -> u32 {
+        let mut names: Vec<&str> = (stack.iter())
+            .filter(|e| e.mark != NONE && self.visible(e, file, scope))
+            .map(|e| e.name)
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        let mut defs: Vec<(u32, u32)> = (names.into_iter())
+            .filter_map(|n| self.lookup(stack, file, scope, n))
+            .collect();
+        defs.sort_unstable();
+        let next = self.scopes.len() as u32;
+        *self.scopes.entry(defs).or_insert(next)
     }
 }
 
@@ -269,8 +303,9 @@ impl Laid {
 
     /// The calls to expand, by file. A file that two crates walk with other answers expands
     /// none.
-    fn decide(&self) -> Vec<Decision> {
+    fn decide(&self) -> Decided {
         let mut walked = Vec::new();
+        let mut scopes = BTreeMap::new();
         for krate in 0..self.roots.len() as u32 {
             let root = self.roots[krate as usize];
             if root == NONE || self.loaded.layout.crates[krate as usize].legacy {
@@ -280,18 +315,47 @@ impl Laid {
                 laid: self,
                 krate,
                 out: Vec::new(),
+                scopes: &mut scopes,
             };
             walk.file(root, Vec::new());
             walked.extend(walk.out);
         }
         walked.sort();
-        let mut out = Vec::new();
+        let mut walks = vec![Vec::new(); scopes.len()];
+        for (defs, i) in scopes {
+            walks[i as usize] = defs;
+        }
+        // The macros that a call written by an expansion names, where each crate names the
+        // same one.
+        let mut scopes = BTreeMap::new();
+        let mut calls = Vec::new();
+        let target = |d: &Decision| (d.call, d.def_file, d.def);
         for same in walked.chunk_by(|a, b| a.0 == b.0) {
-            if same.iter().all(|w| w.1 == same[0].1) {
-                out.extend_from_slice(&same[0].1);
+            let first = &same[0].1;
+            let agree =
+                |w: &(u32, Vec<Decision>)| w.1.iter().map(target).eq(first.iter().map(target));
+            if !same.iter().all(agree) {
+                continue;
+            }
+            for (i, d) in first.iter().enumerate() {
+                let mut scope = walks[d.scope as usize].clone();
+                for w in &same[1..] {
+                    let other = &walks[w.1[i].scope as usize];
+                    scope.retain(|s| other.binary_search(s).is_ok());
+                }
+                let next = scopes.len() as u32;
+                let scope = *scopes.entry(scope).or_insert(next);
+                calls.push(Decision { scope, ..*d });
             }
         }
-        out
+        let mut by_index = vec![Vec::new(); scopes.len()];
+        for (defs, i) in scopes {
+            by_index[i as usize] = defs;
+        }
+        Decided {
+            calls,
+            scopes: by_index,
+        }
     }
 
     /// Expands, round by round, the calls that [`Laid::decide`] gives, and lays the module
@@ -322,23 +386,36 @@ impl Laid {
     ) -> io::Result<Result<Laid, Laid>> {
         let mut keys: Vec<String> = self.loaded.files.iter().map(|f| f.blob.clone()).collect();
         for _ in 0..MAX_ROUNDS {
-            let decided = self.decide();
+            let Decided {
+                calls: decided,
+                scopes,
+            } = self.decide();
             if decided.is_empty() {
                 break;
             }
-            ix.macro_stats.rounds += 1;
             let mut jobs: Vec<(u32, String, &[Decision])> = Vec::new();
             for calls in decided.chunk_by(|a, b| a.file == b.file) {
                 let file = calls[0].file;
                 let mut h = blake3::Hasher::new();
-                h.update(b"nanoanalyzer macros 1\0");
+                h.update(b"nanoanalyzer macros 2\0");
                 h.update(keys[file as usize].as_bytes());
+                let def = |h: &mut blake3::Hasher, (file, def): (u32, u32)| {
+                    h.update(keys[file as usize].as_bytes());
+                    h.update(
+                        &self.loaded.facts(file).marks[def as usize]
+                            .start
+                            .to_le_bytes(),
+                    );
+                };
                 for d in calls {
                     let facts = self.loaded.facts(file);
-                    let def = &self.loaded.facts(d.def_file).marks[d.def as usize];
                     h.update(&facts.marks[d.call as usize].start.to_le_bytes());
-                    h.update(keys[d.def_file as usize].as_bytes());
-                    h.update(&def.start.to_le_bytes());
+                    def(&mut h, (d.def_file, d.def));
+                    let scope = &scopes[d.scope as usize];
+                    h.update(&(scope.len() as u32).to_le_bytes());
+                    for &s in scope {
+                        def(&mut h, s);
+                    }
                 }
                 jobs.push((file, hex(h.finalize().as_bytes()), calls));
             }
@@ -358,12 +435,14 @@ impl Laid {
                 Some(texts) => {
                     let need: Vec<u32> = (jobs.iter())
                         .flat_map(|(file, _, calls)| {
-                            std::iter::once(*file).chain(calls.iter().map(|d| d.def_file))
+                            let scoped = calls.iter().flat_map(|d| &scopes[d.scope as usize]);
+                            (std::iter::once(*file).chain(calls.iter().map(|d| d.def_file)))
+                                .chain(scoped.map(|s| s.0))
                         })
                         .collect();
                     self.load(ix, texts, &need)?;
                     let done = on_parse_stacks(&jobs, |(file, _, calls)| {
-                        splice(&self, texts, *file, calls)
+                        splice(&self, texts, &scopes, *file, calls)
                     })?;
                     for ((file, key, _), (done, work)) in jobs.iter().zip(done) {
                         let stats = &mut ix.macro_stats;
@@ -382,6 +461,7 @@ impl Laid {
                     }
                 }
             }
+            ix.macro_stats.rounds += 1;
             for (file, key, facts) in read {
                 let loaded = &mut self.loaded;
                 keys[file as usize] = key.clone();
@@ -583,6 +663,95 @@ fn in_context(code: &Code, kind: CallKind) -> (String, u32) {
     (format!("{head}{}{tail}", code.text), head.len() as u32)
 }
 
+/// `code`, an expansion of the macro `name` by `rules`, as it goes in place of its call: its
+/// calls of `name` expanded by [`inner`], checked by [`fits`], then the calls that it writes of
+/// the other macros of `table` expanded the same way by [`nest`]. `None` if it does not fit.
+fn finish(
+    table: &[&Named],
+    (name, rules): &Named,
+    code: Code,
+    kind: CallKind,
+    depth: u32,
+    parsed: &mut u64,
+) -> Option<Code> {
+    let code = inner(rules, name, code, kind, depth, parsed);
+    fits(&code, kind, parsed)?;
+    Some(nest(table, code, kind, depth, parsed))
+}
+
+/// `code` with the calls in it of the macros of `table` expanded by [`finish`], as the next
+/// round would expand them: their textual scope is that of the call that wrote `code`, unless
+/// `code` defines a macro or has a module or an `extern crate`, which may bring macros. A call
+/// that does not expand stays, for the next round.
+fn nest(table: &[&Named], code: Code, kind: CallKind, depth: u32, parsed: &mut u64) -> Code {
+    if depth >= MAX_DEPTH || !table.iter().any(|n| may_call(&code.text, &n.0)) {
+        return code;
+    }
+    let (text, head) = in_context(&code, kind);
+    *parsed += text.len() as u64;
+    let root = SourceFile::parse(&text, EDITION).tree().syntax().clone();
+    let opaque = |k: SyntaxKind| {
+        matches!(
+            k,
+            SyntaxKind::MACRO_RULES | SyntaxKind::MODULE | SyntaxKind::EXTERN_CRATE
+        )
+    };
+    if root.descendants().any(|n| opaque(n.kind())) {
+        return code;
+    }
+    let mut pieces = Vec::new();
+    for call in root.descendants() {
+        let Some((kind, called)) = facts::lone_call(&call) else {
+            continue;
+        };
+        let Some(named) = table.iter().find(|n| n.0 == called).copied() else {
+            continue;
+        };
+        let range = call.text_range();
+        let args = ast::MacroCall::cast(call).and_then(|c| c.token_tree());
+        let Some(mut got) = args.and_then(|a| named.1.expand_code(a.syntax())) else {
+            continue;
+        };
+        for o in &mut got.origins {
+            o.1 -= head;
+        }
+        if let Some(got) = finish(table, named, got, kind, depth + 1, parsed) {
+            let (start, end) = (
+                u32::from(range.start()) - head,
+                u32::from(range.end()) - head,
+            );
+            pieces.push(Piece::new(start, end, got, kind));
+        }
+    }
+    spliced(code, &pieces)
+}
+
+/// `code` with each piece in place of its call.
+fn spliced(code: Code, pieces: &[Piece]) -> Code {
+    if pieces.is_empty() {
+        return code;
+    }
+    let runs = code
+        .origins
+        .iter()
+        .map(|&(off, at, len)| (off, len, at))
+        .collect();
+    let host = Text {
+        text: code.text,
+        origins: Some(Origins { runs }),
+        lines: Vec::new(),
+    };
+    let out = build(&host, pieces);
+    let runs = out.origins.expect("built").runs;
+    Code {
+        text: out.text,
+        origins: runs
+            .into_iter()
+            .map(|(off, len, at)| (off, at, len))
+            .collect(),
+    }
+}
+
 /// `code` with the calls of macro `name` in it expanded in place by `rules`, as rustc expands
 /// a macro that calls itself: the call is in the textual scope of the first, unless the
 /// expansion defines a macro of that name. A call that does not expand stays.
@@ -594,7 +763,7 @@ fn inner(
     depth: u32,
     parsed: &mut u64,
 ) -> Code {
-    if depth >= MAX_DEPTH || !calls(&code.text, name) {
+    if depth >= MAX_DEPTH || !may_call(&code.text, name) {
         return code;
     }
     let (text, head) = in_context(&code, kind);
@@ -630,32 +799,11 @@ fn inner(
             pieces.push(Piece::new(start, end, got, kind));
         }
     }
-    if pieces.is_empty() {
-        return code;
-    }
-    let runs = code
-        .origins
-        .iter()
-        .map(|&(off, at, len)| (off, len, at))
-        .collect();
-    let host = Text {
-        text: code.text,
-        origins: Some(Origins { runs }),
-        lines: Vec::new(),
-    };
-    let out = build(&host, &pieces);
-    let runs = out.origins.expect("built").runs;
-    Code {
-        text: out.text,
-        origins: runs
-            .into_iter()
-            .map(|(off, len, at)| (off, at, len))
-            .collect(),
-    }
+    spliced(code, &pieces)
 }
 
 /// Whether `text` may call the macro `name`: it has the word `name` with a `!` after it.
-fn calls(text: &str, name: &str) -> bool {
+fn may_call(text: &str, name: &str) -> bool {
     let word = |c: char| c.is_alphanumeric() || c == '_';
     text.match_indices(name).any(|(at, _)| {
         !text[..at].ends_with(word) && text[at + name.len()..].trim_start().starts_with('!')
@@ -741,26 +889,37 @@ pub struct MacroStats {
     pub written_bytes: u64,
 }
 
+/// The text of the `macro_rules!` of mark `def` of `file`.
+fn def_text<'a>(
+    laid: &Laid,
+    texts: &'a [Option<Text>],
+    (file, def): (u32, u32),
+) -> Option<&'a str> {
+    let m = &laid.loaded.facts(file).marks[def as usize];
+    Some(&texts[file as usize].as_ref()?.text[m.start as usize..m.end as usize])
+}
+
+/// The name of the `macro_rules!` of mark `def` of `file`.
+fn def_name(laid: &Laid, (file, def): (u32, u32)) -> &str {
+    let facts = laid.loaded.facts(file);
+    facts.name(facts.defs[facts.marks[def as usize].item as usize].name)
+}
+
 /// The name and rules of the `macro_rules!` of mark `def` of `file`, read from its text alone.
 fn read_rules(
     laid: &Laid,
     texts: &[Option<Text>],
-    (file, def): (u32, u32),
+    key: (u32, u32),
     parsed: &mut u64,
 ) -> Option<Named> {
-    let facts = laid.loaded.facts(file);
-    let m = &facts.marks[def as usize];
-    let text = &texts[file as usize].as_ref()?.text[m.start as usize..m.end as usize];
+    let text = def_text(laid, texts, key)?;
     *parsed += text.len() as u64;
     let tree = SourceFile::parse(text, EDITION).tree();
-    let rules = node_at(tree.syntax(), 0, m.end - m.start, SyntaxKind::MACRO_RULES)
+    let rules = node_at(tree.syntax(), 0, text.len() as u32, SyntaxKind::MACRO_RULES)
         .and_then(ast::MacroRules::cast)?
         .token_tree()
         .and_then(|t| MacroRules::parse(t.syntax()))?;
-    Some((
-        facts.name(facts.defs[m.item as usize].name).to_string(),
-        rules,
-    ))
+    Some((def_name(laid, key).to_string(), rules))
 }
 
 /// What [`splice`] did: calls expanded and bytes parsed.
@@ -775,6 +934,7 @@ struct Work {
 fn splice(
     laid: &Laid,
     texts: &[Option<Text>],
+    scopes: &[Vec<(u32, u32)>],
     file: u32,
     calls: &[Decision],
 ) -> (Option<(Text, Facts)>, Work) {
@@ -797,18 +957,34 @@ fn splice(
             // Inside the arguments of a call that expands: the next round sees it again.
             continue;
         }
-        let key = (d.def_file, d.def);
-        let i = match rules.iter().position(|r| r.0 == key) {
-            Some(i) => i,
-            None => {
-                rules.push((key, read_rules(laid, texts, key, &mut work.parsed)));
-                rules.len() - 1
-            }
-        };
-        let named = rules[i].1.as_ref();
         // The call alone: its tokens are the same wherever it is.
         let call = &host.text[mark.start as usize..mark.end as usize];
-        let code = named.and_then(|(name, r)| {
+        let own = (d.def_file, d.def);
+        let mut table = vec![own];
+        // The other macros in scope that a call written by the expansion may name: a name with
+        // `!` after it in the call or in the rules of a macro of the table.
+        let mut grew = true;
+        while grew {
+            grew = false;
+            for &key in &scopes[d.scope as usize] {
+                let name = def_name(laid, key);
+                let named =
+                    |k: &(u32, u32)| def_text(laid, texts, *k).is_some_and(|t| may_call(t, name));
+                if !table.contains(&key) && (may_call(call, name) || table.iter().any(named)) {
+                    table.push(key);
+                    grew = true;
+                }
+            }
+        }
+        for &key in &table {
+            if !rules.iter().any(|r| r.0 == key) {
+                rules.push((key, read_rules(laid, texts, key, &mut work.parsed)));
+            }
+        }
+        let rules_of =
+            |key: (u32, u32)| rules.iter().find(|r| r.0 == key).and_then(|r| r.1.as_ref());
+        let table: Vec<&Named> = table.iter().filter_map(|&k| rules_of(k)).collect();
+        let code = rules_of(own).and_then(|named| {
             work.parsed += call.len() as u64;
             let tree = SourceFile::parse(call, EDITION).tree();
             let args = node_at(
@@ -819,13 +995,13 @@ fn splice(
             )
             .and_then(ast::MacroCall::cast)?
             .token_tree()?;
-            let mut code = r.expand_code(args.syntax())?;
+            let mut code = named.1.expand_code(args.syntax())?;
             for o in &mut code.origins {
                 o.1 += mark.start;
             }
-            Some(inner(r, name, code, kind, 0, &mut work.parsed))
+            finish(&table, named, code, kind, 0, &mut work.parsed)
         });
-        match code.filter(|code| fits(code, kind, &mut work.parsed).is_some()) {
+        match code {
             Some(code) => done.push(Piece::new(mark.start, mark.end, code, kind)),
             None => failed.push(mark.start),
         }
