@@ -47,6 +47,14 @@ class Score(unittest.TestCase):
             test = "axum::axum$tests::check_with_nest_service"
             self.assertEqual(compare.mutants.test_file(root, test), "axum/src/lib.rs")
 
+    def test_axum_nest_variant_can_come_from_a_macro_argument(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "axum/src").mkdir(parents=True)
+            (root / "axum/src/lib.rs").write_text("nested_route_test!(nest_1, ...);")
+            test = "axum::axum$nest_1_with_nest_service"
+            self.assertEqual(compare.mutants.test_file(root, test), "axum/src/lib.rs")
+
     def test_macro_test_and_inline_module(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
