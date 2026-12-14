@@ -1064,6 +1064,14 @@ impl Session {
         if let Some(n) = rename_candidates {
             eprintln!("counters: rename candidates held {n}");
         }
+        let m = ix.macro_stats;
+        if m != Default::default() {
+            eprintln!(
+                "counters (macros): rounds {}, files expanded {}, calls expanded {}, bytes \
+                 parsed {}, records read {}, written {} ({} bytes)",
+                m.rounds, m.files, m.calls, m.parsed, m.read, m.written, m.written_bytes
+            );
+        }
         let w = ix.source.walk_stats();
         if w != Default::default() {
             // Totals of the session: the walk keeps what it read across requests.
