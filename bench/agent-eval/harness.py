@@ -310,7 +310,7 @@ def events_summary(path, repo):
             s["mcp_tools"][tool] = s["mcp_tools"].get(tool, 0) + 1
             res = it.get("result") or {}
             s["mcp_bytes"] += sum(len(c.get("text", "")) for c in res.get("content", []) or [])
-            if it.get("error") or res.get("isError"):
+            if it.get("error") or res.get("isError") or it.get("status") == "failed":
                 s["mcp_errors"] += 1
         elif ty == "file_change":
             s["patches"] += 1
@@ -381,8 +381,9 @@ def one_run(t, kind, arm, rep, slot, out_dir):
     na_commit = open(NA + ".commit").read().strip() if os.path.exists(NA + ".commit") else None
     with open(os.path.join(rd, "log", "prompt.txt"), "w") as f:
         f.write(p)
+    # CARGO_BUILD_JOBS also bounds an agent that calls the real cargo past the shim.
     env = dict(os.environ, PATH=f"{SHIM}:{os.environ['PATH']}", CARGO_HOME=os.path.join(S, "cargo-home"),
-               CARGO_NET_OFFLINE="true", EVAL_CARGO_LOG=os.path.join(rd, "log", "cargo.tsv"))
+               CARGO_NET_OFFLINE="true", CARGO_BUILD_JOBS="6", EVAL_CARGO_LOG=os.path.join(rd, "log", "cargo.tsv"))
     env.pop("CARGO_TARGET_DIR", None)
     events = os.path.join(rd, "log", "events.jsonl")
     t0 = time.time()

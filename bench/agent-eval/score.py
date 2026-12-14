@@ -169,7 +169,7 @@ def main():
         if args.save:
             with open(RESULTS, "w") as f:
                 for r in recs:
-                    f.write(json.dumps(r, sort_keys=True) + "\n")
+                    f.write(json.dumps(r, sort_keys=True).replace(os.path.expanduser("~"), "~") + "\n")
     else:
         recs = [json.loads(line) for line in open(RESULTS)]
     summary = summarize(recs, all_tasks)
