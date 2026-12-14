@@ -20,6 +20,8 @@ implementing type inference or a second macro expander to improve one more bench
 
 ## What a build can prove
 
+Deferred: nanorust is not changed for nanoanalyzer, so this section is a record, not a plan.
+
 Try a narrow nanorust export from CI builds that already run. Start with one workspace.
 Record the build inputs, test roots, function identities, content hashes, source spans
 and resolved calls between concrete instances. Separate identity from content so two
