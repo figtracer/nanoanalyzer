@@ -2,29 +2,40 @@
  "axum": {
   "callee_recall/2000": 0.7238,
   "callee_recall/8000": 0.7238,
+  "callee_recall/brief": 0.4571,
   "caller_recall/2000": 0.777,
   "caller_recall/8000": 0.8199,
+  "caller_recall/brief": 0.6763,
   "failing_listed/2000": 0.246,
   "failing_listed/8000": 0.6736,
+  "failing_listed/brief": 0.031,
   "target_found/2000": 1.0,
-  "target_found/8000": 1.0
+  "target_found/8000": 1.0,
+  "target_found/brief": 0.9667
  },
  "ripgrep": {
   "callee_recall/2000": 0.9957,
   "callee_recall/8000": 0.9957,
+  "callee_recall/brief": 0.7785,
   "caller_recall/2000": 0.8528,
   "caller_recall/8000": 0.8528,
+  "caller_recall/brief": 0.8011,
   "failing_listed/2000": 0.4189,
   "failing_listed/8000": 0.5636,
+  "failing_listed/brief": 0.0175,
   "target_found/2000": 1.0,
-  "target_found/8000": 1.0
+  "target_found/8000": 1.0,
+  "target_found/brief": 1.0
  },
  "tokio": {
   "callee_recall/2000": 0.678,
   "callee_recall/8000": 0.678,
+  "callee_recall/brief": 0.6212,
   "caller_recall/2000": 0.5667,
   "caller_recall/8000": 0.5667,
+  "caller_recall/brief": 0.5087,
   "target_found/2000": 1.0,
-  "target_found/8000": 1.0
+  "target_found/8000": 1.0,
+  "target_found/brief": 0.9667
  }
 }
