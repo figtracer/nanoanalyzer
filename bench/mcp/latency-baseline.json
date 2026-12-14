@@ -1,0 +1,30 @@
+{
+ "axum/darwin": {
+  "context/first": 111.7,
+  "context/warm_p50": 3.27,
+  "peak_rss_mb": 48,
+  "tests/first": 50.5,
+  "tests/warm_p50": 5.76
+ },
+ "reth-28564/darwin": {
+  "context/first": 868.9,
+  "context/warm_p50": 12.7,
+  "peak_rss_mb": 405,
+  "tests/first": 832.9,
+  "tests/warm_p50": 142.06
+ },
+ "ripgrep/darwin": {
+  "context/first": 84.7,
+  "context/warm_p50": 2.08,
+  "peak_rss_mb": 50,
+  "tests/first": 43.6,
+  "tests/warm_p50": 2.8
+ },
+ "tokio/darwin": {
+  "context/first": 205.0,
+  "context/warm_p50": 1.18,
+  "peak_rss_mb": 134,
+  "tests/first": 197.6,
+  "tests/warm_p50": 10.93
+ }
+}
