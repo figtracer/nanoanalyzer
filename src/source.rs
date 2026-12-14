@@ -8,6 +8,7 @@ use std::{
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
 };
 
+use crate::commitgraph::{Changed, CommitGraph};
 use crate::symtree::{deeper, hex, join};
 
 /// Hex object id of a tree or a blob.
@@ -140,6 +141,9 @@ pub struct LogEntry {
     /// The path's blob in the first parent and in the commit, if it is there.
     pub old: Option<ObjectId>,
     pub new: Option<ObjectId>,
+    /// The first parent and its tree, and the commit's tree.
+    pub parent: Option<(ObjectId, ObjectId)>,
+    pub tree: ObjectId,
 }
 
 /// A commit that [`GitSource::path_log`] read.
@@ -150,8 +154,11 @@ struct Node {
     tree: ObjectId,
     /// The committer's time in seconds, which orders the walk.
     time: i64,
-    date: String,
-    subject: String,
+    /// The `%cs` date and the `%s` subject, once the commit object is read: a commit of the
+    /// commit-graph has none until the log lists it.
+    said: Option<(String, String)>,
+    /// The position in the commit-graph, whose filters may say that a path did not change.
+    pos: Option<u32>,
     /// `(path id, parent index, differs)`: whether the entry at a path, a directory or a
     /// file, differs from that of a parent, as walks learnt it, sorted.
     known: Vec<(u32, u32, bool)>,
@@ -161,7 +168,7 @@ struct Node {
 enum Walked {
     /// No walk yet: `.git/shallow` is not read.
     New,
-    Ready(Graph),
+    Ready(Box<Graph>),
 }
 
 /// The commits and trees that walks read, sorted by id, and the paths that they asked.
@@ -179,6 +186,21 @@ struct Graph {
     blobs: Vec<(ObjectId, u32, Option<ObjectId>)>,
     /// The last [`LOGS`] answers of [`GitSource::path_log`], by `(commit, path id, n)`.
     logs: Vec<((ObjectId, u32, usize), Vec<LogEntry>)>,
+    /// The repository's commit-graph, if it has one that git would read.
+    commit_graph: Option<CommitGraph>,
+    pub stats: WalkStats,
+}
+
+/// What history walks read, for `--stats`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WalkStats {
+    /// Commits read from the commit-graph, and as objects.
+    pub graph_commits: u64,
+    pub object_commits: u64,
+    /// First-parent checks that a changed-path filter answered, so that no tree was read,
+    /// and those it could not.
+    pub filter_no: u64,
+    pub filter_maybe: u64,
 }
 
 /// The answers of [`GitSource::path_log`] that a [`Graph`] keeps.
@@ -484,7 +506,7 @@ impl GitSource {
     /// follows them all. A change of mode alone is not a change here.
     pub fn path_log(&mut self, commit: &str, path: &str, n: usize) -> io::Result<Vec<LogEntry>> {
         if let Walked::New = self.walked {
-            self.walked = Walked::Ready(Graph {
+            self.walked = Walked::Ready(Box::new(Graph {
                 shallow: self.shallow()?,
                 nodes: Vec::new(),
                 trees: Vec::new(),
@@ -493,7 +515,9 @@ impl GitSource {
                 order: Vec::new(),
                 blobs: Vec::new(),
                 logs: Vec::new(),
-            });
+                commit_graph: self.commit_graph()?,
+                stats: WalkStats::default(),
+            }));
         }
         let key = (commit.to_string(), self.graph().path_id(path), n);
         let g = self.graph();
@@ -564,18 +588,86 @@ impl GitSource {
                     None => None,
                 };
                 let new = self.graph_blob(&at, path)?;
-                let node = self.node(&at)?;
-                let node = &self.graph().nodes[node];
+                let (date, subject) = self.said(&at)?;
+                let parent = match parents.first() {
+                    Some(p) => {
+                        let k = self.node(p)?;
+                        Some((p.clone(), self.graph().nodes[k].tree.clone()))
+                    }
+                    None => None,
+                };
                 out.push(LogEntry {
-                    date: node.date.clone(),
-                    subject: node.subject.clone(),
+                    date,
+                    subject,
                     commit: at,
                     old,
                     new,
+                    parent,
+                    tree,
                 });
             }
         }
         Ok(out)
+    }
+
+    /// What the walks read so far, if one ran.
+    pub fn walk_stats(&self) -> WalkStats {
+        match &self.walked {
+            Walked::Ready(g) => g.stats,
+            Walked::New => WalkStats::default(),
+        }
+    }
+
+    /// The date and subject of a commit of the graph, its object read if the commit-graph
+    /// gave the rest.
+    fn said(&mut self, id: &str) -> io::Result<(String, String)> {
+        let node = self.node(id)?;
+        if let Some(said) = &self.graph().nodes[node].said {
+            return Ok(said.clone());
+        }
+        let raw = self.object(id, "commit")?;
+        let read = parse_commit(id.to_string(), &raw)?;
+        let said = read.said.expect("read from the object");
+        let node = self.node(id)?;
+        self.graph().nodes[node].said = Some(said.clone());
+        Ok(said)
+    }
+
+    /// The commit-graph, unless git would not read it: in a shallow repository, with replace
+    /// refs or grafts, or with `core.commitGraph` off.
+    fn commit_graph(&self) -> io::Result<Option<CommitGraph>> {
+        let out = git(&self.repo)
+            .args([
+                "rev-parse",
+                "--git-path",
+                "objects",
+                "--git-path",
+                "info/grafts",
+            ])
+            .args(["--git-path", "shallow"])
+            .output()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let paths: Vec<std::path::PathBuf> =
+            text.lines().map(|l| self.repo.join(l.trim())).collect();
+        let [objects, grafts, shallow] = paths.as_slice() else {
+            return Ok(None);
+        };
+        if grafts.exists() || shallow.exists() {
+            return Ok(None);
+        }
+        let config = git(&self.repo)
+            .args(["config", "--bool", "core.commitGraph"])
+            .output()?;
+        if String::from_utf8_lossy(&config.stdout).trim() == "false" {
+            return Ok(None);
+        }
+        let replace = git(&self.repo)
+            .args(["for-each-ref", "--count=1", "--format=x", "refs/replace/"])
+            .output()?;
+        if !replace.stdout.is_empty() {
+            return Ok(None);
+        }
+        Ok(CommitGraph::open(objects))
     }
 
     fn graph(&mut self) -> &mut Graph {
@@ -608,8 +700,31 @@ impl GitSource {
         if g.nodes.get(k).is_some_and(|n| n.id == id) {
             return Ok(k);
         }
-        let raw = self.object(id, "commit")?;
-        let mut node = parse_commit(id.to_string(), &raw)?;
+        let g = self.graph();
+        let from_graph = g.commit_graph.as_ref().and_then(|cg| {
+            let pos = cg.position(id)?;
+            let c = cg.commit(pos)?;
+            Some(Node {
+                id: id.to_string(),
+                parents: c.parents,
+                tree: c.tree,
+                time: c.time,
+                said: None,
+                pos: Some(pos),
+                known: Vec::new(),
+            })
+        });
+        let mut node = match from_graph {
+            Some(node) => {
+                self.graph().stats.graph_commits += 1;
+                node
+            }
+            None => {
+                let raw = self.object(id, "commit")?;
+                self.graph().stats.object_commits += 1;
+                parse_commit(id.to_string(), &raw)?
+            }
+        };
         let g = self.graph();
         if g.shallow.binary_search_by(|s| s.as_str().cmp(id)).is_ok() {
             node.parents.clear();
@@ -639,6 +754,21 @@ impl GitSource {
                 Ok(_) => continue,
                 Err(_) => break,
             }
+        }
+        // The changed-path filter of the first parent: no tree is read if it says no change.
+        if let (0, Some(pos)) = (k, self.graph().nodes[node].pos) {
+            let g = self.graph();
+            let said = g.commit_graph.as_ref().map(|cg| cg.changed(pos, path));
+            if said == Some(Changed::No) {
+                g.stats.filter_no += 1;
+                let last = *ids.last().expect("a path has a part");
+                let known = &mut g.nodes[node].known;
+                if let Err(j) = known.binary_search_by_key(&(last, 0), |s| (s.0, s.1)) {
+                    known.insert(j, (last, 0, false));
+                }
+                return Ok(false);
+            }
+            g.stats.filter_maybe += 1;
         }
         let parent = self.graph().nodes[node].parents[k].clone();
         let parent = self.node(&parent)?;
@@ -837,9 +967,12 @@ fn parse_commit(id: ObjectId, raw: &[u8]) -> io::Result<Node> {
         tree: tree.ok_or_else(bad)?,
         parents,
         time: time.ok_or_else(bad)?,
-        date: date.ok_or_else(bad)?,
+        said: Some((
+            date.ok_or_else(bad)?,
+            String::from_utf8_lossy(&subject).into_owned(),
+        )),
+        pos: None,
         known: Vec::new(),
-        subject: String::from_utf8_lossy(&subject).into_owned(),
         id,
     })
 }

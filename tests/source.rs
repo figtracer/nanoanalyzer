@@ -1203,3 +1203,84 @@ fn history_walk_reads_the_commit_graph() {
     let read = objects_read(&out.stderr);
     assert!(read < 100, "{read} objects read for 202 commits");
 }
+
+/// A history with a side branch, a rename of the item, a move to another file and edits of
+/// other files, walked with and without a commit-graph: the same steps, and the commits of
+/// the file are those of `git log -- <path>`.
+#[test]
+fn history_is_the_same_with_the_commit_graph() {
+    let dir = TempDir::new().unwrap();
+    let d = dir.path();
+    let commit = |files: &[(&str, &str)], msg: &str| {
+        for (path, text) in files {
+            let p = d.join(path);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, text).unwrap();
+        }
+        git(d, &["add", "-A"]);
+        git(d, &["commit", "-q", "-m", msg]);
+    };
+    git(d, &["init", "-q", "-b", "main"]);
+    let manifest = "[package]\nname = \"k\"\nedition = \"2021\"\n";
+    commit(
+        &[
+            ("Cargo.toml", manifest),
+            ("src/a.rs", "pub fn old() -> u32 {\n    1\n}\n"),
+            ("src/lib.rs", "pub mod a;\npub mod b;\n"),
+            ("src/b.rs", ""),
+        ],
+        "add old",
+    );
+    commit(
+        &[("src/a.rs", "pub fn new() -> u32 {\n    1\n}\n")],
+        "rename",
+    );
+    git(d, &["checkout", "-q", "-b", "side"]);
+    commit(
+        &[("src/a.rs", "pub fn new() -> u32 {\n    2\n}\n")],
+        "side body",
+    );
+    git(d, &["checkout", "-q", "main"]);
+    commit(&[("README", "x")], "readme");
+    git(d, &["merge", "-q", "--no-ff", "-m", "merge side", "side"]);
+    commit(
+        &[
+            ("src/a.rs", ""),
+            ("src/b.rs", "/// Doc.\npub fn new() -> u32 {\n    2\n}\n"),
+        ],
+        "move",
+    );
+    for k in 0..20 {
+        commit(&[("README", &k.to_string())], "noise");
+    }
+    let run = |args: &[&str]| {
+        let store = TempDir::new().unwrap();
+        stdout(&cli(d, store.path(), &[], args))
+    };
+    let before = run(&["history", "HEAD", "new"]);
+    let context = run(&["context", "HEAD", "new"]);
+    git(
+        d,
+        &["commit-graph", "write", "--reachable", "--changed-paths"],
+    );
+    assert_eq!(run(&["history", "HEAD", "new"]), before);
+    assert_eq!(run(&["context", "HEAD", "new"]), context);
+    let lines: Vec<&str> = before
+        .lines()
+        .filter(|l| l.starts_with("  ") && l.contains(" ["))
+        .collect();
+    let words: Vec<&str> = lines
+        .iter()
+        .map(|l| l.split(" [").nth(1).unwrap())
+        .collect();
+    assert_eq!(
+        words,
+        [
+            "moved from src/a.rs, attrs] move",
+            "body] side body  (new in src/a.rs)",
+            "renamed from old, signature] rename  (new in src/a.rs)",
+            "added] add old  (old in src/a.rs)",
+        ],
+        "{before}"
+    );
+}

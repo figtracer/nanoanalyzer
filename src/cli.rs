@@ -12,6 +12,7 @@ use std::{
 use crate::{
     api, budget, context,
     edges::{self, At, Occurrence, Refs},
+    history,
     impact::{self, Level, Selection, Side, What},
     json::js,
     outline::{Item, Kind, UseEdge},
@@ -53,6 +54,9 @@ commands:
   context <rev> <target>              what an edit of an item needs: its source, the
                                       signatures around it, its tests and history, in
                                       --budget tokens (default 8000)
+  history <rev> <target>              the commits that changed an item, newest first: its
+                                      signature, body or attributes, a rename, a move, its
+                                      addition; a target as for context, but no range
   mcp                                 serve the commands as MCP tools over stdio
 
 An <item> is a name or the end of a path: `run`, `Type::new`, `krate::module::run`.
@@ -60,7 +64,7 @@ A context <target> is an item, <path>:<line>, or <from>..<to> for the items a ra
 impact and tests take `<from> <to>` too; with `<from>` alone they compare it with the working
 tree, and `<a>...<b>` starts at the merge base.
 --format json prints one JSON object for index, defs, refs, callers, callees, item-diff,
-swarm, impact, tests, api and context.
+swarm, impact, tests, api, context and history.
 --budget N cuts text output to N tokens (4 bytes each) at a line, and says what it cut.
 The store is $NANOANALYZER_STORE, else ~/.nanoanalyzer/store.";
 
@@ -144,6 +148,10 @@ pub enum Command {
         rev: OsString,
         target: String,
     },
+    History {
+        rev: OsString,
+        target: String,
+    },
 }
 
 impl Command {
@@ -164,6 +172,7 @@ impl Command {
             Command::Tests { .. } => "tests",
             Command::Api { .. } => "api",
             Command::Context { .. } => "context",
+            Command::History { .. } => "history",
         }
     }
 
@@ -333,6 +342,14 @@ pub fn parse(mut args: Vec<OsString>) -> io::Result<Parsed> {
             rev: rev(),
             target: args[1].clone(),
         },
+        ("history", 2)
+            if !matches!(context::Target::parse(&args[1]), context::Target::Range(..)) =>
+        {
+            Command::History {
+                rev: rev(),
+                target: args[1].clone(),
+            }
+        }
         ("item-diff", 2) => Command::ItemDiff {
             from: rev(),
             to: raw[2].clone(),
@@ -547,7 +564,8 @@ impl Session {
             | Command::Callers { rev, .. }
             | Command::Callees { rev, .. }
             | Command::Edges { rev }
-            | Command::Context { rev, .. } => ix.source.resolve_tree(rev)?,
+            | Command::Context { rev, .. }
+            | Command::History { rev, .. } => ix.source.resolve_tree(rev)?,
             Command::ItemDiff { from, .. } => ix.source.resolve_tree(from)?,
         };
         let edge = match &req.command {
@@ -573,6 +591,28 @@ impl Session {
             if stats {
                 let f = self.ix.fact_stats;
                 eprintln!("facts: parsed {}, reused {}", f.parsed, f.reused);
+            }
+            return Ok(None);
+        }
+        if let Command::History { rev, target } = &req.command {
+            let rev = text(rev);
+            let commit = self.ix.source.resolve_commit(&rev)?;
+            let found = context::Target::parse(target).find(self, &tree, &rev)?;
+            let mut items = Vec::new();
+            for (path, it) in found.items() {
+                let h = history::walk(
+                    self,
+                    &commit,
+                    &path,
+                    &it,
+                    history::LIMIT,
+                    history::MAX_FILE_COMMITS,
+                )?;
+                items.push((path, it, h));
+            }
+            match json {
+                true => history::write_json(out, &rev, target, &items)?,
+                false => history::write_text(out, &rev, &items)?,
             }
             return Ok(None);
         }
@@ -820,6 +860,15 @@ impl Session {
         );
         if let Some(n) = rename_candidates {
             eprintln!("counters: rename candidates held {n}");
+        }
+        let w = ix.source.walk_stats();
+        if w != Default::default() {
+            // Totals of the session: the walk keeps what it read across requests.
+            eprintln!(
+                "counters: history commits from the commit-graph {}, from objects {}; \
+                 first-parent checks a changed-path filter answered {}, could not {}",
+                w.graph_commits, w.object_commits, w.filter_no, w.filter_maybe
+            );
         }
         if ix.store.cache_capacity() > 0 {
             let l = self.loads.counters;

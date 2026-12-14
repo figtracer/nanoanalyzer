@@ -14,7 +14,7 @@ use crate::{
     facts::SiteKind,
     impact::{Level, Pick, Side},
     json::js,
-    outline::{Item, Kind, Outline},
+    outline::{Item, Kind},
     query::{self, Change},
     resolve::{DefId, Outcome, Reason, World},
     source::ObjectId,
@@ -191,6 +191,14 @@ pub struct Found {
     tree: ObjectId,
     rev: String,
     focus: Vec<Focus>,
+}
+
+impl Found {
+    /// The outline items of the target, with their files.
+    pub fn items(&self) -> Vec<(String, Item)> {
+        let with = |f: &Focus| f.item.clone().map(|it| (f.path.clone(), it));
+        self.focus.iter().filter_map(with).collect()
+    }
 }
 
 /// The parts of a context, in the order they print.
@@ -711,36 +719,25 @@ fn history(
     entries: &mut Vec<Entry>,
 ) -> io::Result<()> {
     let commit = s.ix.source.resolve_commit(rev)?;
-    let name = it.qualified_name();
-    let log = s.ix.source.path_log(&commit, path, HISTORY)?;
-    for (n, c) in log.into_iter().enumerate() {
-        let mut outline = |blob: Option<&String>| match blob {
-            Some(blob) => s.ix.local_outline_at(blob, path),
-            None => Ok(Outline::default()),
-        };
-        let (old, new) = (outline(c.old.as_ref())?, outline(c.new.as_ref())?);
-        let change = query::diff_outlines(&old, &new)
-            .into_iter()
-            .find_map(|ch| match &ch {
-                Change::Added(i) if i.qualified_name() == name => Some("added".to_string()),
-                Change::Changed { new, .. } if new.qualified_name() == name => {
-                    Some(ch.parts().join(", "))
-                }
-                _ => None,
-            });
-        if let Some(change) = change {
-            entries.push(Entry {
-                section: Section::History,
-                // The newest change first, after the direct callers and callees.
-                distance: 2 + n as u32,
-                item: name.clone(),
-                path: path.to_string(),
-                line: it.line,
-                text: format!("{} {} [{change}] {}", &c.commit[..10], c.date, c.subject),
-                short: None,
-                sure: false,
-            });
-        }
+    let found = crate::history::walk(s, &commit, path, it, usize::MAX, HISTORY)?;
+    for (n, step) in found.steps.into_iter().enumerate() {
+        entries.push(Entry {
+            section: Section::History,
+            // The newest change first, after the direct callers and callees.
+            distance: 2 + n as u32,
+            item: it.qualified_name(),
+            path: path.to_string(),
+            line: it.line,
+            text: format!(
+                "{} {} [{}] {}",
+                &step.commit[..10],
+                step.date,
+                step.how.text(),
+                step.subject
+            ),
+            short: None,
+            sure: false,
+        });
     }
     Ok(())
 }
