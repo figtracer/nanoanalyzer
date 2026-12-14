@@ -603,14 +603,14 @@ pub fn ident_uses(bytes: &[u8], ident: &str) -> Vec<(u32, u32, IdentUse)> {
 /// Whether a module's macros stay in scope after it: with `#[macro_use]` they do, and with an
 /// attribute that names `macro_use` under a condition, such as `#[cfg_attr(x, macro_use)]`,
 /// they may.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum MacroUse {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MacroUse {
     No,
     Yes,
     Maybe,
 }
 
-fn macro_use(module: &SyntaxNode) -> MacroUse {
+pub(crate) fn macro_use(module: &SyntaxNode) -> MacroUse {
     let inner = module
         .children()
         .filter(|n| n.kind() == SyntaxKind::ITEM_LIST)

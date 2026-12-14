@@ -24,11 +24,12 @@ use ra_ap_syntax::{
 
 use crate::{
     codec::{Reader, Writer, invalid},
-    facts::{NONE, OwnerKind, Run, Use},
+    facts::{NONE, Origins, OwnerKind, Run, Use, place},
     layout::TargetKind,
     outline::{EDITION, Kind, Norm, checked_text, line_starts, on_parse_stack},
     resolve::{DefId, Outcome, World},
     source::ObjectSource,
+    store::Space,
     symtree::Index,
 };
 
@@ -128,11 +129,14 @@ pub struct Row {
     pub end: (u32, u32),
 }
 
-/// The surface of one file. Rows are in file order, so a lookup by place is a binary search.
+/// The surface of one file. Rows are in text order, a parent before its children.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Surface {
     pub names: Vec<String>,
     pub rows: Vec<Row>,
+    /// The rows sorted by place, so that a lookup by place is a binary search. Not stored: in
+    /// a file without expanded macro calls, the order of `rows`.
+    pub by_place: Vec<u32>,
     pub gens: Vec<Gen>,
     pub fields: Vec<Field>,
     /// The names that runs of parameters, bounds, derives and reprs list.
@@ -155,31 +159,36 @@ impl Surface {
         self.run(&self.list, r).iter().map(|&s| self.text(s))
     }
 
-    /// The row whose name is at `line` and `col`.
-    pub fn at(&self, line: u32, col: u32) -> Option<u32> {
-        let k = self.rows.partition_point(|r| (r.line, r.col) < (line, col));
-        let r = self.rows.get(k)?;
-        ((r.line, r.col) == (line, col) && r.kind != Kind::Use).then_some(k as u32)
+    fn row_by_place(&self, k: usize) -> &Row {
+        &self.rows[self.by_place[k] as usize]
     }
 
-    /// The impl rows that start on `line`, in file order.
+    /// The row whose name is at `line` and `col`.
+    pub fn at(&self, line: u32, col: u32) -> Option<u32> {
+        let k = (self.by_place)
+            .partition_point(|&i| place_of_row(&self.rows[i as usize]) < (line, col));
+        let r = self.row_by_place(k.min(self.rows.len().saturating_sub(1)));
+        let found = k < self.rows.len() && place_of_row(r) == (line, col) && r.kind != Kind::Use;
+        found.then(|| self.by_place[k])
+    }
+
+    /// The impl rows that start on `line`, in the order of their places.
     pub fn impls_on(&self, line: u32) -> impl Iterator<Item = u32> + '_ {
-        let k = self.rows.partition_point(|r| r.line < line);
+        let k = (self.by_place).partition_point(|&i| self.rows[i as usize].line < line);
         (k..self.rows.len())
-            .take_while(move |&i| self.rows[i].line == line)
-            .filter(move |&i| self.rows[i].kind == Kind::Impl)
-            .map(|i| i as u32)
+            .take_while(move |&k| self.row_by_place(k).line == line)
+            .filter(move |&k| self.row_by_place(k).kind == Kind::Impl)
+            .map(|k| self.by_place[k])
     }
 
     /// Whether a hidden or test-only `use` item holds the place.
     pub fn in_hidden_use(&self, line: u32, col: u32) -> bool {
-        let k = self
-            .rows
-            .partition_point(|r| (r.line, r.col) <= (line, col));
-        self.rows[..k]
-            .iter()
+        let k = (self.by_place)
+            .partition_point(|&i| place_of_row(&self.rows[i as usize]) <= (line, col));
+        (0..k)
             .rev()
             .take(64)
+            .map(|k| self.row_by_place(k))
             .any(|r| r.kind == Kind::Use && (line, col) <= r.end)
     }
 
@@ -319,6 +328,7 @@ impl Surface {
         r.finish()?;
         let s = Surface {
             names,
+            by_place: by_place(&rows),
             rows,
             gens,
             fields,
@@ -332,10 +342,7 @@ impl Surface {
                 && [r.params, r.bounds, r.derives, r.repr]
                     .iter()
                     .all(|&x| fits(x, s.list.len()))
-        }) && s
-            .rows
-            .windows(2)
-            .all(|w| (w[0].line, w[0].col) <= (w[1].line, w[1].col));
+        });
         if !ok {
             return Err(invalid("bad api record"));
         }
@@ -350,10 +357,21 @@ pub fn parse(bytes: &[u8]) -> io::Result<Surface> {
 
 /// The surface of text that [`checked_text`] gave.
 pub fn parse_text(text: &str) -> io::Result<Surface> {
-    on_parse_stack(|| {
+    on_parse_stack(|| build(text, None, line_starts(text)))
+}
+
+/// The surface of a file's text with macro calls expanded in it, as
+/// [`crate::facts::parse_expanded`] reads its facts.
+pub fn parse_expanded(text: &str, origins: &Origins, line_starts: &[u32]) -> io::Result<Surface> {
+    on_parse_stack(|| build(text, Some(origins), line_starts.to_vec()))
+}
+
+fn build(text: &str, origins: Option<&Origins>, line_starts: Vec<u32>) -> Surface {
+    {
         let file = SourceFile::parse(text, EDITION).tree();
         let mut x = Extract {
-            line_starts: line_starts(text),
+            origins,
+            line_starts,
             shift: 0,
             depth: 0,
             names: BTreeMap::new(),
@@ -362,10 +380,11 @@ pub fn parse_text(text: &str) -> io::Result<Surface> {
         };
         x.items(file.syntax(), NONE);
         x.finish()
-    })
+    }
 }
 
-struct Extract {
+struct Extract<'o> {
+    origins: Option<&'o Origins>,
     line_starts: Vec<u32>,
     /// The offset in the file of the tree being read: not 0 in the braces of a macro call.
     shift: i64,
@@ -376,17 +395,17 @@ struct Extract {
     out: Surface,
 }
 
-impl Extract {
+impl Extract<'_> {
     fn pos(&self, node: &SyntaxNode) -> (u32, u32) {
         let at = (i64::from(u32::from(node.text_range().start())) + self.shift) as u32;
-        let line = self.line_starts.partition_point(|&s| s <= at);
-        (line as u32, at - self.line_starts[line - 1])
+        place(self.origins, &self.line_starts, at)
     }
 
+    /// The place just after the node: after its last byte.
     fn end(&self, node: &SyntaxNode) -> (u32, u32) {
         let at = (i64::from(u32::from(node.text_range().end())) + self.shift) as u32;
-        let line = self.line_starts.partition_point(|&s| s <= at);
-        (line as u32, at - self.line_starts[line - 1])
+        let (line, col) = place(self.origins, &self.line_starts, at.saturating_sub(1));
+        (line, col + 1)
     }
 
     fn sym(&mut self, s: &str) -> u32 {
@@ -927,14 +946,22 @@ impl Extract {
             re(s);
         }
         out.names = order.into_iter().map(|(s, _)| s).collect();
-        // Rows of a macro's braces follow the call's place, which is before them.
-        debug_assert!(
-            out.rows
-                .windows(2)
-                .all(|w| (w[0].line, w[0].col) <= (w[1].line, w[1].col))
-        );
+        // A transcriber may write the tokens of a call in another order than the call, and the
+        // tokens that it writes itself have no line (see [`crate::facts::place`]).
+        out.by_place = by_place(&out.rows);
         self.out
     }
+}
+
+fn place_of_row(r: &Row) -> (u32, u32) {
+    (r.line, r.col)
+}
+
+/// The rows of a surface, sorted by place.
+fn by_place(rows: &[Row]) -> Vec<u32> {
+    let mut order: Vec<u32> = (0..rows.len() as u32).collect();
+    order.sort_by_key(|&i| place_of_row(&rows[i as usize]));
+    order
 }
 
 /// `$k` for a generic parameter in scope, else the name.
@@ -1077,12 +1104,21 @@ impl Side {
         let mut blobs: Vec<String> = world.files().iter().map(|f| f.blob.clone()).collect();
         blobs.sort_unstable();
         blobs.dedup();
-        let surfaces = ix.surfaces(&blobs)?;
-        let surface_of = world
+        let mut surfaces = ix.surfaces(&blobs)?;
+        let mut surface_of: Vec<u32> = world
             .files()
             .iter()
             .map(|f| blobs.binary_search(&f.blob).expect("listed") as u32)
             .collect();
+        // A file with expanded macro calls has the surface of its expanded text, which the
+        // expansion stored.
+        for e in &world.laid.loaded.expanded {
+            let bytes = ix.store.get(Space::Api, &e.key)?.ok_or_else(|| {
+                io::Error::new(io::ErrorKind::NotFound, "expanded surface not stored")
+            })?;
+            surface_of[e.file as usize] = surfaces.len() as u32;
+            surfaces.push(Surface::decode(&bytes)?);
+        }
         let mut side = Side {
             world,
             surfaces,

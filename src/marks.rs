@@ -258,8 +258,10 @@ impl Marks {
 
     /// The byte offset of a 1-based line and a 0-based byte column.
     pub fn offset(&self, line: u32, col: u32) -> u32 {
-        self.line_starts
-            .get(line as usize - 1)
+        // Line 0 is a place that a macro's transcriber wrote: none in the file.
+        (line as usize)
+            .checked_sub(1)
+            .and_then(|l| self.line_starts.get(l))
             .map_or(u32::MAX, |s| s + col)
     }
 
