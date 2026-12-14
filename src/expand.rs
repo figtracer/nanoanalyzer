@@ -19,6 +19,7 @@ use ra_ap_syntax::{NodeOrToken, SyntaxElement, SyntaxKind, SyntaxNode};
 /// follows it in the source, so that an expansion keeps the layout of the code it comes from.
 /// `shown`, if set, is written in place of the token: a doc comment in a call matches as the
 /// tokens of its `#[doc]` attribute (see [`desugar_docs`]), and is written as the comment.
+/// `at` is the offset of the token (of the open delimiter of a group) in its syntax tree.
 #[derive(Clone, Debug)]
 enum Tt {
     Leaf {
@@ -26,12 +27,14 @@ enum Tt {
         kind: SyntaxKind,
         space: bool,
         shown: Option<Rc<str>>,
+        at: u32,
     },
     Group {
         open: char,
         inner: Vec<Tt>,
         space: bool,
         shown: Option<Rc<str>>,
+        at: u32,
     },
 }
 
@@ -67,22 +70,40 @@ impl Tt {
     }
 
     fn write(&self, out: &mut String) {
+        self.write_at(out, &mut None);
+    }
+
+    /// Writes the token as [`Tt::write`] does. With `origins`, pushes for each token written
+    /// its offset in `out`, its own [`Tt`] offset and its length.
+    fn write_at(&self, out: &mut String, origins: &mut Option<&mut Vec<(u32, u32, u32)>>) {
+        let mut put = |out: &mut String, text: &str, at: u32| {
+            emit(out, text);
+            if let Some(o) = origins.as_deref_mut() {
+                o.push(((out.len() - text.len()) as u32, at, text.len() as u32));
+            }
+        };
         if let Tt::Leaf {
-            shown: Some(text), ..
+            shown: Some(text),
+            at,
+            ..
         }
         | Tt::Group {
-            shown: Some(text), ..
+            shown: Some(text),
+            at,
+            ..
         } = self
         {
             if !text.is_empty() {
-                emit(out, text);
+                put(out, text, *at);
                 out.push(if text.starts_with("//") { '\n' } else { ' ' });
             }
             return;
         }
         match self {
-            Tt::Leaf { text, space, .. } => {
-                emit(out, text);
+            Tt::Leaf {
+                text, space, at, ..
+            } => {
+                put(out, text, *at);
                 if text.starts_with("//") {
                     // A line doc comment ends at the end of its line.
                     out.push('\n');
@@ -95,7 +116,7 @@ impl Tt {
             } => {
                 out.push(*open);
                 for t in inner {
-                    t.write(out);
+                    t.write_at(out, origins);
                 }
                 out.push(close_of(*open));
                 if *space {
@@ -201,6 +222,7 @@ fn token_trees(node: &SyntaxNode) -> Vec<Tt> {
                     inner: token_trees(n),
                     space: false,
                     shown: None,
+                    at: n.text_range().start().into(),
                 });
             }
             NodeOrToken::Node(n) => {
@@ -215,6 +237,7 @@ fn token_trees(node: &SyntaxNode) -> Vec<Tt> {
                         kind: t.kind(),
                         space: true,
                         shown: None,
+                        at: t.text_range().start().into(),
                     });
                 }
             }
@@ -235,6 +258,7 @@ fn token_trees(node: &SyntaxNode) -> Vec<Tt> {
                     kind,
                     space: false,
                     shown: None,
+                    at: t.text_range().start().into(),
                 });
             }
         }
@@ -256,6 +280,7 @@ enum Frag {
     Stmt,
     Pat,
     PatParam,
+    Meta,
 }
 
 #[derive(Clone, Debug)]
@@ -296,6 +321,7 @@ fn parse_matcher(tts: &[Tt]) -> Option<Vec<Pat>> {
                         "stmt" => Frag::Stmt,
                         "pat" => Frag::Pat,
                         "pat_param" => Frag::PatParam,
+                        "meta" => Frag::Meta,
                         _ => return None,
                     };
                     out.push(Pat::Frag(bare(name).to_string(), frag));
@@ -356,7 +382,7 @@ fn repetition_tail(tts: &[Tt]) -> Option<(Option<String>, char, usize)> {
 /// rule failed after it, since the matcher then backs off one iteration at a time.
 #[derive(Clone, Debug)]
 enum Bind {
-    One(Rc<str>),
+    One(Rc<Bound>),
     Many(Vec<Bind>),
     /// The iterations of a repetition, last first, whose bindings of this name form the list.
     Seq(Option<Rc<Iteration>>),
@@ -364,10 +390,35 @@ enum Bind {
 
 type Binds = BTreeMap<String, Bind>;
 
+/// The tokens that a fragment matched, as text with the space after the last token kept
+/// (see [`Expansion`]). For code ([`MacroRules::expand_code`]), the offset of each token in
+/// the text with its offset in the call, and whether rustc reads the fragment as one operand
+/// where the transcriber puts it, so that its text needs parentheses.
+#[derive(Debug)]
+struct Bound {
+    text: String,
+    origins: Vec<(u32, u32, u32)>,
+    wrap: bool,
+}
+
+/// Whether the text of a fragment needs parentheses to stay one operand where it is written,
+/// as rustc keeps a fragment whole: `$e * 2` for `1 + 1` is `(1 + 1) * 2`.
+fn wraps(frag: Frag, toks: &[Tt]) -> bool {
+    match frag {
+        Frag::Expr => toks.len() > 1,
+        Frag::Literal => toks.len() > 1,
+        Frag::Ty => toks.iter().any(|t| t.is("+")),
+        Frag::Pat | Frag::PatParam => toks.iter().any(|t| t.is("|")),
+        _ => false,
+    }
+}
+
 /// How many match steps one call may take before the expansion gives up.
 const STEP_BUDGET: u32 = 20_000;
 
 struct Matcher {
+    /// The bindings keep the offsets of their tokens, for [`MacroRules::expand_code`].
+    code: bool,
     steps: Cell<u32>,
     /// A fragment was met whose end this module cannot find for certain as rustc would. The
     /// expansion then gives up: trying a later rule could generate items that rustc never
@@ -426,13 +477,21 @@ impl Matcher {
             }
             Pat::Frag(name, frag) => {
                 let len = fragment_len(*frag, toks, pos, &self.unsure)?;
+                let taken = &toks[pos..pos + len];
                 let mut text = String::new();
-                for t in &toks[pos..pos + len] {
-                    t.write(&mut text);
+                let mut origins = Vec::new();
+                let mut record = self.code.then_some(&mut origins);
+                for t in taken {
+                    t.write_at(&mut text, &mut record);
                 }
                 // The text keeps the space after its last token: see [`Expansion`].
+                let bound = Bound {
+                    text,
+                    origins,
+                    wrap: self.code && wraps(*frag, taken),
+                };
                 let mut b = b;
-                b.insert(name.clone(), Bind::One(text.into()));
+                b.insert(name.clone(), Bind::One(Rc::new(bound)));
                 self.seq(rest, toks, pos + len, b, k)
             }
             Pat::Rep { inner, sep, op } => {
@@ -580,6 +639,7 @@ fn fragment_len(frag: Frag, toks: &[Tt], pos: usize, unsure: &Cell<bool>) -> Opt
                     });
             Some(if restricted { 2 } else { 1 })
         }
+        Frag::Meta => meta_len(toks, pos, unsure),
         Frag::Ty | Frag::Path | Frag::Expr | Frag::Stmt | Frag::Pat | Frag::PatParam => {
             if cannot_begin(frag, tok?) {
                 return None;
@@ -605,6 +665,49 @@ fn fragment_len(frag: Frag, toks: &[Tt], pos: usize, unsure: &Cell<bool>) -> Opt
                 None
             }
         }
+    }
+}
+
+/// How many token trees a `meta` fragment takes at `pos`, as rustc reads an attribute: a
+/// path of names joined by `::`, then a delimited group, or `=` and an expression, or
+/// nothing. `None` if it does not start there; sets `unsure` where the end is not certain:
+/// at `unsafe(..)`, or an expression that the reader cannot end.
+fn meta_len(toks: &[Tt], pos: usize, unsure: &Cell<bool>) -> Option<usize> {
+    let mut i = pos;
+    // rustc starts a `meta` at `::` or a word.
+    let first = toks.get(i)?;
+    if !(word(first) || first.is("::")) {
+        return None;
+    }
+    if first.is("unsafe") {
+        unsure.set(true);
+        return None;
+    }
+    if first.is("::") {
+        i += 1;
+    }
+    loop {
+        // A segment that is no word does not parse, which fails the call in rustc.
+        if !toks.get(i).is_some_and(word) {
+            unsure.set(true);
+            return None;
+        }
+        i += 1;
+        if !toks.get(i).is_some_and(|t| t.is("::")) {
+            break;
+        }
+        i += 1;
+    }
+    match toks.get(i) {
+        Some(Tt::Group { .. }) => Some(i + 1 - pos),
+        Some(t) if t.is("=") => match fragment_len(Frag::Expr, toks, i + 1, unsure) {
+            Some(len) => Some(i + 1 + len - pos),
+            None => {
+                unsure.set(true);
+                None
+            }
+        },
+        _ => Some(i - pos),
     }
 }
 
@@ -678,7 +781,11 @@ fn desugar_docs(toks: Vec<Tt>) -> Vec<Tt> {
     for t in toks {
         match t {
             Tt::Leaf {
-                text, kind, space, ..
+                text,
+                kind,
+                space,
+                at,
+                ..
             } if doc_comment(kind) => {
                 let body = if let Some(line) = text.strip_prefix("//") {
                     &line[1..]
@@ -698,6 +805,7 @@ fn desugar_docs(toks: Vec<Tt>) -> Vec<Tt> {
                     kind,
                     space: false,
                     shown,
+                    at,
                 };
                 out.push(leaf("#", SyntaxKind::POUND, Some(Rc::from(text.as_str()))));
                 if kind == SyntaxKind::INNER_DOC_COMMENT {
@@ -716,6 +824,7 @@ fn desugar_docs(toks: Vec<Tt>) -> Vec<Tt> {
                     ],
                     space,
                     shown: hidden(),
+                    at,
                 });
             }
             Tt::Group {
@@ -723,11 +832,13 @@ fn desugar_docs(toks: Vec<Tt>) -> Vec<Tt> {
                 inner,
                 space,
                 shown,
+                at,
             } => out.push(Tt::Group {
                 open,
                 inner: desugar_docs(inner),
                 space,
                 shown,
+                at,
             }),
             leaf => out.push(leaf),
         }
@@ -1457,6 +1568,9 @@ pub(crate) fn bare(name: &str) -> &str {
 struct Expansion {
     text: String,
     after_last: Gap,
+    /// The offset in `text` of each token of a binding, with its offset in the call and its
+    /// length.
+    origins: Vec<(u32, u32, u32)>,
 }
 
 /// What comes in the call after the last token of the text.
@@ -1478,15 +1592,27 @@ impl Expansion {
     }
 
     /// Appends the text of a binding.
-    fn bound(&mut self, text: &str) {
+    fn bound(&mut self, b: &Bound) {
         if matches!(self.after_last, Gap::Space) {
             self.text.push(' ');
         }
-        let (tokens, after_last) = match text.strip_suffix(' ') {
+        let (tokens, after_last) = match b.text.strip_suffix(' ') {
             Some(tokens) => (tokens, Gap::Space),
-            None => (text, Gap::Tight),
+            None => (b.text.as_str(), Gap::Tight),
         };
+        if b.wrap {
+            emit(&mut self.text, "(");
+        }
         emit(&mut self.text, tokens);
+        let start = (self.text.len() - tokens.len()) as u32;
+        self.origins.extend(
+            b.origins
+                .iter()
+                .map(|&(off, at, len)| (start + off, at, len)),
+        );
+        if b.wrap {
+            self.text.push(')');
+        }
         self.after_last = after_last;
     }
 }
@@ -1518,7 +1644,7 @@ fn transcribe(tts: &[Tt], b: &Binds, out: &mut Expansion) -> Option<()> {
             Some(var @ Tt::Leaf { text: name, .. }) => {
                 match (name.as_str(), b.get(bare(name))) {
                     ("crate", _) => emit(out.own(), "crate"),
-                    (_, Some(Bind::One(text))) => out.bound(text),
+                    (_, Some(Bind::One(bound))) => out.bound(bound),
                     (_, Some(Bind::Many(_) | Bind::Seq(_))) => return None,
                     (_, None) => {
                         let out = out.own();
@@ -1693,6 +1819,7 @@ fn shape(tts: &[Tt], names: &mut Vec<String>) -> Option<Vec<Shape>> {
                         kind: SyntaxKind::IDENT,
                         space: false,
                         shown: None,
+                        at: 0,
                     }));
                     i += 1;
                 }
@@ -1924,6 +2051,14 @@ fn transcriber_rejected(tts: &[Tt]) -> bool {
     false
 }
 
+/// An expansion to read as code: its text, and for each token that comes from the call, its
+/// offset in the text, its offset in the syntax tree of the call, and its length, in order.
+#[derive(Clone, Debug, Default)]
+pub struct Code {
+    pub text: String,
+    pub origins: Vec<(u32, u32, u32)>,
+}
+
 /// A `macro_rules!` definition: each rule's matcher, or `None` if it does not parse or holds a
 /// token that the editions lex apart, and its transcriber.
 #[derive(Clone, Debug)]
@@ -1985,6 +2120,21 @@ impl MacroRules {
     /// tried in order, as `macro_rules!` does. `None` if no rule matches, or if a rule that
     /// comes first cannot be checked, or if a fragment's end is uncertain.
     pub fn expand(&self, args: &SyntaxNode) -> Option<String> {
+        self.run(args, false).map(|e| e.text)
+    }
+
+    /// As [`MacroRules::expand`], as code to read in place of the call: each fragment that
+    /// rustc keeps as one operand is in parentheses, and the tokens that come from the call
+    /// keep their offsets in its tree.
+    pub fn expand_code(&self, args: &SyntaxNode) -> Option<Code> {
+        let e = self.run(args, true)?;
+        Some(Code {
+            text: e.text,
+            origins: e.origins,
+        })
+    }
+
+    fn run(&self, args: &SyntaxNode, code: bool) -> Option<Expansion> {
         // The matcher recurses at each step, so the whole step budget needs a large stack.
         // `outline::parse` runs on a thread whose stack holds it.
         let toks = desugar_docs(token_trees(args));
@@ -1995,6 +2145,7 @@ impl MacroRules {
         }
         let n = toks.len();
         let m = Matcher {
+            code,
             steps: Cell::new(0),
             unsure: Cell::new(false),
         };
@@ -2010,9 +2161,10 @@ impl MacroRules {
                 let mut out = Expansion {
                     text: String::new(),
                     after_last: Gap::Tight,
+                    origins: Vec::new(),
                 };
                 transcribe(transcriber, &materialize(b), &mut out)?;
-                return Some(out.text);
+                return Some(out);
             }
             if m.steps.get() > STEP_BUDGET {
                 return None;

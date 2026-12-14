@@ -25,6 +25,7 @@ use crate::{
         TyKind, Use, Vis,
     },
     layout::{self, DepTarget, File, Layout, resolve_path},
+    macros::Expanded,
     outline::Kind,
     source::ObjectSource,
     symtree::{Index, join},
@@ -89,6 +90,10 @@ pub enum Reason {
     NotCalled,
     /// An operator: it calls the trait method only if the operand is no primitive.
     Operator,
+    /// An item whose name a macro's transcriber writes: it has no place in the file.
+    Written,
+    /// A token of a macro call that the macro writes several times, with other answers.
+    Copies,
 }
 
 impl Reason {
@@ -116,6 +121,8 @@ impl Reason {
             Reason::Depth => "imports nest too deeply",
             Reason::NotCalled => "named as a value, not called",
             Reason::Operator => "operator",
+            Reason::Written => "item written by a macro",
+            Reason::Copies => "macro writes it several times",
         }
     }
 }
@@ -592,10 +599,13 @@ struct ImplRow {
 /// The `.rs` files of a revision with their facts, and the crates.
 pub struct Loaded {
     pub files: Vec<File>,
-    /// The facts of each distinct blob, and for each file, the index of its blob's.
-    by_blob: Vec<Facts>,
-    blob_of: Vec<u32>,
+    /// The facts of each distinct blob, then those of the files with expanded macro calls, and
+    /// for each file, the index of its facts.
+    pub(crate) by_blob: Vec<Facts>,
+    pub(crate) blob_of: Vec<u32>,
     pub layout: Layout,
+    /// The files whose macro calls were expanded, sorted ([`Laid::expand`]).
+    pub expanded: Vec<Expanded>,
 }
 
 impl Loaded {
@@ -622,6 +632,7 @@ impl Loaded {
             by_blob,
             blob_of,
             layout,
+            expanded: Vec::new(),
         })
     }
 
@@ -629,15 +640,21 @@ impl Loaded {
         &self.by_blob[self.blob_of[file as usize] as usize]
     }
 
+    /// The facts that some file reads, each once.
+    fn used_facts(&self) -> impl Iterator<Item = (u32, &Facts)> {
+        let mut used = self.blob_of.clone();
+        used.sort_unstable();
+        used.dedup();
+        used.into_iter().map(|b| (b, &self.by_blob[b as usize]))
+    }
+
     /// Builds the module tree of every crate from the `mod` declarations.
     pub fn lay(self) -> Laid {
         let mut macros: Vec<(String, u32, u32)> = Vec::new();
-        for (blob, facts) in self.by_blob.iter().enumerate() {
+        for (blob, facts) in self.used_facts() {
             let defined = facts.defs.iter().enumerate();
             let defined = defined.filter(|(_, d)| matches!(d.kind, Kind::MacroRules | Kind::Macro));
-            macros.extend(
-                defined.map(|(i, d)| (facts.name(d.name).to_string(), blob as u32, i as u32)),
-            );
+            macros.extend(defined.map(|(i, d)| (facts.name(d.name).to_string(), blob, i as u32)));
         }
         macros.sort_unstable();
         let mut laid = Laid {
@@ -704,9 +721,9 @@ pub struct Laid {
     accepted_from: Vec<u32>,
     pub modules: Vec<Module>,
     /// `(parent module, the mod item's def, child module)`, sorted.
-    children: Vec<(u32, DefId, u32)>,
+    pub(crate) children: Vec<(u32, DefId, u32)>,
     /// Module indices, sorted by `(file, scope, crate)`.
-    by_place: Vec<u32>,
+    pub(crate) by_place: Vec<u32>,
     /// The root module of each crate, or [`NONE`] if its root file is missing.
     pub roots: Vec<u32>,
 }
@@ -895,7 +912,7 @@ impl Laid {
         };
         // The names of the items of every trait and trait impl.
         let mut trait_names: Vec<String> = Vec::new();
-        for facts in &self.loaded.by_blob {
+        for (_, facts) in self.loaded.used_facts() {
             let of_trait = |d: &&Def| {
                 facts.owners.get(d.owner as usize).is_some_and(|o| {
                     o.kind == OwnerKind::Trait || (o.kind == OwnerKind::Impl && o.has_trait)
@@ -1082,7 +1099,7 @@ pub struct World {
 
 impl World {
     pub fn build<S: ObjectSource>(ix: &mut Index<S>, tree: &str) -> io::Result<World> {
-        Ok(Loaded::read(ix, tree)?.lay().index())
+        Ok(Loaded::read(ix, tree)?.lay().expand(ix)?.index())
     }
 
     pub fn files(&self) -> &[File] {
@@ -1095,6 +1112,17 @@ impl World {
 
     pub fn def(&self, id: DefId) -> &Def {
         &self.facts(id.file).defs[id.def as usize]
+    }
+
+    /// The outcome to show: one that names an item without a place in its file, whose name a
+    /// macro's transcriber wrote, is unknown.
+    pub fn placed(&self, o: Outcome) -> Outcome {
+        match o {
+            Outcome::Resolved(id) | Outcome::Dispatch(id) if self.def(id).line == 0 => {
+                Outcome::Unknown(Reason::Written)
+            }
+            o => o,
+        }
     }
 
     /// The definitions named `name` but fields and macros, by file and index.

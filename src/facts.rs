@@ -19,11 +19,13 @@ use ra_ap_syntax::{
 
 use crate::{
     codec::{Reader, Writer, invalid},
-    outline::{EDITION, Kind, checked_text, line_starts, on_parse_stack, use_leaves},
+    outline::{
+        EDITION, Kind, MacroUse, checked_text, line_starts, macro_use, on_parse_stack, use_leaves,
+    },
 };
 
 const MAGIC: &[u8; 4] = b"NAFX";
-const FORMAT: u8 = 17;
+const FORMAT: u8 = 18;
 
 /// No row: the file's root scope has no parent, a glob has no name, and so on.
 pub const NONE: u32 = u32::MAX;
@@ -498,6 +500,78 @@ pub struct BlockCall {
     pub name: u32,
 }
 
+/// A place in the text that matters to the textual scope of `macro_rules!`: a definition, the
+/// `mod` item of a file module (where its file's text goes) or the end of an inline module (where
+/// its macros leave scope), or a macro call that may be expanded. `marks` is in text order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mark {
+    pub kind: MarkKind,
+    /// The scope that holds the definition, the `mod` item or the call.
+    pub scope: u32,
+    /// The definition of a `macro_rules!` or a `mod`; the bare name of a called macro.
+    pub item: u32,
+    /// The byte range of its node in the text that the facts were read from.
+    pub start: u32,
+    pub end: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MarkKind {
+    Rules,
+    Mod(MacroUse),
+    /// A call by a name without a path: among items, as a statement, or in an expression.
+    Call(CallKind),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallKind {
+    Items,
+    Stmt,
+    Expr,
+}
+
+const MARK_KINDS: [MarkKind; 7] = [
+    MarkKind::Rules,
+    MarkKind::Mod(MacroUse::No),
+    MarkKind::Mod(MacroUse::Yes),
+    MarkKind::Mod(MacroUse::Maybe),
+    MarkKind::Call(CallKind::Items),
+    MarkKind::Call(CallKind::Stmt),
+    MarkKind::Call(CallKind::Expr),
+];
+
+/// Where the tokens of a text come from, for a text with macro calls expanded in it: runs of
+/// `(offset, length, offset in the file)`, sorted. A token in no run is written by a macro's
+/// transcriber and has no place in the file. `None` stands for the file's own text.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Origins {
+    pub runs: Vec<(u32, u32, u32)>,
+}
+
+impl Origins {
+    /// The offset in the file of the byte at `at`, if it comes from the file.
+    pub fn map(&self, at: u32) -> Option<u32> {
+        let i = self.runs.partition_point(|r| r.0 <= at).checked_sub(1)?;
+        let (start, len, from) = self.runs[i];
+        (at < start + len).then(|| from + (at - start))
+    }
+}
+
+/// The line and column of offset `at` of a text, given its origins and the line starts of
+/// the file. A place that the file does not have is line 0, with the offset in the text as its
+/// column, so that two such places stay apart.
+pub fn place(origins: Option<&Origins>, line_starts: &[u32], at: u32) -> (u32, u32) {
+    let at = match origins {
+        None => at,
+        Some(o) => match o.map(at) {
+            Some(at) => at,
+            None => return (0, at),
+        },
+    };
+    let line = line_starts.partition_point(|&s| s <= at);
+    (line as u32, at - line_starts[line - 1])
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Facts {
     /// Sorted, without duplicates. Raw prefixes are removed.
@@ -525,6 +599,7 @@ pub struct Facts {
     pub templates: Vec<Template>,
     /// Sorted, without duplicates.
     pub block_calls: Vec<BlockCall>,
+    pub marks: Vec<Mark>,
 }
 
 impl Facts {
@@ -781,6 +856,17 @@ impl Facts {
             w.varint(c.scope.into());
             w.varint(c.name.into());
         }
+        w.varint(self.marks.len() as u64);
+        for m in &self.marks {
+            w.u8(MARK_KINDS
+                .iter()
+                .position(|k| *k == m.kind)
+                .expect("listed") as u8);
+            w.varint(m.scope.into());
+            w.varint(m.item.into());
+            w.varint(m.start.into());
+            w.varint((m.end - m.start).into());
+        }
         w.buf
     }
 
@@ -962,6 +1048,20 @@ impl Facts {
                 name: r.u32()?,
             });
         }
+        for _ in 0..r.count()? {
+            let kind = *pick(&MARK_KINDS, r.u8()?)?;
+            let (scope, item, start) = (r.u32()?, r.u32()?, r.u32()?);
+            let end = start
+                .checked_add(r.u32()?)
+                .ok_or_else(|| invalid("mark out of range"))?;
+            f.marks.push(Mark {
+                kind,
+                scope,
+                item,
+                start,
+                end,
+            });
+        }
         r.finish()?;
         f.check()?;
         Ok(f)
@@ -1066,7 +1166,15 @@ impl Facts {
             && self.block_calls.iter().all(|c| {
                 c.name < names && self.scopes.get(c.scope as usize).is_some_and(|s| !s.module)
             })
-            && self.block_calls.windows(2).all(|w| w[0] < w[1]);
+            && self.block_calls.windows(2).all(|w| w[0] < w[1])
+            && self.marks.iter().all(|m| {
+                m.scope < scopes
+                    && match m.kind {
+                        MarkKind::Call(_) => m.item < names,
+                        MarkKind::Rules => m.item < defs,
+                        MarkKind::Mod(_) => in_or_none(m.item, defs),
+                    }
+            });
         if ok { Ok(()) } else { Err(bad()) }
     }
 }
@@ -1112,13 +1220,20 @@ pub fn parse(bytes: &[u8]) -> io::Result<Facts> {
 
 /// The facts of text that [`checked_text`] gave.
 pub fn parse_text(text: &str) -> io::Result<Facts> {
-    on_parse_stack(|| build(text))
+    on_parse_stack(|| build(text, None, line_starts(text)))
 }
 
-fn build(text: &str) -> Facts {
+/// The facts of a file's text with macro calls expanded in it: places are those of the file,
+/// whose line starts are `line_starts`, through `origins`.
+pub fn parse_expanded(text: &str, origins: &Origins, line_starts: &[u32]) -> io::Result<Facts> {
+    on_parse_stack(|| build(text, Some(origins), line_starts.to_vec()))
+}
+
+fn build(text: &str, origins: Option<&Origins>, line_starts: Vec<u32>) -> Facts {
     let file = SourceFile::parse(text, EDITION).tree();
     let mut x = Extract {
-        line_starts: line_starts(text),
+        origins,
+        line_starts,
         shift: 0,
         macro_depth: 0,
         names: BTreeMap::new(),
@@ -1143,6 +1258,17 @@ fn build(text: &str) -> Facts {
         path_attr: false,
         template: false,
     });
+    // A `#![macro_use]` of the file is a mark of no definition.
+    let own = macro_use(file.syntax());
+    if own != MacroUse::No {
+        x.out.marks.push(Mark {
+            kind: MarkKind::Mod(own),
+            scope: 0,
+            item: NONE,
+            start: 0,
+            end: 0,
+        });
+    }
     x.walk(file.syntax());
     x.finish()
 }
@@ -1197,6 +1323,8 @@ struct Frame {
     floor: usize,
     /// The site of a method call, whose receiver is read when the walk leaves the call.
     call: u32,
+    /// The definition of an inline module, whose end is a [`Mark`].
+    module: u32,
 }
 
 /// A generic parameter in scope, and the [`TyKind::Param`] row of its bounds, if it has any.
@@ -1239,7 +1367,8 @@ struct Cx {
 /// How deep the value of a receiver is followed through bindings and operands.
 const MAX_EXPR_DEPTH: u32 = 64;
 
-struct Extract {
+struct Extract<'o> {
+    origins: Option<&'o Origins>,
     line_starts: Vec<u32>,
     /// What to add to an offset of the tree in hand to get the file's: not zero inside the
     /// arguments of a macro call, which are parsed apart.
@@ -1271,7 +1400,7 @@ struct Extract {
     frames: Vec<Frame>,
 }
 
-impl Extract {
+impl Extract<'_> {
     fn sym(&mut self, name: &str) -> u32 {
         let name = name.strip_prefix("r#").unwrap_or(name);
         let next = self.names.len() as u32;
@@ -1284,8 +1413,7 @@ impl Extract {
 
     fn pos(&self, offset: u32) -> (u32, u32) {
         let offset = (i64::from(offset) + self.shift) as u32;
-        let line = self.line_starts.partition_point(|&s| s <= offset);
-        (line as u32, offset - self.line_starts[line - 1])
+        place(self.origins, &self.line_starts, offset)
     }
 
     fn seg(&mut self, name: &str, node: &SyntaxNode) -> Seg {
@@ -1639,6 +1767,22 @@ impl Extract {
         }
     }
 
+    /// Adds a [`Mark`] for `node`, outside the arguments of macro calls only: those are read
+    /// apart from the file's text.
+    fn mark(&mut self, kind: MarkKind, item: u32, node: &SyntaxNode) {
+        if self.shift != 0 || self.guard != NONE {
+            return;
+        }
+        let range = node.text_range();
+        self.out.marks.push(Mark {
+            kind,
+            scope: self.scope(),
+            item,
+            start: range.start().into(),
+            end: range.end().into(),
+        });
+    }
+
     fn frame(&mut self, node: &SyntaxNode) -> &mut Frame {
         if self.frames.last().is_none_or(|f| f.node != *node) {
             self.frames.push(Frame {
@@ -1650,6 +1794,7 @@ impl Extract {
                 env: self.env.len(),
                 floor: self.floor,
                 call: NONE,
+                module: NONE,
             });
         }
         self.frames.last_mut().expect("pushed")
@@ -1673,6 +1818,9 @@ impl Extract {
         }
         if f.scope {
             self.scopes.pop();
+        }
+        if f.module != NONE {
+            self.mark(MarkKind::Mod(macro_use(node)), f.module, node);
         }
         if f.owner {
             self.owners.pop();
@@ -2059,7 +2207,9 @@ impl Extract {
                 if inline {
                     let scope = self.push_scope(node, true, path.is_some());
                     self.out.defs[def as usize].link = scope;
+                    self.frame(node).module = def;
                 } else {
+                    self.mark(MarkKind::Mod(macro_use(node)), def, node);
                     let (path, opaque, cfg) = match path {
                         Some(PathAttr::Plain(p)) => (self.sym_exact(&p), false, false),
                         Some(PathAttr::Cfg(p)) => (self.sym_exact(&p), false, true),
@@ -2228,6 +2378,7 @@ impl Extract {
                     let def = self.def(kind, Some(name), node, false);
                     if kind == Kind::MacroRules {
                         self.macro_rules(def, node);
+                        self.mark(MarkKind::Rules, def, node);
                     }
                 }
                 self.macro_fns(node);
@@ -2240,6 +2391,17 @@ impl Extract {
                         K::SOURCE_FILE | K::ITEM_LIST | K::MACRO_ITEMS | K::EXTERN_ITEM_LIST
                     )
                 });
+                let kind = match node.parent().map(|p| p.kind()) {
+                    Some(K::SOURCE_FILE | K::ITEM_LIST) => Some(CallKind::Items),
+                    Some(K::MACRO_EXPR) if statement(node) => Some(CallKind::Stmt),
+                    Some(K::MACRO_EXPR) => Some(CallKind::Expr),
+                    _ => None,
+                };
+                let path = ast::MacroCall::cast(node.clone()).and_then(|c| c.path());
+                if let (Some(kind), Some(name)) = (kind, lone_name(path)) {
+                    let name = self.sym(unraw(&name));
+                    self.mark(MarkKind::Call(kind), name, node);
+                }
                 if in_items {
                     if self.template(node) {
                         return Descend::No;
@@ -2974,6 +3136,12 @@ impl Extract {
         }
         for s in &mut f.sites {
             s.owner = moved(s.owner);
+        }
+        for m in &mut f.marks {
+            m.item = match m.kind {
+                MarkKind::Call(_) => sym(m.item),
+                MarkKind::Rules | MarkKind::Mod(_) => moved(m.item),
+            };
         }
         f.mods.sort_by_key(|m| m.def);
         f.uses.sort_by_key(|u| (u.scope, u.name));

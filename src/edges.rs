@@ -49,20 +49,70 @@ pub struct Occurrence {
 
 /// Calls `f` for each occurrence in `files`, in file order. With `names`, only the
 /// occurrences whose segment is one of those names, and files without the names are skipped.
+///
+/// In a file with expanded macro calls, a token of a call that the macro writes several times
+/// is one occurrence, whose outcome is unknown where the copies differ; and an outcome that
+/// names an item whose name the macro wrote is unknown, since it has no place in the file.
 pub fn occurrences(
     world: &World,
     files: std::ops::Range<u32>,
     names: Option<&[String]>,
     mut f: impl FnMut(Occurrence),
 ) {
+    let expanded = &world.laid.loaded.expanded;
+    let mut held: Vec<Occurrence> = Vec::new();
+    for file in files {
+        if expanded.binary_search_by_key(&file, |e| e.file).is_err() {
+            occurrences_of(world, file, names, &mut |mut o: Occurrence| {
+                o.outcome = world.placed(o.outcome);
+                f(o)
+            });
+            continue;
+        }
+        held.clear();
+        occurrences_of(world, file, names, &mut |mut o: Occurrence| {
+            o.outcome = world.placed(o.outcome);
+            held.push(o);
+        });
+        // The copies of a token, merged into the first in the order of the file's listing.
+        let key = |o: &Occurrence| (o.seg.line, o.seg.col, o.kind.as_str(), o.last);
+        let mut order: Vec<u32> = (0..held.len() as u32).collect();
+        order.sort_by_key(|&i| (key(&held[i as usize]), i));
+        let mut lead = vec![None; held.len()];
+        for same in order.chunk_by(|&a, &b| key(&held[a as usize]) == key(&held[b as usize])) {
+            let first = &held[same[0] as usize];
+            let differs = same
+                .iter()
+                .any(|&c| held[c as usize].outcome != first.outcome);
+            lead[same[0] as usize] = Some(differs);
+        }
+        for (o, differs) in held.iter().zip(&lead) {
+            match differs {
+                Some(true) => f(Occurrence {
+                    outcome: Outcome::Unknown(Reason::Copies),
+                    ..*o
+                }),
+                Some(false) => f(*o),
+                None => {}
+            }
+        }
+    }
+}
+
+fn occurrences_of(
+    world: &World,
+    file: u32,
+    names: Option<&[String]>,
+    f: &mut impl FnMut(Occurrence),
+) {
     let mut outs = Vec::new();
     let mut values = Vec::new();
-    for file in files {
+    {
         let facts = world.facts(file);
         let wanted: Option<Vec<u32>> =
             names.map(|names| names.iter().filter_map(|n| facts.sym(n)).collect());
         if wanted.as_ref().is_some_and(Vec::is_empty) {
-            continue;
+            return;
         }
         let keep = |s: &Seg| wanted.as_ref().is_none_or(|w| w.contains(&s.name));
         for (i, site) in facts.sites.iter().enumerate() {
@@ -71,10 +121,11 @@ pub fn occurrences(
                 continue;
             }
             world.site(file, i as u32, &mut outs);
+            // A segment that a macro's transcriber wrote has no place in the file (line 0).
             for (k, seg) in segs
                 .iter()
                 .enumerate()
-                .filter(|(_, s)| keep(s) && !keyword(facts, s))
+                .filter(|(_, s)| keep(s) && !keyword(facts, s) && s.line != 0)
             {
                 f(Occurrence {
                     file,
@@ -98,7 +149,7 @@ pub fn occurrences(
             for (k, seg) in segs
                 .iter()
                 .enumerate()
-                .filter(|(_, s)| keep(s) && !keyword(facts, s))
+                .filter(|(_, s)| keep(s) && !keyword(facts, s) && s.line != 0)
             {
                 let last = k + 1 == segs.len();
                 let mut emit = |kind, outcome| {
@@ -360,6 +411,17 @@ pub fn callees(world: &World, spec: &str) -> Vec<(DefId, Vec<Callee>)> {
                 }
                 world.site(id.file, i as u32, &mut outs);
                 let last = facts.segs(site.path).last().expect("a site has a segment");
+                // Written by a macro's transcriber: no place in the file.
+                if last.line == 0 {
+                    continue;
+                }
+                // A call that a macro writes several times is listed once.
+                if calls
+                    .last()
+                    .is_some_and(|c: &Callee| (c.line, c.col) == (last.line, last.col))
+                {
+                    continue;
+                }
                 let text = path_text(facts, site.path);
                 calls.push(Callee {
                     line: last.line,
@@ -368,7 +430,7 @@ pub fn callees(world: &World, spec: &str) -> Vec<(DefId, Vec<Callee>)> {
                         SiteKind::Method => format!(".{text}"),
                         _ => text,
                     },
-                    outcome: *outs.last().expect("one outcome per segment"),
+                    outcome: world.placed(*outs.last().expect("one outcome per segment")),
                 });
             }
             (id, calls)
