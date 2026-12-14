@@ -434,7 +434,7 @@ impl Laid {
             match texts.as_mut() {
                 None => {
                     for (file, key, _) in &jobs {
-                        match ix.store.get(Space::Facts, key)? {
+                        match ix.store.get(Space::MacroFacts, key)? {
                             Some(b) => {
                                 ix.macro_stats.read += 1;
                                 read.push((*file, key, Facts::decode(&b)?))
@@ -483,7 +483,7 @@ impl Laid {
                         stats.files += 1;
                         stats.written += 1;
                         stats.written_bytes += bytes.len() as u64;
-                        ix.store.put(Space::Facts, key, &bytes)?;
+                        ix.store.put(Space::MacroFacts, key, &bytes)?;
                         texts[*file as usize] = Some(text);
                         read.push((*file, key, facts));
                     }

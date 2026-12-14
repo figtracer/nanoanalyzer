@@ -30,7 +30,9 @@ use std::{
 };
 
 use crate::{
-    api, facts, marks,
+    api, facts,
+    macros::Macros,
+    marks,
     outline::{self, Refused},
     store::Space,
 };
@@ -40,6 +42,8 @@ pub const WORKER_ARG: &str = "__parse-worker";
 
 /// The hidden argument of a child process that answers with facts records instead.
 pub const FACTS_WORKER_ARG: &str = "__facts-worker";
+/// As [`FACTS_WORKER_ARG`], for facts with the marks of macro expansion.
+pub const MACRO_FACTS_WORKER_ARG: &str = "__macro-facts-worker";
 
 /// The hidden argument of a child process that answers with marks records.
 pub const MARKS_WORKER_ARG: &str = "__marks-worker";
@@ -52,6 +56,8 @@ pub const API_WORKER_ARG: &str = "__api-worker";
 pub enum Job {
     Outline,
     Facts,
+    /// Facts with the marks of macro expansion.
+    MacroFacts,
     Marks,
     Api,
 }
@@ -59,15 +65,22 @@ pub enum Job {
 impl Job {
     /// The job that a hidden argument names.
     pub fn of_arg(arg: &std::ffi::OsStr) -> Option<Job> {
-        [Job::Outline, Job::Facts, Job::Marks, Job::Api]
-            .into_iter()
-            .find(|j| arg == j.arg())
+        [
+            Job::Outline,
+            Job::Facts,
+            Job::MacroFacts,
+            Job::Marks,
+            Job::Api,
+        ]
+        .into_iter()
+        .find(|j| arg == j.arg())
     }
 
     fn arg(self) -> &'static str {
         match self {
             Job::Outline => WORKER_ARG,
             Job::Facts => FACTS_WORKER_ARG,
+            Job::MacroFacts => MACRO_FACTS_WORKER_ARG,
             Job::Marks => MARKS_WORKER_ARG,
             Job::Api => API_WORKER_ARG,
         }
@@ -78,6 +91,7 @@ impl Job {
         match self {
             Job::Outline => Space::Outline,
             Job::Facts => Space::Facts,
+            Job::MacroFacts => Space::MacroFacts,
             Job::Marks => Space::Marks,
             Job::Api => Space::Api,
         }
@@ -93,6 +107,7 @@ impl Job {
         Ok(match self {
             Job::Outline => outline::parse_text(text)?.encode(),
             Job::Facts => facts::parse_text(text)?.encode(),
+            Job::MacroFacts => facts::parse_text_with(text, Macros::On)?.encode(),
             Job::Marks => marks::parse_text(text)?.encode(),
             Job::Api => api::parse_text(text)?.encode(),
         })

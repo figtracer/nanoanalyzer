@@ -19,6 +19,7 @@ use ra_ap_syntax::{
 
 use crate::{
     codec::{Reader, Writer, invalid},
+    macros::Macros,
     outline::{
         EDITION, Kind, MacroUse, checked_text, line_starts, macro_use, on_parse_stack, use_leaves,
     },
@@ -1220,9 +1221,14 @@ pub fn parse(bytes: &[u8]) -> io::Result<Facts> {
 
 /// The facts of text that [`checked_text`] gave.
 pub fn parse_text(text: &str) -> io::Result<Facts> {
+    parse_text_with(text, Macros::Off)
+}
+
+/// As [`parse_text`]; with `Macros::On`, with the [`Mark`]s that expansion walks.
+pub fn parse_text_with(text: &str, macros: Macros) -> io::Result<Facts> {
     on_parse_stack(|| {
         let file = SourceFile::parse(text, EDITION).tree();
-        of_tree(&file, None, line_starts(text))
+        of_tree(&file, None, line_starts(text), macros)
     })
 }
 
@@ -1230,11 +1236,17 @@ pub fn parse_text(text: &str) -> io::Result<Facts> {
 /// those of the file, whose line starts are `line_starts`, through `origins`. Runs on the
 /// caller's stack, which must be a parse stack.
 pub fn of_expanded(file: &SourceFile, origins: &Origins, line_starts: &[u32]) -> Facts {
-    of_tree(file, Some(origins), line_starts.to_vec())
+    of_tree(file, Some(origins), line_starts.to_vec(), Macros::On)
 }
 
-fn of_tree(file: &SourceFile, origins: Option<&Origins>, line_starts: Vec<u32>) -> Facts {
+fn of_tree(
+    file: &SourceFile,
+    origins: Option<&Origins>,
+    line_starts: Vec<u32>,
+    macros: Macros,
+) -> Facts {
     let mut x = Extract {
+        marks: macros == Macros::On,
         origins,
         line_starts,
         shift: 0,
@@ -1263,7 +1275,7 @@ fn of_tree(file: &SourceFile, origins: Option<&Origins>, line_starts: Vec<u32>) 
     });
     // A `#![macro_use]` of the file is a mark of no definition.
     let own = macro_use(file.syntax());
-    if own != MacroUse::No {
+    if x.marks && own != MacroUse::No {
         x.out.marks.push(Mark {
             kind: MarkKind::Mod(own),
             scope: 0,
@@ -1371,6 +1383,8 @@ struct Cx {
 const MAX_EXPR_DEPTH: u32 = 64;
 
 struct Extract<'o> {
+    /// Whether to read the [`Mark`]s, which only expansion walks.
+    marks: bool,
     origins: Option<&'o Origins>,
     line_starts: Vec<u32>,
     /// What to add to an offset of the tree in hand to get the file's: not zero inside the
@@ -1773,7 +1787,7 @@ impl Extract<'_> {
     /// Adds a [`Mark`] for `node`, outside the arguments of macro calls only: those are read
     /// apart from the file's text.
     fn mark(&mut self, kind: MarkKind, item: u32, node: &SyntaxNode) {
-        if self.shift != 0 || self.guard != NONE {
+        if !self.marks || self.shift != 0 || self.guard != NONE {
             return;
         }
         let range = node.text_range();
@@ -2394,7 +2408,7 @@ impl Extract<'_> {
                         K::SOURCE_FILE | K::ITEM_LIST | K::MACRO_ITEMS | K::EXTERN_ITEM_LIST
                     )
                 });
-                if let Some((kind, name)) = lone_call(node) {
+                if let Some((kind, name)) = lone_call(node).filter(|_| self.marks) {
                     let name = self.sym(&name);
                     self.mark(MarkKind::Call(kind), name, node);
                 }

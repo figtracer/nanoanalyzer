@@ -22,6 +22,9 @@ pub enum Space {
     Names,
     /// Facts for name resolution, keyed by blob id.
     Facts,
+    /// Facts with the marks that macro expansion walks (`--macros`), keyed by blob id; and the
+    /// facts of files with expanded calls, keyed by a hash of the blob and the calls.
+    MacroFacts,
     /// Marks for `impact`, keyed by blob id.
     Marks,
     /// Public API surface for `api`, keyed by blob id.
@@ -40,6 +43,7 @@ impl Space {
             Space::Symtree => "symtree",
             Space::Names => "names",
             Space::Facts => "facts",
+            Space::MacroFacts => "macro-facts",
             Space::Marks => "marks",
             Space::Api => "api",
             Space::Coverage => "coverage",

@@ -251,7 +251,7 @@ pub struct Reads {
 }
 
 /// The jobs of the side workers, in order.
-const SIDE_JOBS: [Job; 3] = [Job::Facts, Job::Marks, Job::Api];
+const SIDE_JOBS: [Job; 4] = [Job::Facts, Job::MacroFacts, Job::Marks, Job::Api];
 
 pub struct Index<S> {
     pub source: S,
@@ -276,7 +276,7 @@ pub struct Index<S> {
     /// Where files are parsed: in a child process if set, else in this process.
     worker: Option<Worker>,
     /// As `worker`, for facts, marks and API surfaces, in the order of [`SIDE_JOBS`].
-    side_workers: [Option<Worker>; 3],
+    side_workers: [Option<Worker>; 4],
     /// Indexed entries of the trees that [`Index::needed_blobs`] read, until the derivation
     /// that follows takes them, so that each tree is read from the source once.
     trees: BTreeMap<ObjectId, Vec<TreeEntry>>,
@@ -305,7 +305,7 @@ impl<S: ObjectSource> Index<S> {
             ahead: BTreeMap::new(),
             ahead_processes: 0,
             worker: None,
-            side_workers: [None, None, None],
+            side_workers: [None, None, None, None],
         }
     }
 
@@ -537,7 +537,11 @@ impl<S: ObjectSource> Index<S> {
     /// The facts of the files `blobs`, in their order: read from the store, else parsed, in
     /// several processes at once, and stored. `blobs` is sorted and has no duplicates.
     pub fn facts(&mut self, blobs: &[ObjectId]) -> io::Result<Vec<Facts>> {
-        let (records, stats) = self.records(Job::Facts, blobs)?;
+        let job = match self.macros {
+            crate::macros::Macros::Off => Job::Facts,
+            crate::macros::Macros::On => Job::MacroFacts,
+        };
+        let (records, stats) = self.records(job, blobs)?;
         self.fact_stats.parsed += stats.parsed;
         self.fact_stats.reused += stats.reused;
         records.iter().map(|b| Facts::decode(b)).collect()

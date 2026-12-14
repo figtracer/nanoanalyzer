@@ -370,6 +370,9 @@ fn macros_expand_only_when_asked_and_each_way_keeps_its_own_records() {
     let world = |macros| {
         let mut ix = repo.index_with(macros);
         let w = repo.world_of(&mut ix);
+        // Only expansion reads marks: the default facts have none.
+        let marks = w.laid.loaded.by_blob.iter().any(|f| !f.marks.is_empty());
+        assert_eq!(marks, macros == Macros::On);
         (one(&w, "src/lib.rs", "made"), w.laid.loaded.expanded.len())
     };
     // Off, the default: nothing expands, as before macros were read.
