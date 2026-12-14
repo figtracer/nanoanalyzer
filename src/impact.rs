@@ -1128,6 +1128,8 @@ struct Tables {
     /// `(unit, units)`: what the header of each impl, or the tokens of each macro call, that
     /// was asked name ([`Walk::named_in`]), sorted.
     named: Vec<(u32, Vec<u32>)>,
+    /// `(impl, type)`: [`Walk::impl_type`] of each impl that was asked, sorted.
+    impl_types: Vec<(u32, Option<u32>)>,
 }
 
 impl<'a> Walk<'a> {
@@ -1352,6 +1354,16 @@ impl<'a> Walk<'a> {
 
     /// The type that an impl is for, if its self type resolves to a struct, enum or union.
     fn impl_type(&mut self, unit: u32) -> Option<u32> {
+        let k = self.t.impl_types.partition_point(|t| t.0 < unit);
+        if let Some(t) = self.t.impl_types.get(k).filter(|t| t.0 == unit) {
+            return t.1;
+        }
+        let ty = self.find_impl_type(unit);
+        self.t.impl_types.insert(k, (unit, ty));
+        ty
+    }
+
+    fn find_impl_type(&mut self, unit: u32) -> Option<u32> {
         let side = self.side;
         let (file, _) = side.place(unit);
         let at = side.unit(unit).self_at;
@@ -1440,6 +1452,10 @@ impl<'a> Walk<'a> {
             a.1 |= b.1;
             a.0 == b.0
         });
+        // What a step from this unit can give its unit: [`Walk::run`] takes it only if it
+        // is more than that unit has.
+        let at_most = self.out.level[unit as usize];
+        let in_crate = side.crates_of(file).next().is_some();
         for (name, own) in names {
             for spelling in side.spellings(name) {
                 let i = self.occs(spelling);
@@ -1471,9 +1487,11 @@ impl<'a> Walk<'a> {
                         Target::WildPat => Step::Name(occ.at, Reason::Bound),
                     };
                     // A step with no exact answer only makes its unit possible: a unit
-                    // already reached gains nothing from it.
+                    // already reached gains nothing from it, and one as high as this unit
+                    // gains nothing from an exact step.
                     let exact = matches!(step, Step::Exact(_));
-                    if !exact && self.out.level[occ.pred as usize] != Level::No {
+                    let has = self.out.level[occ.pred as usize];
+                    if (!exact && has != Level::No) || has >= at_most {
                         continue;
                     }
                     // A name with no exact answer can be the unit's only where the
@@ -1488,8 +1506,7 @@ impl<'a> Walk<'a> {
                     }
                     // A procedural macro names what it cannot call only in the code that it
                     // writes, which runs where its macros are called.
-                    let callable =
-                        side.crates_of(file).next().is_some() && side.can_call(pred_file, file);
+                    let callable = in_crate && side.can_call(pred_file, file);
                     let written = (!exact && !callable && !side.test_code(occ.pred))
                         .then(|| side.file_macro_package[pred_file as usize])
                         .filter(|&p| p != NONE);
