@@ -112,6 +112,29 @@ fn a_body_change_selects_the_tests_that_call_it_and_no_other() {
 }
 
 #[test]
+fn a_possible_module_pick_keeps_the_certain_test_it_covers() {
+    // `possible` has an unknown attribute, so it may declare any test of `tests`, and it
+    // calls `a` on a receiver of unknown type: a possible pick of the whole module.
+    let lib = "
+pub fn a() -> u32 { 1 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn certain() { assert_eq!(super::a(), 1); }
+    #[some_attr]
+    fn possible(y: impl Sized) { y.a(); }
+}
+";
+    let repo = Repo::new(&[("Cargo.toml", MANIFEST), ("src/lib.rs", lib)]);
+    repo.commit(&[("src/lib.rs", &lib.replace("{ 1 }", "{ 1 + 0 }"))]);
+    let out = repo.run(&["tests", "HEAD~1..HEAD"]);
+    assert!(out.contains("(1 certain, 1 possible)"), "{out}");
+    assert!(out.contains("certain   tests::certain"), "{out}");
+    assert!(out.contains("possible  tests::*"), "{out}");
+}
+
+#[test]
 fn impact_shows_the_chain_to_the_change() {
     let lib = "pub fn a() -> u32 { 1 }\npub fn mid() -> u32 { a() }\npub fn top() -> u32 { mid() }\npub fn other() {}\n";
     let repo = Repo::new(&[("Cargo.toml", MANIFEST), ("src/lib.rs", lib)]);
