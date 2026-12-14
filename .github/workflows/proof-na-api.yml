@@ -35,3 +35,16 @@ jobs:
         with:
           name: truth-${{ matrix.crate }}
           path: ${{ runner.temp }}/truth
+
+  api:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal && cargo build --release --locked && nproc
+      - run: python3 bench/api/fetch.py --out "$RUNNER_TEMP/rel"
+      - name: api against the truth, with the time of both tools on this runner class
+        run: |
+          uptime
+          python3 bench/api/score.py --rel "$RUNNER_TEMP/rel" --check -q
+          uptime
