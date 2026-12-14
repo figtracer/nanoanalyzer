@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for the scoring of `edges.py`.
+"""Tests for the scoring of `edges.py` and the samples of `callers.py`.
 
 usage: python3 bench/compare/test_edges.py
 
@@ -14,6 +14,7 @@ from collections import defaultdict
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
+import callers  # noqa: E402
 import edges  # noqa: E402
 
 FUTURE = "rust-analyzer cargo core https://example.invalid/core future/Future#"
@@ -41,6 +42,15 @@ class Score(unittest.TestCase):
         # The second site names another crate's trait: `external` is right.
         self.assertEqual(out["external_item"], 0)
         self.assertEqual([w["at"] for w in wrong], ["a.rs:1:1"])
+
+
+
+class UseLines(unittest.TestCase):
+    def test_every_line_of_a_use_item_is_an_import(self):
+        # axum: `pub use self::method_routing::{\n any, ..,\n put, ..\n};`: `put` on the
+        # third line is an import, not a call site.
+        text = ["pub use self::m::{", "    any, get,", "    put, post,", "};", "fn f() { put(); }"]
+        self.assertEqual(callers.use_lines(text), {1, 2, 3, 4})
 
 
 if __name__ == "__main__":
