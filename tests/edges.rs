@@ -1560,6 +1560,17 @@ fn a_default_method_of_a_trait_impl_is_a_method_of_the_type() {
 }
 
 #[test]
+fn a_self_call_in_a_trait_with_an_impl_for_references_is_the_trait_method() {
+    // rustc: in the default method `find`, `self.find_at()` is `Tr::find_at` of `Self`. The
+    // impl of `Tr` for `&M` has a method of that name, but of the same trait.
+    let w = typed(
+        "pub trait Tr { fn find_at(&self) -> u8; fn find(&self) -> u8 { self.find_at() } }\n\
+         impl<'a, M: Tr> Tr for &'a M { fn find_at(&self) -> u8 { 0 } }\n",
+    );
+    assert_eq!(calls(&w, "find_at"), ["k::Tr::find_at"]);
+}
+
+#[test]
 fn a_reference_has_the_standard_traits_of_what_it_points_to() {
     // rustc: on `&mut J`, `y.count()` is `Iterator::count(self)` of the impl for `&mut I`,
     // found by value before the inherent `J::count(self)` at `J`.
