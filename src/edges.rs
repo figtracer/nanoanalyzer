@@ -3,7 +3,6 @@
 
 use crate::{
     facts::{ABSOLUTE, Facts, NONE, PathRef, Seg, SiteKind},
-    outline::Kind,
     resolve::{DefId, Outcome, Reason, World},
 };
 
@@ -158,26 +157,14 @@ pub fn find_defs(world: &World, spec: &str) -> Vec<DefId> {
         .map(|s| s.strip_prefix("r#").unwrap_or(s))
         .collect();
     let name = want.last().copied().unwrap_or_default();
-    let mut out = Vec::new();
-    for file in 0..world.files().len() as u32 {
-        let facts = world.facts(file);
-        let Some(sym) = facts.sym(name) else { continue };
-        for (i, d) in facts.defs.iter().enumerate() {
-            if d.name != sym || matches!(d.kind, Kind::Field | Kind::MacroRules | Kind::Macro) {
-                continue;
-            }
-            let id = DefId {
-                file,
-                def: i as u32,
-            };
+    let named = world.defs_named(name).iter().copied();
+    named
+        .filter(|&id| {
             let path = world.path_of(id);
             let have: Vec<&str> = path.split("::").collect();
-            if have.ends_with(&want) {
-                out.push(id);
-            }
-        }
-    }
-    out
+            have.ends_with(&want)
+        })
+        .collect()
 }
 
 /// `name`, and every name that a `use .. as alias` gives it, in any file.

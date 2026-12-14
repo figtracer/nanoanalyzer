@@ -16,7 +16,7 @@
 
 use std::io;
 
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 
 use crate::{
     facts::{
@@ -1044,6 +1044,7 @@ impl Laid {
             open_methods,
             loose_methods,
             twins,
+            by_name: OnceCell::new(),
         }
     }
 }
@@ -1067,6 +1068,9 @@ pub struct World {
     /// `(file, name)` of each function in braces that a macro of the file may use in any
     /// way: the macro may declare the `cfg` twin of a function of that name. Sorted.
     twins: Vec<(u32, u32)>,
+    /// Each definition but fields and macros, sorted by name, then by file and index: made at
+    /// the first query by name.
+    by_name: OnceCell<Vec<DefId>>,
 }
 
 impl World {
@@ -1084,6 +1088,33 @@ impl World {
 
     pub fn def(&self, id: DefId) -> &Def {
         &self.facts(id.file).defs[id.def as usize]
+    }
+
+    /// The definitions named `name` but fields and macros, by file and index.
+    pub fn defs_named(&self, name: &str) -> &[DefId] {
+        let name_of = |id: &DefId| self.facts(id.file).name(self.def(*id).name);
+        let all = self.by_name.get_or_init(|| {
+            let mut all = Vec::new();
+            for file in 0..self.files().len() as u32 {
+                let defs = &self.facts(file).defs;
+                let named = defs.iter().enumerate().filter(|(_, d)| {
+                    !matches!(d.kind, Kind::Field | Kind::MacroRules | Kind::Macro)
+                });
+                all.extend(named.map(|(i, _)| DefId {
+                    file,
+                    def: i as u32,
+                }));
+            }
+            all.sort_by(|a, b| {
+                name_of(a)
+                    .cmp(name_of(b))
+                    .then((a.file, a.def).cmp(&(b.file, b.def)))
+            });
+            all
+        });
+        let from = all.partition_point(|id| name_of(id) < name);
+        let len = all[from..].partition_point(|id| name_of(id) == name);
+        &all[from..from + len]
     }
 
     /// The file of the module that a `mod name;` item declares, if it was found.
