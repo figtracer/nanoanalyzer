@@ -93,6 +93,20 @@ jobs:
           python3 bench/compare/edges.py --repo "$RUNNER_TEMP/r" --scip "$RUNNER_TEMP/${{ matrix.name }}.scip" --name "${{ matrix.name }}" ${{ matrix.check }} --wrong "$RUNNER_TEMP/wrong.json" || rc=$?
           python3 -c "import json,sys; [print('WRONG', json.dumps(w)) for w in json.load(open(sys.argv[1]))[:400]]" "$RUNNER_TEMP/wrong.json"
           exit $rc
+      - name: edges against SCIP at the base of na-macros
+        if: startsWith(github.ref_name, 'proof/na-macros-')
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          cp "$RUNNER_TEMP/wrong.json" "$RUNNER_TEMP/out/wrong-tip.json"
+          python3 bench/compare/edges.py --repo "$RUNNER_TEMP/r" --scip "$RUNNER_TEMP/${{ matrix.name }}.scip" --out "$RUNNER_TEMP/out/edges-tip.json" >/dev/null
+          python3 bench/compare/edges.py --repo "$RUNNER_TEMP/r" --scip "$RUNNER_TEMP/${{ matrix.name }}.scip" --bin "$RUNNER_TEMP/before-target/release/nanoanalyzer" --out "$RUNNER_TEMP/out/edges-base.json" --wrong "$RUNNER_TEMP/out/wrong-base.json" >/dev/null
+          for f in tip base; do echo "== $f"; python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print(json.dumps(d.get('total', d)))" "$RUNNER_TEMP/out/edges-$f.json"; done
+          cp "$RUNNER_TEMP/${{ matrix.name }}.scip" "$RUNNER_TEMP/out/"
+      - if: startsWith(github.ref_name, 'proof/na-macros-') && matrix.name == 'stateless'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: edges-stateless
+          path: ${{ runner.temp }}/out
       - name: callers against SCIP
         if: matrix.check != ''
         run: |
