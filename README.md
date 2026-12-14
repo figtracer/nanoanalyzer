@@ -74,7 +74,8 @@ nanoanalyzer callees HEAD run                # what an item calls
 nanoanalyzer item-diff main HEAD             # what a branch changed, item by item
 nanoanalyzer swarm main --refs 'refs/heads/agent/*'   # where branches collide, merge order
 nanoanalyzer tests main..HEAD                # the tests a branch can break
-nanoanalyzer --budget 4000 context HEAD src/a.rs:40   # what an edit there needs, in 4000 tokens
+nanoanalyzer context HEAD src/a.rs:40        # what an edit there needs: signatures and tests first
+nanoanalyzer context HEAD src/a.rs:40 --part callers   # then one part in full
 ```
 
 `<rev>` is any git revision. Results are stored under `$NANOANALYZER_STORE`, default
@@ -96,9 +97,11 @@ For other clients, the usual server entry:
 {"mcpServers": {"nanoanalyzer": {"command": "/path/to/nanoanalyzer", "args": ["-C", "/path/to/repo", "mcp"]}}}
 ```
 
-The `context` tool is the one to start with: the item's source, the signatures around it, its
-tests and its history, in a token budget. Every text answer is cut to `budget` tokens (8000
-by default) at whole lines or entries, and says what it left out. See
+The `context` tool is the one to start with. Its first answer is brief (800 tokens at most by
+default): the item's signature, its direct callers and callees as signatures, and the tests
+that reach it, with a line that counts the rest. `part` gives one part in full: `source`,
+`callers`, `callees`, `tests`, `history` or `all`. Every text answer is cut to `budget`
+tokens (8000 by default) at whole lines or entries, and says what it left out. See
 [mcp](docs/cli.md#mcp).
 
 ## What is exact and what is heuristic

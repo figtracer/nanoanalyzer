@@ -1110,7 +1110,7 @@ fn a_failed_fetch_does_not_end_the_mcp_session() {
         "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"t\",\"version\":\"1\"}}}\n".to_string(),
         "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n".to_string(),
         call(1, "callers", "{\"rev\":\"HEAD~1\",\"item\":\"f\"}"),
-        call(2, "context", "{\"target\":\"src/lib.rs:1\"}"),
+        call(2, "context", "{\"target\":\"src/lib.rs:1\",\"part\":\"all\"}"),
     ]
     .concat();
     use std::io::Write;
@@ -1138,7 +1138,7 @@ fn context_history_does_not_fetch_in_a_partial_clone() {
         &p.clone,
         store.path(),
         &[],
-        &["context", "HEAD", "lib1.rs:1"],
+        &["context", "HEAD", "lib1.rs:1", "--part", "all"],
     ));
     assert!(out.contains("pub fn f4_1() {}"), "{out}");
     assert!(
@@ -1196,7 +1196,7 @@ fn history_walk_reads_the_commit_graph() {
         repo.path(),
         store.path(),
         &[("NANOANALYZER_COUNTERS", "1")],
-        &["context", "HEAD", "src/lib.rs:1"],
+        &["context", "HEAD", "src/lib.rs:1", "--part", "all"],
     );
     let text = stdout(&out);
     assert!(text.contains("## history"), "{text}");
@@ -1258,13 +1258,13 @@ fn history_is_the_same_with_the_commit_graph() {
         stdout(&cli(d, store.path(), &[], args))
     };
     let before = run(&["history", "HEAD", "new"]);
-    let context = run(&["context", "HEAD", "new"]);
+    let context = run(&["context", "HEAD", "new", "--part", "all"]);
     git(
         d,
         &["commit-graph", "write", "--reachable", "--changed-paths"],
     );
     assert_eq!(run(&["history", "HEAD", "new"]), before);
-    assert_eq!(run(&["context", "HEAD", "new"]), context);
+    assert_eq!(run(&["context", "HEAD", "new", "--part", "all"]), context);
     let lines: Vec<&str> = before
         .lines()
         .filter(|l| l.starts_with("  ") && l.contains(" ["))
@@ -1311,7 +1311,7 @@ fn context_history_distance_is_the_file_commit() {
         d,
         store.path(),
         &[],
-        &["--format", "json", "context", "HEAD", "f"],
+        &["--format", "json", "context", "HEAD", "f", "--part", "all"],
     ));
     // `f` changed in c1, the third commit of the file from the newest: index 2.
     let first = out
@@ -1354,7 +1354,12 @@ fn context_history_reads_five_file_commits() {
     let gone = &blobs[2];
     fs::remove_file(d.join(".git/objects").join(&gone[..2]).join(&gone[2..])).unwrap();
     let store = TempDir::new().unwrap();
-    let out = stdout(&cli(d, store.path(), &[], &["context", "HEAD", "f"]));
+    let out = stdout(&cli(
+        d,
+        store.path(),
+        &[],
+        &["context", "HEAD", "f", "--part", "all"],
+    ));
     assert!(out.contains("[body] c9"), "{out}");
     assert!(!out.contains("unavailable"), "{out}");
 }
@@ -1409,7 +1414,7 @@ fn context_history_stops_after_five_file_commits() {
         d,
         store.path(),
         &[("NANOANALYZER_COUNTERS", "1")],
-        &["context", "HEAD", "f"],
+        &["context", "HEAD", "f", "--part", "all"],
     );
     let read = objects_read(&out.stderr);
     assert!(

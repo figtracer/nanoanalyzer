@@ -18,6 +18,9 @@ Each budget has a session of its own; the first starts on an empty store or inde
   the tests that then failed. A failing test counts when the context names a test of that
   name, or (nanoanalyzer) lists a `tests` filter that selects it. sem reads a checkout, so
   the clone is checked out at each commit and put back at the end.
+- brief: nanoanalyzer's `context` answers the brief by default; the numbers per budget ask
+  for `part: all` (every part, ranked and cut to the budget), and the `brief` rows ask with no
+  part and no budget: what the first answer holds, and its tokens.
 - latency: wall time of each call, p50 and p99: `callers` and `context`, the first call of
   the first session (it builds the store or index) apart, and the start of a server.
 
@@ -264,9 +267,15 @@ class Tool:
         if self.kind == "sem":
             stop_sem(self.clone)
 
+    def budgets(self, budgets):
+        """The budgets asked: for nanoanalyzer also `brief`, its first answer."""
+        return budgets + ["brief"] if self.kind == "nano" else budgets
+
     def context(self, server, name, path, line, budget, rev=None):
         if self.kind == "nano":
-            args = {"target": f"{path}:{line}", "budget": budget}
+            args = {"target": f"{path}:{line}"}
+            if budget != "brief":
+                args.update(budget=budget, part="all")
             if rev:
                 args["rev"] = rev
             return server.call("context", args)
@@ -359,7 +368,7 @@ def quality(tool, fns, budgets, out_dir):
     session starts on an empty store or index."""
     c = defaultdict(float)
     times = defaultdict(list)
-    for n, b in enumerate(budgets):
+    for n, b in enumerate(tool.budgets(budgets)):
         t = time.perf_counter()
         server = tool.start(cold=n == 0)
         times["start_cold" if n == 0 else "start_warm"].append(time.perf_counter() - t)
@@ -385,7 +394,7 @@ def quality(tool, fns, budgets, out_dir):
                 c[k + "callees_found"] += len(covered(covers, callees)) / len(callees)
         tool.stop(server)
     out = {}
-    for b in budgets:
+    for b in tool.budgets(budgets):
         k = f"b{b}_"
         n = c[k + "calls"] or 1
         out[f"budget_{b}"] = {
@@ -417,7 +426,7 @@ def tests(tool, rows, budgets, out_dir):
             server, head = tool.start(cold=False), commit
         elif server is None:
             server = tool.start(cold=False)
-        for b in budgets:
+        for b in tool.budgets(budgets):
             text, err, _ = tool.context(server, fn, path, line, b, rev=commit)
             if out_dir:
                 with open(os.path.join(out_dir, f"{tool.kind}-tests-{b}-{i}.txt"), "w") as f:
@@ -434,7 +443,7 @@ def tests(tool, rows, budgets, out_dir):
         "rows": c[f"b{b}_rows"],
         "failing_listed": benchlib.ratio(c[f"b{b}_listed"], c[f"b{b}_failing"]),
         "rows_with_a_failing_test": benchlib.ratio(c[f"b{b}_any"], c[f"b{b}_rows"]),
-    } for b in budgets}
+    } for b in tool.budgets(budgets)}
 
 
 def mutant_rows(name):
@@ -485,12 +494,13 @@ def main():
     print(json.dumps(result, indent=1, sort_keys=True))
     if not (a.check or a.save):
         return
-    keep = {f"{k}/{b}": round(result["nano"][f"budget_{b}"][k], 4) for b in budgets
+    nano_budgets = budgets + ["brief"]
+    keep = {f"{k}/{b}": round(result["nano"][f"budget_{b}"][k], 4) for b in nano_budgets
             for k in ("caller_recall", "callee_recall", "target_found")}
     if rows:
         listed = result["nano"]["tests"]
         keep.update({f"failing_listed/{b}": round(listed[f"budget_{b}"]["failing_listed"], 4)
-                     for b in budgets})
+                     for b in nano_budgets})
     base = benchlib.load_baseline(BASELINE) or {}
     if a.save:
         base[a.name] = keep

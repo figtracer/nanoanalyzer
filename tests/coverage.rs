@@ -129,7 +129,11 @@ fn items_get_the_lines_of_their_span() {
     fs::write(repo.path().join("README"), "x").unwrap();
     git(repo.path(), &["add", "-A"]);
     git(repo.path(), &["commit", "-q", "-m", "readme"]);
-    let context = run(repo.path(), store.path(), &["context", "HEAD", "a"]);
+    let context = run(
+        repo.path(),
+        store.path(),
+        &["context", "HEAD", "a", "--part", "tests"],
+    );
     assert!(
         context.contains("## coverage\n  4 of 5 instrumented lines run; run by k$t_a\n"),
         "{context}"

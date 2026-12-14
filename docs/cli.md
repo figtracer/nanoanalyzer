@@ -33,7 +33,7 @@ in `git log`, but object contents are read without them.
 | `impact <from>..<to>` | The items that changed, and every item that can reach one, with its first step there, certain or possible. See [impact and tests](#impact-and-tests). |
 | `tests <from>..<to>` | The tests that can reach a changed item, whole packages for changes that items do not show, a nextest filter and `cargo test` commands. |
 | `swarm <base> [<ref>...] [--refs <pattern>]` | For each branch, the item-diff from its merge base with `<base>`; the items that two branches change; collisions; a merge order. `--refs` takes a `git for-each-ref` pattern, such as `'refs/heads/agent/*'`, and can repeat. See [swarm output](#swarm-output). |
-| `context <rev> <target>` | What an edit of an item needs, in `--budget` tokens (default 8000): its source, the signatures of its callees, the types it names and its callers, the tests that reach it, the commits that changed it, then possible callers and tests. `<target>` is an item, `<path>:<line>`, or `<from>..<to>` for the items that a range changed. See [context](#context). |
+| `context <rev> <target> [--part <part>]` | What an edit of an item needs. First a brief answer in `--budget` tokens (default 800): the target's signature, its first direct callers and callees as signatures, the names of the tests that reach it, and a line that counts the rest by part. `--part` gives one part in full (default budget 4000): `source`, `callers`, `callees` (with the types it names), `tests` (with their chains and coverage) or `history`; `all` is every part, ranked (default budget 8000). `<target>` is an item, `<path>:<line>`, or `<from>..<to>` for the items that a range changed. See [context](#context). |
 | `mcp` | Serves the commands as tools of an MCP server over stdio. See [mcp](#mcp). |
 
 `--stats` prints the derivation work to stderr: blobs parsed and reused, symbol tree nodes built
@@ -439,16 +439,48 @@ and `hits`; the others have `item` and `targets`, and `callers` and `refs --reso
 ## context
 
 ```text
-$ nanoanalyzer --budget 300 context HEAD axum/src/extract/multipart.rs:240
-# context HEAD: 1 targets, 5 entries (215 tokens) in a budget of 300; left out 719 entries (34068 tokens)
+$ nanoanalyzer context HEAD axum/src/extract/multipart.rs:240
+# context HEAD brief: 1 targets, 7 entries (268 tokens) in a budget of 800; left out 718 entries (34002 tokens)
+## MultipartError::from_multer  axum/src/extract/multipart.rs:240
+fn from_multer(multer: multer::Error) -> Self
+## callers
+  axum::extract::multipart::Multipart::next_field  (fn, axum/src/extract/multipart.rs:108)  `pub async fn next_field(&mut self) -> Result<Option<Field<'_>>, MultipartError>`  names it as a value at 113:38
+  axum::extract::multipart::Field::poll_next (impl Stream)  (fn, axum/src/extract/multipart.rs:138)  `fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>>`  names it as a value at 141:38
+  axum::extract::multipart::Field::bytes  (fn, axum/src/extract/multipart.rs:175)  `pub async fn bytes(self) -> Result<Bytes, MultipartError>`  names it as a value at 179:38
+  axum::extract::multipart::Field::text  (fn, axum/src/extract/multipart.rs:183)  `pub async fn text(self) -> Result<String, MultipartError>`  names it as a value at 184:57
+  axum::extract::multipart::Field::chunk  (fn, axum/src/extract/multipart.rs:225)  `pub async fn chunk(&mut self) -> Result<Option<Bytes>, MultipartError>`  names it as a value at 229:38
+## tests
+  axum lib extract::multipart::tests::*  axum/src/extract/multipart.rs:370
+# more: source 1, callers 520, tests 197; ask for a part with `part` (CLI `--part`): source, callers, callees, tests, history, all
+```
+
+The first answer is brief: the target's signature (not its body), its first 6 direct callers
+and 6 callees as signatures with the places of the calls, and the first 8 tests that reach
+it, one line each. The last line counts the entries that only a part gives, by part, and
+names the parts. Ask for one with `--part` (MCP: `part`):
+
+| Part | Holds |
+| --- | --- |
+| `source` | The target's source, whole (or its signature alone when it does not fit). |
+| `callers` | Every caller with its calls, the farther callers of the walk of `tests` with the next step, then the possible callers. |
+| `callees` | Every callee, the types the target names, then the possible callees. |
+| `tests` | Every test that reaches the target with its chain, its coverage, then the possible tests. |
+| `history` | The commits among the last 5 of the target's file that changed it. |
+| `all` | Every part, ranked and cut as below. |
+
+```text
+$ nanoanalyzer --budget 300 context HEAD axum/src/extract/multipart.rs:240 --part all
+# context HEAD: 1 targets, 5 entries (215 tokens) in a budget of 300; left out 719 entries (34105 tokens)
 ## MultipartError::from_multer  axum/src/extract/multipart.rs:240
     fn from_multer(multer: multer::Error) -> Self {
         Self { source: multer }
     }
 ## callers
   axum::extract::multipart::Multipart::next_field  (fn, axum/src/extract/multipart.rs:108)  `pub async fn next_field(&mut self) -> Result<Option<Field<'_>>, MultipartError>`  names it as a value at 113:38
-  ...
-# left out: 11 callers, 511 possible callers, 197 possible tests; raise the budget for them
+  axum::extract::multipart::Field::poll_next (impl Stream)  (fn, axum/src/extract/multipart.rs:138)  `fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>>`  names it as a value at 141:38
+  axum::extract::multipart::Field::bytes  (fn, axum/src/extract/multipart.rs:175)  `pub async fn bytes(self) -> Result<Bytes, MultipartError>`  names it as a value at 179:38
+  axum::extract::multipart::Field::text  (fn, axum/src/extract/multipart.rs:183)  `pub async fn text(self) -> Result<String, MultipartError>`  names it as a value at 184:57
+# left out: 10 callers, 1 tests, 511 possible callers, 197 possible tests; raise the budget for them
 ```
 
 Each entry is whole: the source of a target (or its signature alone when the source does not
@@ -474,9 +506,9 @@ what it left out, by section. The same rules give the same entries on every run.
   walk reaches without an exact chain. A possible group of tests (`tests::*`) that holds a
   certain test ranks with that test.
 
-JSON: `rev`, `target`, `budget`, `tokens`, `entries` (each with `section`, `distance`, `item`,
-`path`, `line`, `tokens` and `text`), and `left_out` (`entries`, `tokens`, and `sections`,
-the count per section).
+JSON: `rev`, `target`, `part`, `budget`, `tokens`, `entries` (each with `section`,
+`distance`, `item`, `path`, `line`, `tokens` and `text`), and `left_out` (`entries`,
+`tokens`, and `sections`, the count per section; for the brief, what only a part gives).
 
 ## api
 
@@ -617,8 +649,9 @@ and a batch or a message over 16 MiB gets `-32600`. Notifications get no answer.
 The tools are the commands, with the same names (`item-diff` is `item_diff`) and the same
 output: `context`, `defs`, `refs`, `callers`, `callees`, `outline`, `symbols`, `item_diff`,
 `impact`, `tests`, `api`, `history` and `swarm`. Each takes `rev` (default `HEAD`) where the command does,
-`format` (`text` or `json`) and `budget` (text only; default 8000 tokens). A command that
-fails gives a result with `isError` and the error line.
+`format` (`text` or `json`) and `budget` (text only; default 8000 tokens). `context` also
+takes `part`, as `--part`; its default budget is that of the part (800 for the brief). A
+command that fails gives a result with `isError` and the error line.
 
 One process serves one repository. It keeps the records it read in memory (256 MiB, all
 dropped when full) and the last 2 revisions it loaded, so a second call on a revision reads

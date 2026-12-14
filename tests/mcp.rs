@@ -491,7 +491,7 @@ fn every_tool_answers_as_its_command() {
 #[test]
 fn context_holds_what_an_edit_needs() {
     let repo = Repo::new();
-    let text = repo.cli(&["context", "HEAD", "helper"]);
+    let text = repo.cli(&["context", "HEAD", "helper", "--part", "all"]);
     let has = |s: &str| assert!(text.contains(s), "{s:?} in\n{text}");
     // The source with its docs, from the start of its line.
     has(
@@ -514,9 +514,9 @@ fn context_holds_what_an_edit_needs() {
     assert!(history[0].ends_with("[body] helper: add"), "{history:?}");
     assert!(history[1].ends_with("[added] first"), "{history:?}");
     // A line inside the body names the same item; so does the range that changed it.
-    let at_line = repo.cli(&["context", "HEAD", "src/lib.rs:7"]);
+    let at_line = repo.cli(&["context", "HEAD", "src/lib.rs:7", "--part", "all"]);
     assert_eq!(at_line, text);
-    let range = repo.cli(&["context", "HEAD~1..HEAD"]);
+    let range = repo.cli(&["context", "HEAD~1..HEAD", "--part", "all"]);
     assert_eq!(
         range.lines().skip(1).collect::<Vec<_>>(),
         text.lines().skip(1).collect::<Vec<_>>()
@@ -569,7 +569,7 @@ fn context_history_is_that_of_git_log() {
         "2030-01-05T00:00:00+0000",
         &["merge", "-q", "--no-ff", "-m", "merge side", "side"],
     );
-    let text = repo.cli(&["context", "HEAD", "helper"]);
+    let text = repo.cli(&["context", "HEAD", "helper", "--part", "all"]);
     let history: Vec<&str> = text
         .lines()
         .skip_while(|l| *l != "## history")
@@ -600,7 +600,7 @@ fn context_lists_functions_named_as_values() {
     let v = "pub fn via_value() -> Option<u32> {\n    Some(&crate::Shape { w: 1 }).map(crate::helper)\n}\n";
     repo.commit(&[("src/lib.rs", &lib), ("src/v.rs", v)], "v");
     // `map(helper)` may call `helper`: the function that names it depends on it.
-    let text = repo.cli(&["context", "HEAD", "helper"]);
+    let text = repo.cli(&["context", "HEAD", "helper", "--part", "all"]);
     let caller = "  k::v::via_value  (fn, src/v.rs:1)  `pub fn via_value() -> Option<u32>`  \
                   names it as a value at 2:45\n";
     assert!(text.contains(caller), "{text}");
@@ -635,7 +635,7 @@ fn context_lists_what_a_call_with_no_exact_answer_may_call() {
     );
     repo.commit(&[("src/lib.rs", &lib)], "poke");
     // The closure's parameter has no known type: `poke` is the one method of that name.
-    let text = repo.cli(&["context", "HEAD", "prod"]);
+    let text = repo.cli(&["context", "HEAD", "prod", "--part", "callees"]);
     let possible = "## possible callees\n  k::P::poke  (fn, src/lib.rs:28)  `pub fn poke(&self) -> u32`  .poke at 33:24\n";
     assert!(text.contains(possible), "{text}");
 }
@@ -649,7 +649,7 @@ fn context_ranks_a_possible_group_of_tests_with_the_certain_test_it_holds() {
                    #[some_attr]\n    fn possible(y: impl Sized) {\n        y.a();\n    }\n}\n";
     repo.commit(&[("src/lib.rs", lib)], "groups");
     // `tests::*` runs the certain test `tests::certain`: it goes before the farther callers.
-    let text = repo.cli(&["context", "HEAD", "a", "--budget", "200"]);
+    let text = repo.cli(&["context", "HEAD", "a", "--part", "all", "--budget", "200"]);
     let group = "## possible tests\n  k lib tests::*  src/lib.rs:18\n";
     assert!(text.contains(group), "{text}");
 }
@@ -657,7 +657,9 @@ fn context_ranks_a_possible_group_of_tests_with_the_certain_test_it_holds() {
 #[test]
 fn context_cuts_whole_entries_to_the_budget() {
     let repo = Repo::new();
-    let full = repo.cli(&["--format", "json", "context", "HEAD", "helper"]);
+    let full = repo.cli(&[
+        "--format", "json", "context", "HEAD", "helper", "--part", "all",
+    ]);
     let full = parse(full.trim()).unwrap();
     let Some(Value::Array(all)) = full.get("entries") else {
         panic!()
@@ -667,7 +669,15 @@ fn context_cuts_whole_entries_to_the_budget() {
         .map(|e| e.get("text").unwrap().as_str().unwrap())
         .collect();
     for budget in [60, 90, 130] {
-        let text = repo.cli(&["context", "HEAD", "helper", "--budget", &budget.to_string()]);
+        let text = repo.cli(&[
+            "context",
+            "HEAD",
+            "helper",
+            "--part",
+            "all",
+            "--budget",
+            &budget.to_string(),
+        ]);
         assert!(
             tokens(text.as_bytes()) <= budget,
             "{budget}: {}\n{text}",
@@ -682,6 +692,8 @@ fn context_cuts_whole_entries_to_the_budget() {
             "context",
             "HEAD",
             "helper",
+            "--part",
+            "all",
             "--budget",
             &budget.to_string(),
         ]);
@@ -706,7 +718,9 @@ fn context_cuts_whole_entries_to_the_budget() {
         assert_eq!(kept.len() as u64 + left, all.len() as u64);
     }
     // Ranked: what the budget keeps first is the source, then the certain near entries.
-    let small = repo.cli(&["context", "HEAD", "helper", "--budget", "90"]);
+    let small = repo.cli(&[
+        "context", "HEAD", "helper", "--part", "all", "--budget", "90",
+    ]);
     assert!(small.contains("## helper"), "{small}");
     assert!(!small.contains("## history"), "{small}");
 }

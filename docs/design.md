@@ -622,6 +622,9 @@ macOS does not enforce `ulimit -v`, so that column runs on Linux only.
   reached items.
 - `context` counts 4 bytes as a token. Code in model tokenizers runs near 3 to 4 bytes a
   token, so a budget can hold up to about a third more real tokens than it says.
+- The first `context` answer, the brief, lists at most 6 direct callers, 6 callees and 8
+  tests, in rank order, one line each, and the target's signature without its body. It
+  gathers every part as `all` does, so it takes the same time; only the answer is smaller.
 - `context` lists the callees that `callees` resolves, with those of the functions declared
   in its body. For a call with no exact answer it lists possible callees by name: the
   repository's functions of that name, at most 4 and nearest file first, and none when there

@@ -55,9 +55,12 @@ commands:
   api <from>..<to> | <from> <to>      the public API changes of each library crate, each
                                       major, minor or unknown by a named rule, and the
                                       version bump they need against the manifest's
-  context <rev> <target>              what an edit of an item needs: its source, the
-                                      signatures around it, its tests and history, in
-                                      --budget tokens (default 8000)
+  context <rev> <target> [--part <part>]
+                                      what an edit of an item needs: first its signature,
+                                      its direct callers and callees and its tests, in
+                                      --budget tokens (default 800); --part gives one part
+                                      in full: source, callers, callees, tests, history or
+                                      all (default budget 4000, all 8000)
   history <rev> <target>              the commits that changed an item, newest first: its
                                       signature, body or attributes, a rename, a move, its
                                       addition; a target as for context, but no range
@@ -163,6 +166,7 @@ pub enum Command {
     Context {
         rev: OsString,
         target: String,
+        part: context::Part,
     },
     History {
         rev: OsString,
@@ -275,6 +279,7 @@ pub fn parse(mut args: Vec<OsString>) -> io::Result<Parsed> {
     let mut test = None;
     let mut suite = None;
     let mut coverage = None;
+    let mut part = None;
     // Each positional argument as text, and as given, for revisions.
     let mut rest = Vec::new();
     let mut raw = Vec::new();
@@ -318,6 +323,15 @@ pub fn parse(mut args: Vec<OsString>) -> io::Result<Parsed> {
             "--suite" => suite = Some(value().ok_or_else(|| usage_err("--suite needs a list"))?),
             "--coverage" => {
                 coverage = Some(value().ok_or_else(|| usage_err("--coverage needs a revision"))?)
+            }
+            "--part" => {
+                let p = value().ok_or_else(|| usage_err("--part needs a part"))?;
+                part = Some(context::Part::parse(&p).ok_or_else(|| {
+                    usage_err(&format!(
+                        "--part is one of: brief, {}",
+                        context::Part::NAMES
+                    ))
+                })?)
             }
             "--refs" => {
                 ref_patterns.push(value().ok_or_else(|| usage_err("--refs needs a pattern"))?)
@@ -382,12 +396,14 @@ pub fn parse(mut args: Vec<OsString>) -> io::Result<Parsed> {
             context::Target::Range(_, to) => Command::Context {
                 rev: to.into(),
                 target: args[0].clone(),
+                part: part.take().unwrap_or(context::Part::Brief),
             },
             _ => return Ok(Parsed::Usage),
         },
         ("context", 2) => Command::Context {
             rev: rev(),
             target: args[1].clone(),
+            part: part.take().unwrap_or(context::Part::Brief),
         },
         ("coverage", 2) if args[0] == "import" && test.is_none() && suite.is_some() => {
             Command::CoverageSuite {
@@ -434,7 +450,12 @@ pub fn parse(mut args: Vec<OsString>) -> io::Result<Parsed> {
         Command::Refs { .. } | Command::Resolved { .. } => at.is_some(),
         _ => resolved || at.is_some(),
     };
-    if used(&command) || !ref_patterns.is_empty() || suite.is_some() || coverage.is_some() {
+    if used(&command)
+        || !ref_patterns.is_empty()
+        || suite.is_some()
+        || coverage.is_some()
+        || part.is_some()
+    {
         return Ok(Parsed::Usage);
     }
     Ok(Parsed::Run {
@@ -831,12 +852,12 @@ impl Session {
             }
             return Ok(None);
         }
-        if let Command::Context { rev, target } = &req.command {
-            let budget = req.budget.unwrap_or(context::DEFAULT_BUDGET);
+        if let Command::Context { rev, target, part } = &req.command {
+            let budget = req.budget.unwrap_or(part.budget());
             let packed = context::Target::parse(target)
                 .find(self, &tree, &text(rev))?
                 .gather(self)?
-                .pack(budget);
+                .view(*part, budget);
             match json {
                 true => packed.write_json(out, target)?,
                 false => packed.write_text(out, target)?,

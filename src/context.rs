@@ -3,6 +3,10 @@
 //! commits that changed it, ranked: certain before possible, near before far. The answer is cut
 //! at entries, never inside one, and says what it left out.
 //!
+//! The first answer is brief: the target's signature, its direct callers and callees as
+//! signatures, and the names of its tests. A part (`source`, `callers`, `callees`, `tests`,
+//! `history`, or `all`) gives that part in full.
+//!
 //! It runs the same functions as `callers`, `callees`, `tests` and `item-diff`.
 
 use std::io::{self, Write};
@@ -20,8 +24,91 @@ use crate::{
     source::ObjectId,
 };
 
-/// The budget when none is given, in tokens (see [`crate::budget`]).
+/// The budget of text answers when none is given, in tokens (see [`crate::budget`]); that of
+/// the `all` part of a context.
 pub const DEFAULT_BUDGET: usize = 8000;
+
+/// The budget of the brief first answer when none is given.
+const BRIEF_BUDGET: usize = 800;
+/// The budget of one part when none is given.
+const PART_BUDGET: usize = 4000;
+/// Direct callers, and callees, that the brief lists, each.
+const BRIEF_RELATED: usize = 6;
+/// Test names that the brief lists.
+const BRIEF_TESTS: usize = 8;
+
+/// What a context answers: the brief first answer, one part in full, or all parts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Part {
+    Brief,
+    Source,
+    Callers,
+    Callees,
+    Tests,
+    History,
+    All,
+}
+
+impl Part {
+    /// The names a caller can ask for, in the order the brief offers them.
+    pub const NAMES: &str = "source, callers, callees, tests, history, all";
+
+    pub fn parse(s: &str) -> Option<Part> {
+        Some(match s {
+            "brief" => Part::Brief,
+            "source" => Part::Source,
+            "callers" => Part::Callers,
+            "callees" => Part::Callees,
+            "tests" => Part::Tests,
+            "history" => Part::History,
+            "all" => Part::All,
+            _ => return None,
+        })
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Part::Brief => "brief",
+            Part::Source => "source",
+            Part::Callers => "callers",
+            Part::Callees => "callees",
+            Part::Tests => "tests",
+            Part::History => "history",
+            Part::All => "all",
+        }
+    }
+
+    /// The budget when none is given.
+    pub fn budget(self) -> usize {
+        match self {
+            Part::Brief => BRIEF_BUDGET,
+            Part::All => DEFAULT_BUDGET,
+            _ => PART_BUDGET,
+        }
+    }
+
+    /// The part that holds a section.
+    fn of(section: Section) -> Part {
+        match section {
+            Section::Source => Part::Source,
+            Section::Callees | Section::Types | Section::PossibleCallees => Part::Callees,
+            Section::Callers | Section::PossibleCallers => Part::Callers,
+            Section::Tests | Section::Coverage | Section::PossibleTests => Part::Tests,
+            Section::History => Part::History,
+        }
+    }
+
+    /// How many entries of a section the brief lists.
+    fn brief_room(e: &Entry) -> usize {
+        match e.section {
+            Section::Source => usize::MAX,
+            Section::Callers if e.distance == 1 => BRIEF_RELATED,
+            Section::Callees => BRIEF_RELATED,
+            Section::Tests => BRIEF_TESTS,
+            _ => 0,
+        }
+    }
+}
 
 /// The commits that changed the target's file that `context` looks at, newest first.
 const HISTORY: usize = 5;
@@ -772,6 +859,7 @@ fn history(
 
 /// A context cut to its budget.
 pub struct Packed {
+    pub part: Part,
     pub budget: usize,
     pub targets: usize,
     pub rev: String,
@@ -779,19 +867,68 @@ pub struct Packed {
     pub kept: Vec<Entry>,
     /// The entries left out, in rank order.
     pub left: Vec<Entry>,
+    /// For the brief, the entries that only a part gives, whole: what the last line counts.
+    pub aside: Vec<Entry>,
 }
 
 impl Gathered {
+    /// The entries of a part, cut to `budget`. The brief keeps the target's signature, the
+    /// first direct callers and callees and the first test names, one line each, and sets
+    /// the rest aside; a part keeps its sections whole; `all` keeps every section.
+    pub fn view(mut self, part: Part, budget: usize) -> Packed {
+        self.entries.sort_by_key(|e| e.rank());
+        let mut aside = Vec::new();
+        match part {
+            Part::All => {}
+            Part::Brief => {
+                let mut listed: Vec<(Section, usize)> = Vec::new();
+                let mut keep = Vec::new();
+                for e in std::mem::take(&mut self.entries) {
+                    let n = match listed.iter_mut().find(|l| l.0 == e.section) {
+                        Some(l) => &mut l.1,
+                        None => {
+                            listed.push((e.section, 0));
+                            &mut listed.last_mut().expect("pushed").1
+                        }
+                    };
+                    if *n >= Part::brief_room(&e) {
+                        aside.push(e);
+                        continue;
+                    }
+                    *n += 1;
+                    let first = e.text.lines().next().unwrap_or("").to_string();
+                    let line = match e.section {
+                        // The signature; the source itself is a part.
+                        Section::Source => e.short.clone().unwrap_or(first),
+                        _ => first,
+                    };
+                    if e.section == Section::Source {
+                        aside.push(e.clone());
+                    }
+                    keep.push(Entry {
+                        text: line,
+                        short: None,
+                        ..e
+                    });
+                }
+                self.entries = keep;
+            }
+            p => self.entries.retain(|e| Part::of(e.section) == p),
+        }
+        self.pack(part, aside, budget)
+    }
+
     /// Keeps entries in rank order while they fit, a shorter text if only that fits, and
     /// leaves out the rest. The printed answer, headings included, fits the budget.
-    pub fn pack(mut self, budget: usize) -> Packed {
-        self.entries.sort_by_key(|e| e.rank());
+    fn pack(self, part: Part, aside: Vec<Entry>, budget: usize) -> Packed {
         let mut packed = Packed {
+            part,
             budget,
             targets: self.targets,
             rev: self.rev,
             kept: Vec::new(),
             left: Vec::new(),
+            aside,
         };
         let mut used = tokens(packed.frame("").as_bytes());
         for mut e in self.entries {
@@ -819,17 +956,32 @@ impl Gathered {
 impl Packed {
     /// The first line, with `rest` after the counts.
     fn frame(&self, rest: &str) -> String {
-        let n = |v: &[Entry]| v.iter().map(|e| tokens(e.text.as_bytes())).sum::<usize>();
+        let n = |v: &[&Entry]| v.iter().map(|e| tokens(e.text.as_bytes())).sum::<usize>();
+        let part = match self.part {
+            Part::All => String::new(),
+            p => format!(" {}", p.as_str()),
+        };
+        let left = self.left_out();
         format!(
-            "# context {}: {} targets, {} entries ({} tokens) in a budget of {}; left out {} entries ({} tokens){rest}\n",
+            "# context {}{part}: {} targets, {} entries ({} tokens) in a budget of {}; left out {} entries ({} tokens){rest}\n",
             self.rev,
             self.targets,
             self.kept.len(),
-            n(&self.kept),
+            n(&self.kept.iter().collect::<Vec<_>>()),
             self.budget,
-            self.left.len(),
-            n(&self.left),
+            left.len(),
+            n(&left),
         )
+    }
+
+    /// The entries the answer does not hold: those the budget left out, and for the brief
+    /// those set aside. A source that the brief cut to its signature counts once.
+    fn left_out(&self) -> Vec<&Entry> {
+        let cut = self
+            .left
+            .iter()
+            .filter(|e| !(self.part == Part::Brief && e.section == Section::Source));
+        cut.chain(&self.aside).collect()
     }
 
     fn text_len(&self) -> usize {
@@ -840,15 +992,7 @@ impl Packed {
 
     /// The left-out entries, counted by section.
     fn left_by_section(&self) -> Vec<(Section, usize)> {
-        let mut by: Vec<(Section, usize)> = Vec::new();
-        for e in &self.left {
-            match by.iter_mut().find(|b| b.0 == e.section) {
-                Some(b) => b.1 += 1,
-                None => by.push((e.section, 1)),
-            }
-        }
-        by.sort();
-        by
+        count_by(self.left_out(), |e| e.section)
     }
 
     pub fn write_text(&self, out: &mut impl Write, _target: &str) -> io::Result<()> {
@@ -867,6 +1011,22 @@ impl Packed {
             for e in run {
                 writeln!(out, "  {}", e.text)?;
             }
+        }
+        if self.part == Part::Brief {
+            let more = count_by(self.left_out(), |e| Part::of(e.section));
+            let parts: Vec<String> = more
+                .iter()
+                .map(|(p, n)| format!("{} {n}", p.as_str()))
+                .collect();
+            if !parts.is_empty() {
+                writeln!(
+                    out,
+                    "# more: {}; ask for a part with `part` (CLI `--part`): {}",
+                    parts.join(", "),
+                    Part::NAMES
+                )?;
+            }
+            return Ok(());
         }
         let left = self.left_by_section();
         if !left.is_empty() {
@@ -902,23 +1062,39 @@ impl Packed {
             .iter()
             .map(|(s, n)| format!("{}:{n}", js(s.as_str())))
             .collect();
+        let left_out = self.left_out();
         writeln!(
             out,
-            "{{\"version\":{},\"command\":\"context\",\"rev\":{},\"target\":{},\"budget\":{},\"tokens\":{},\"entries\":[{}],\"left_out\":{{\"entries\":{},\"tokens\":{},\"sections\":{{{}}}}}}}",
+            "{{\"version\":{},\"command\":\"context\",\"rev\":{},\"target\":{},\"part\":\"{}\",\"budget\":{},\"tokens\":{},\"entries\":[{}],\"left_out\":{{\"entries\":{},\"tokens\":{},\"sections\":{{{}}}}}}}",
             crate::cli::JSON_VERSION,
             js(&self.rev),
             js(target),
+            self.part.as_str(),
             self.budget,
             self.text_len(),
             kept.join(","),
-            self.left.len(),
-            self.left
+            left_out.len(),
+            left_out
                 .iter()
                 .map(|e| tokens(e.text.as_bytes()))
                 .sum::<usize>(),
             left.join(",")
         )
     }
+}
+
+/// Entries counted by a key, in key order.
+fn count_by<K: Ord + Copy>(entries: Vec<&Entry>, key: impl Fn(&Entry) -> K) -> Vec<(K, usize)> {
+    let mut by: Vec<(K, usize)> = Vec::new();
+    for e in entries {
+        let k = key(e);
+        match by.iter_mut().find(|b| b.0 == k) {
+            Some(b) => b.1 += 1,
+            None => by.push((k, 1)),
+        }
+    }
+    by.sort();
+    by
 }
 
 #[cfg(test)]

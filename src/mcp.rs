@@ -335,9 +335,9 @@ const RANGE: Arg = (
 const TOOLS: &[(&str, &str, &[Arg])] = &[
     (
         "context",
-        "What an edit of an item needs, in a token budget: its source, the signatures of what it \
-         calls and names and of its callers, the tests that reach it, and the commits that \
-         changed it. Certain before possible, near before far; says what it left out.",
+        "What an edit of an item needs. First a brief answer: its signature, its direct \
+         callers and callees as signatures, and the tests that reach it, with a line that \
+         counts the rest. `part` gives one part in full.",
         &[
             REV,
             (
@@ -346,6 +346,13 @@ const TOOLS: &[(&str, &str, &[Arg])] = &[
                 true,
                 "an item (`Type::new`), `<path>:<line>`, or `<from>..<to>` for the items a \
                  range changed (then `rev` is not used)",
+            ),
+            (
+                "part",
+                "string",
+                false,
+                "`source`, `callers`, `callees`, `tests`, `history` or `all` in full, cut to \
+                 `budget` (default 4000, all 8000); without it the brief (default budget 800)",
             ),
         ],
     ),
@@ -477,7 +484,7 @@ fn tools_list() -> String {
                     "budget",
                     "integer",
                     false,
-                    "tokens of text to return, 4 bytes each; default 8000",
+                    "tokens of text to return, 4 bytes each; default 8000, for context see `part`",
                 ),
                 MACROS,
             ];
@@ -563,7 +570,7 @@ pub fn request(tool: &str, args: &Value) -> Result<Request, String> {
     };
     let budget = match args.get("budget").and_then(Value::as_u64) {
         Some(n) => Some(usize::try_from(n).unwrap_or(usize::MAX)),
-        None if json => None,
+        None if json || tool == "context" => None,
         None => Some(DEFAULT_BUDGET),
     };
     let command = match tool {
@@ -573,7 +580,13 @@ pub fn request(tool: &str, args: &Value) -> Result<Request, String> {
                 crate::context::Target::Range(_, to) => OsString::from(to),
                 _ => rev(),
             };
-            Command::Context { rev, target }
+            let part = match s("part") {
+                None => crate::context::Part::Brief,
+                Some(p) => crate::context::Part::parse(&p).ok_or_else(|| {
+                    format!("`part` is one of: brief, {}", crate::context::Part::NAMES)
+                })?,
+            };
+            Command::Context { rev, target, part }
         }
         "defs" => match s("at") {
             Some(at) => Command::DefAt {
