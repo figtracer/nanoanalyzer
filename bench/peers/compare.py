@@ -56,10 +56,15 @@ class Graph(mcp.Tool):
 
     def ranges(self, server, name, path, line):
         text, error, _ = self.callers(server, name, path, line)
-        if error or "error" in json.loads(text):
+        if error:
             return None
+        data = json.loads(text)
+        if "error" in data:
+            return None
+        if data.get("limit_hit") or data.get("budget", {}).get("omitted"):
+            raise ValueError(f"incomplete caller traversal for {name}")
         return {span(json.loads(checked(server, "get_ast_node", node_id=c["node_id"],
-                                        compact=True))) for c in json.loads(text)["callers"]}
+                                        compact=True))) for c in data["callers"]}
 
     def context(self, server, name, path, line, budget):
         node = self.targets[name, path, line]
@@ -151,22 +156,22 @@ def score_callers(tools, truth, sample, fns):
     n = sum(len(sites) for *_, sites in sample)
     print("functions", len(sample), "truth sites", n)
     counts = defaultdict(int)
-    for tool in tools:
-        key = tool.kind
+    nano, *peers = tools
+    for _, name, at, sites in sample:
+        got = callers.nano_answer(nano.binary, nano.clone, nano.home, name, at)
+        if got is not None:
+            callers.tally_nano(counts, truth, sites, got)
+    for tool in peers:
         with closing(tool.start(cold=True)) as server:
             if isinstance(tool, Memory):
                 tool.symbols(server)
-            if key != "nano":
-                tool.targets = {f[:3]: tool.target(server, *f[:3]) for f in fns}
+            tool.targets = {f[:3]: tool.target(server, *f[:3]) for f in fns}
             for _, name, at, sites in sample:
-                if key == "nano":
-                    got = callers.nano_answer(tool.binary, tool.clone, tool.home, name, at)
-                    if got is not None:
-                        callers.tally_nano(counts, truth, sites, got)
-                else:
-                    ranges = tool.ranges(server, name, *at)
-                    if ranges is not None:
-                        callers.tally_ranges(counts, key, truth, sites, ranges, set())
+                ranges = tool.ranges(server, name, *at)
+                if ranges is not None:
+                    callers.tally_ranges(counts, tool.kind, truth, sites, ranges, set())
+    for tool in tools:
+        key = tool.kind
         if not counts[key + "_entities"]:
             raise ValueError(f"no scored callers from {key}")
         print("callers", key, json.dumps({k: v for k, v in counts.items() if k.startswith(key)}),
@@ -202,7 +207,8 @@ def main(root, name):
     truth = edges.Truth(repo, scip)
     sample = callers.samples(truth, repo, 100)
     fns = mcp.samples(mcp.Truth(repo, scip), 30)
-    if len(sample) != 100 or len(fns) != 30:
+    expected = benchlib.load_baseline(callers.BASELINE)[name]["truth_sites"]
+    if len(sample) != 100 or len(fns) != 30 or sum(len(s) for *_, s in sample) != expected:
         sys.exit("incomplete SCIP sample")
     tools = []
     for cls, key, binary in [(mcp.Tool, "nano", "nanoanalyzer"), (Graph, "graph", "code-graph-mcp"),
@@ -216,6 +222,8 @@ def main(root, name):
     score_callers(tools, truth, sample, fns)
     for tool in tools:
         result = mcp.quality(tool, fns, [2000, 8000], None)
+        # quality includes lookup misses with no MCP call. Time common targets separately.
+        del result["latency_ms"]
         print("context", tool.kind, json.dumps(result))
     latency(tools, fns)
     rows = mcp.mutant_rows(name)
