@@ -10,7 +10,7 @@ use std::{
 };
 
 use crate::{
-    budget, context,
+    api, budget, context,
     edges::{self, At, Occurrence, Refs},
     impact::{self, Level, Selection, Side, What},
     json::js,
@@ -47,6 +47,9 @@ commands:
   tests <from>..<to> | <from>         the tests that can reach a changed item, with a nextest
                                       filter and cargo commands; whole packages for what the
                                       items do not show
+  api <from>..<to> | <from> <to>      the public API changes of each library crate, each
+                                      major, minor or unknown by a named rule, and the
+                                      version bump they need against the manifest's
   context <rev> <target>              what an edit of an item needs: its source, the
                                       signatures around it, its tests and history, in
                                       --budget tokens (default 8000)
@@ -57,7 +60,7 @@ A context <target> is an item, <path>:<line>, or <from>..<to> for the items a ra
 impact and tests take `<from> <to>` too; with `<from>` alone they compare it with the working
 tree, and `<a>...<b>` starts at the merge base.
 --format json prints one JSON object for index, defs, refs, callers, callees, item-diff,
-swarm, impact, tests and context.
+swarm, impact, tests, api and context.
 --budget N cuts text output to N tokens (4 bytes each) at a line, and says what it cut.
 The store is $NANOANALYZER_STORE, else ~/.nanoanalyzer/store.";
 
@@ -134,6 +137,9 @@ pub enum Command {
     Tests {
         range: Vec<String>,
     },
+    Api {
+        range: Vec<String>,
+    },
     Context {
         rev: OsString,
         target: String,
@@ -156,6 +162,7 @@ impl Command {
             Command::Swarm { .. } => "swarm",
             Command::Impact { .. } => "impact",
             Command::Tests { .. } => "tests",
+            Command::Api { .. } => "api",
             Command::Context { .. } => "context",
         }
     }
@@ -337,6 +344,7 @@ pub fn parse(mut args: Vec<OsString>) -> io::Result<Parsed> {
         },
         ("impact", 1 | 2) => Command::Impact { range: args },
         ("tests", 1 | 2) => Command::Tests { range: args },
+        ("api", 1 | 2) => Command::Api { range: args },
         _ => return Ok(Parsed::Usage),
     };
     let used = |c: &Command| match c {
@@ -416,7 +424,7 @@ impl Session {
     pub fn respond(&mut self, req: &Request, out: &mut impl Write) -> io::Result<()> {
         let ix = &mut self.ix;
         (ix.stats, ix.reads) = Default::default();
-        (ix.fact_stats, ix.mark_stats) = Default::default();
+        (ix.fact_stats, ix.mark_stats, ix.api_stats) = Default::default();
         self.io_at_start = (
             ix.store.io(),
             ix.source.objects_read(),
@@ -508,6 +516,25 @@ impl Session {
                     eprintln!("{}", impact_stats(&selection, ix, false));
                 }
                 self.loads.give_back(selection);
+                return Ok(None);
+            }
+            Command::Api { range } => {
+                let (from, to, range) = self.range(range)?;
+                let old = api::Side::load(&mut self.ix, &range.from)?;
+                let new = api::Side::load(&mut self.ix, &range.to)?;
+                let reports = api::compare(&old, &new);
+                let to = to.as_deref().unwrap_or("(working tree)");
+                match json {
+                    true => write_api_json(out, &from, to, &reports, &self.ix)?,
+                    false => write_api_text(out, &reports)?,
+                }
+                if stats {
+                    let (f, a) = (self.ix.fact_stats, self.ix.api_stats);
+                    eprintln!(
+                        "facts: parsed {}, reused {}; api: parsed {}, reused {}",
+                        f.parsed, f.reused, a.parsed, a.reused
+                    );
+                }
                 return Ok(None);
             }
             Command::Index { rev }
@@ -2119,6 +2146,125 @@ fn write_tests_json(
         js(&s.nextest()),
         js_list(s.cargo()),
         impact_stats(s, ix, true)
+    )
+}
+
+/// Whether the manifest's bump covers what the changes need: `None` if the versions are not
+/// `x.y.z`.
+fn bump_enough(r: &api::CrateReport) -> Option<bool> {
+    r.bumped().map(|b| b >= r.needed())
+}
+
+fn write_api_text(out: &mut impl Write, reports: &[api::CrateReport]) -> io::Result<()> {
+    let mut counts = [0usize; 3];
+    for r in reports {
+        let v = |v: &Option<String>| v.clone().unwrap_or_else(|| "?".to_string());
+        let what = match r.presence {
+            api::Presence::Added => "added".to_string(),
+            api::Presence::Removed => "removed".to_string(),
+            api::Presence::Both => format!("needs {}", r.needed().as_str()),
+        };
+        let manifest = match (r.bumped(), bump_enough(r), r.unknown()) {
+            (None, ..) => "manifest versions are not x.y.z".to_string(),
+            (Some(b), Some(true), 0) => format!("manifest bump {}: enough", b.as_str()),
+            (Some(b), Some(true), _) if r.needed() == api::Bump::Major => {
+                format!("manifest bump {}: enough", b.as_str())
+            }
+            (Some(b), Some(true), n) => {
+                format!(
+                    "manifest bump {}: enough unless one of {n} unknown changes breaks",
+                    b.as_str()
+                )
+            }
+            (Some(b), _, _) => format!("manifest bump {}: too small", b.as_str()),
+        };
+        writeln!(
+            out,
+            "{} {} -> {}: {what}; {manifest}",
+            r.name,
+            v(&r.old_version),
+            v(&r.new_version)
+        )?;
+        for f in &r.findings {
+            counts[f.class as usize] += 1;
+            writeln!(
+                out,
+                "  {:<8} {:<11} {}  {}: {}",
+                f.class.as_str(),
+                f.kind,
+                f.path,
+                f.rule,
+                f.detail
+            )?;
+        }
+    }
+    writeln!(
+        out,
+        "# {} crates: {} major, {} minor, {} unknown",
+        reports.len(),
+        counts[0],
+        counts[1],
+        counts[2]
+    )
+}
+
+fn write_api_json(
+    out: &mut impl Write,
+    from: &str,
+    to: &str,
+    reports: &[api::CrateReport],
+    ix: &Index<GitSource>,
+) -> io::Result<()> {
+    let opt = |v: &Option<String>| v.as_deref().map_or("null".to_string(), js);
+    let crates: Vec<String> = reports
+        .iter()
+        .map(|r| {
+            let changes: Vec<String> = r
+                .findings
+                .iter()
+                .map(|f| {
+                    format!(
+                        "{{\"class\":\"{}\",\"kind\":{},\"path\":{},\"rule\":\"{}\",\"detail\":{}}}",
+                        f.class.as_str(),
+                        js(f.kind),
+                        js(&f.path),
+                        f.rule,
+                        js(&f.detail)
+                    )
+                })
+                .collect();
+            let presence = match r.presence {
+                api::Presence::Both => "both",
+                api::Presence::Added => "added",
+                api::Presence::Removed => "removed",
+            };
+            format!(
+                "{{\"name\":{},\"package\":{},\"presence\":\"{presence}\",\"old_version\":{},\"new_version\":{},\"needed\":\"{}\",\"bumped\":{},\"enough\":{},\"unknown\":{},\"items\":[{},{}],\"changes\":[{}]}}",
+                js(&r.name),
+                js(&r.package),
+                opt(&r.old_version),
+                opt(&r.new_version),
+                r.needed().as_str(),
+                r.bumped().map_or("null".to_string(), |b| format!("\"{}\"", b.as_str())),
+                bump_enough(r).map_or("null".to_string(), |b| b.to_string()),
+                r.unknown(),
+                r.old_items,
+                r.new_items,
+                changes.join(",")
+            )
+        })
+        .collect();
+    let (f, a) = (ix.fact_stats, ix.api_stats);
+    writeln!(
+        out,
+        "{{\"version\":{JSON_VERSION},\"command\":\"api\",\"from\":{},\"to\":{},\"crates\":[{}],\"stats\":{{\"facts_parsed\":{},\"facts_reused\":{},\"api_parsed\":{},\"api_reused\":{}}}}}",
+        js(from),
+        js(to),
+        crates.join(","),
+        f.parsed,
+        f.reused,
+        a.parsed,
+        a.reused
     )
 }
 

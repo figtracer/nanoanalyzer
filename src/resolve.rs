@@ -1117,6 +1117,50 @@ impl World {
         &all[from..from + len]
     }
 
+    /// The module that a `mod` item declares, if it was found.
+    pub fn module_of_decl(&self, decl: DefId) -> Option<u32> {
+        let modules = &self.laid.modules;
+        let at = self
+            .by_decl
+            .partition_point(|&m| modules[m as usize].decl < decl);
+        let m = *self.by_decl.get(at)?;
+        (modules[m as usize].decl == decl).then_some(m)
+    }
+
+    /// The modules that are at `(file, scope)`: one per crate that has the file.
+    pub fn modules_at(&self, file: u32, scope: u32) -> impl Iterator<Item = u32> + '_ {
+        let laid = &self.laid;
+        let place = |m: u32| {
+            let m = &laid.modules[m as usize];
+            (m.file, m.scope)
+        };
+        let from = laid.by_place.partition_point(|&m| place(m) < (file, scope));
+        laid.by_place[from..]
+            .iter()
+            .copied()
+            .take_while(move |&m| place(m) == (file, scope))
+    }
+
+    /// The scopes whose items are items of the module scope `host` of a file: the module's,
+    /// and the braces of macro calls that give their items back in place.
+    pub fn item_scopes(&self, file: u32, host: u32) -> Vec<u32> {
+        let facts = self.facts(file);
+        let mut out = vec![host];
+        let accepted = facts.templates_of(host).iter();
+        let accepted = accepted.filter(|t| self.laid.accepts(file, host, t.scope));
+        out.extend(accepted.map(|t| t.scope));
+        out
+    }
+
+    /// The impls of a definition of the repository: `(file, owner, has a trait)`.
+    pub fn impls_of(&self, ty: DefId) -> impl Iterator<Item = (u32, u32, bool)> + '_ {
+        let from = self.impls.partition_point(|i| i.ty < ty);
+        self.impls[from..]
+            .iter()
+            .take_while(move |i| i.ty == ty)
+            .map(|i| (i.file, i.owner, i.has_trait))
+    }
+
     /// The file of the module that a `mod name;` item declares, if it was found.
     pub fn module_file(&self, decl: DefId) -> Option<u32> {
         let modules = &self.laid.modules;

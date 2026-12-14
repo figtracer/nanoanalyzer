@@ -24,6 +24,8 @@ pub enum Space {
     Facts,
     /// Marks for `impact`, keyed by blob id.
     Marks,
+    /// Public API surface for `api`, keyed by blob id.
+    Api,
 }
 
 impl Space {
@@ -34,6 +36,7 @@ impl Space {
             Space::Names => "names",
             Space::Facts => "facts",
             Space::Marks => "marks",
+            Space::Api => "api",
         }
     }
 }

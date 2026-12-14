@@ -3362,7 +3362,7 @@ fn vis_of(text: &str) -> Vis {
 }
 
 /// The outer attributes of a node, without whitespace.
-fn attrs(node: &SyntaxNode) -> impl Iterator<Item = String> {
+pub(crate) fn attrs(node: &SyntaxNode) -> impl Iterator<Item = String> {
     node.children()
         .filter(|n| n.kind() == SyntaxKind::ATTR)
         .map(|a| {

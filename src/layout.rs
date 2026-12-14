@@ -235,6 +235,11 @@ pub struct Package {
     /// A member of the workspace at the root of the tree, which `cargo test` there runs:
     /// its nearest workspace is the root's, or there is none and it is the root package.
     pub member: bool,
+    /// The version, also when the workspace gives it.
+    pub version: Option<String>,
+    /// The features that users can turn on: the keys of `[features]` and the optional
+    /// dependencies that no feature names with `dep:`, sorted.
+    pub features: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -364,6 +369,7 @@ struct DepEntry {
     version: Option<String>,
     workspace: bool,
     tables: u8,
+    optional: bool,
 }
 
 /// A target with an explicit `path`, or the `[lib]` table.
@@ -412,6 +418,8 @@ struct Manifest {
     auto: [bool; 4],
     deps: Vec<DepEntry>,
     workspace_deps: Vec<DepEntry>,
+    /// The `[features]` table: each key with the values it lists.
+    features: Vec<(String, Vec<String>)>,
     opaque: bool,
 }
 
@@ -435,6 +443,7 @@ impl Manifest {
             auto: [true; 4],
             deps: Vec::new(),
             workspace_deps: Vec::new(),
+            features: Vec::new(),
             opaque: false,
         };
         let Some(entries) = toml::parse(text) else {
@@ -463,6 +472,13 @@ impl Manifest {
                     let at = AUTO_KEYS.iter().position(|k| k == key).expect("contained");
                     m.auto[at] = !matches!(value, toml::Value::Bool(false));
                 }
+                (["features"], [name]) => {
+                    let values = match value {
+                        toml::Value::Array(v) => v.iter().filter_map(toml::Value::str).collect(),
+                        _ => Vec::new(),
+                    };
+                    m.features.push((name.to_string(), values));
+                }
                 (["lib"], ["name"]) => m.lib.name = value.str(),
                 (["lib"], ["path"]) => m.lib.path = value.str(),
                 (["lib"], ["proc-macro" | "proc_macro"]) => {
@@ -472,6 +488,24 @@ impl Manifest {
             }
         }
         m
+    }
+
+    /// The keys of `[features]`, and the optional normal dependencies that no feature names
+    /// with `dep:`, which cargo makes features of their own, sorted.
+    fn public_features(&self) -> Vec<String> {
+        let named = |d: &DepEntry| {
+            let dep = format!("dep:{}", d.key);
+            self.features.iter().any(|(_, v)| v.contains(&dep))
+        };
+        let implicit = self
+            .deps
+            .iter()
+            .filter(|d| d.optional && d.tables & NORMAL != 0);
+        let mut out: Vec<String> = self.features.iter().map(|(k, _)| k.clone()).collect();
+        out.extend(implicit.filter(|d| !named(d)).map(|d| d.key.clone()));
+        out.sort();
+        out.dedup();
+        out
     }
 
     /// Takes an entry of a target array or a dependency table.
@@ -532,6 +566,7 @@ impl Manifest {
             ["path"] => dep.path = value.str(),
             ["package"] => dep.package = value.str(),
             ["workspace"] => dep.workspace = matches!(value, toml::Value::Bool(true)),
+            ["optional"] => dep.optional = matches!(value, toml::Value::Bool(true)),
             _ => {}
         };
         match value {
@@ -688,6 +723,11 @@ fn lay_out(manifests: &[(String, Manifest)], files: &[File]) -> Layout {
             dir: dir.clone(),
             proc_macro: m.proc_macro,
             member: workspace(dir).map_or(dir.is_empty(), |(d, _)| d.is_empty()),
+            version: m
+                .version
+                .clone()
+                .or_else(|| workspace(dir).and_then(|(_, w)| w.workspace_version.clone())),
+            features: m.public_features(),
         });
         packages.push((i, first..layout.crates.len(), has_lib));
     }

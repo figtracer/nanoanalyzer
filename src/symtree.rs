@@ -250,6 +250,9 @@ pub struct Reads {
     pub blobs: u64,
 }
 
+/// The jobs of the side workers, in order.
+const SIDE_JOBS: [Job; 3] = [Job::Facts, Job::Marks, Job::Api];
+
 pub struct Index<S> {
     pub source: S,
     pub store: Store,
@@ -257,6 +260,8 @@ pub struct Index<S> {
     pub fact_stats: FactStats,
     /// As `fact_stats`, for marks records.
     pub mark_stats: FactStats,
+    /// As `fact_stats`, for API surface records.
+    pub api_stats: FactStats,
     pub reads: Reads,
     /// The trees derived so far. In a partial clone, a prefetch looks for missing blobs under
     /// them.
@@ -266,8 +271,8 @@ pub struct Index<S> {
     prefetched: BTreeSet<ObjectId>,
     /// Where files are parsed: in a child process if set, else in this process.
     worker: Option<Worker>,
-    /// As `worker`, for facts and for marks.
-    side_workers: [Option<Worker>; 2],
+    /// As `worker`, for facts, marks and API surfaces, in the order of [`SIDE_JOBS`].
+    side_workers: [Option<Worker>; 3],
     /// Indexed entries of the trees that [`Index::needed_blobs`] read, until the derivation
     /// that follows takes them, so that each tree is read from the source once.
     trees: BTreeMap<ObjectId, Vec<TreeEntry>>,
@@ -286,6 +291,7 @@ impl<S: ObjectSource> Index<S> {
             stats: Stats::default(),
             fact_stats: FactStats::default(),
             mark_stats: FactStats::default(),
+            api_stats: FactStats::default(),
             reads: Reads::default(),
             roots: Vec::new(),
             prefetched: BTreeSet::new(),
@@ -293,7 +299,7 @@ impl<S: ObjectSource> Index<S> {
             ahead: BTreeMap::new(),
             ahead_processes: 0,
             worker: None,
-            side_workers: [None, None],
+            side_workers: [None, None, None],
         }
     }
 
@@ -301,15 +307,14 @@ impl<S: ObjectSource> Index<S> {
     /// file instead of aborting this process. See [`Worker`].
     pub fn parse_in_child(&mut self, worker: Worker) {
         self.worker = Some(worker);
-        self.side_workers = [Job::Facts, Job::Marks].map(|job| Some(Worker::of(job)));
+        self.side_workers = SIDE_JOBS.map(|job| Some(Worker::of(job)));
     }
 
     /// The parse processes started so far, if files are parsed in a child process.
     pub fn parse_processes(&self) -> u64 {
-        let [facts, marks] = &self.side_workers;
-        let workers = [&self.worker, facts, marks];
         let started = |w: &Option<Worker>| w.as_ref().map_or(0, Worker::processes_started);
-        self.ahead_processes + workers.into_iter().map(started).sum::<u64>()
+        let workers = std::iter::once(&self.worker).chain(&self.side_workers);
+        self.ahead_processes + workers.map(started).sum::<u64>()
     }
 
     /// Derives the symbol tree for `tree` and returns its root digest. Only trees and blobs
@@ -521,6 +526,17 @@ impl<S: ObjectSource> Index<S> {
         records.iter().map(|b| Marks::decode(b)).collect()
     }
 
+    /// As [`Index::facts`], for the API surfaces.
+    pub fn surfaces(&mut self, blobs: &[ObjectId]) -> io::Result<Vec<crate::api::Surface>> {
+        let (records, stats) = self.records(Job::Api, blobs)?;
+        self.api_stats.parsed += stats.parsed;
+        self.api_stats.reused += stats.reused;
+        records
+            .iter()
+            .map(|b| crate::api::Surface::decode(b))
+            .collect()
+    }
+
     /// The records of `job` for the files `blobs`, in their order, and how many were parsed
     /// and how many read from the store.
     fn records(&mut self, job: Job, blobs: &[ObjectId]) -> io::Result<(Vec<Vec<u8>>, FactStats)> {
@@ -532,7 +548,11 @@ impl<S: ObjectSource> Index<S> {
             .cloned()
             .collect();
         let mut ahead = self.parse_ahead(job, &missing)?;
-        let worker = &mut self.side_workers[usize::from(job == Job::Marks)];
+        let side = SIDE_JOBS
+            .iter()
+            .position(|&j| j == job)
+            .expect("a side job");
+        let worker = &mut self.side_workers[side];
         let mut stats = FactStats::default();
         let mut out = Vec::with_capacity(blobs.len());
         for blob in blobs {

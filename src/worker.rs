@@ -30,7 +30,7 @@ use std::{
 };
 
 use crate::{
-    facts, marks,
+    api, facts, marks,
     outline::{self, Refused},
     store::Space,
 };
@@ -44,18 +44,22 @@ pub const FACTS_WORKER_ARG: &str = "__facts-worker";
 /// The hidden argument of a child process that answers with marks records.
 pub const MARKS_WORKER_ARG: &str = "__marks-worker";
 
+/// The hidden argument of a child process that answers with API surface records.
+pub const API_WORKER_ARG: &str = "__api-worker";
+
 /// What a parse process derives from each file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Job {
     Outline,
     Facts,
     Marks,
+    Api,
 }
 
 impl Job {
     /// The job that a hidden argument names.
     pub fn of_arg(arg: &std::ffi::OsStr) -> Option<Job> {
-        [Job::Outline, Job::Facts, Job::Marks]
+        [Job::Outline, Job::Facts, Job::Marks, Job::Api]
             .into_iter()
             .find(|j| arg == j.arg())
     }
@@ -65,6 +69,7 @@ impl Job {
             Job::Outline => WORKER_ARG,
             Job::Facts => FACTS_WORKER_ARG,
             Job::Marks => MARKS_WORKER_ARG,
+            Job::Api => API_WORKER_ARG,
         }
     }
 
@@ -74,6 +79,7 @@ impl Job {
             Job::Outline => Space::Outline,
             Job::Facts => Space::Facts,
             Job::Marks => Space::Marks,
+            Job::Api => Space::Api,
         }
     }
 
@@ -88,6 +94,7 @@ impl Job {
             Job::Outline => outline::parse_text(text)?.encode(),
             Job::Facts => facts::parse_text(text)?.encode(),
             Job::Marks => marks::parse_text(text)?.encode(),
+            Job::Api => api::parse_text(text)?.encode(),
         })
     }
 }

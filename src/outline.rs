@@ -45,7 +45,7 @@ pub enum Kind {
     Variant,
 }
 
-const KINDS: [Kind; 15] = [
+pub(crate) const KINDS: [Kind; 15] = [
     Kind::Fn,
     Kind::Struct,
     Kind::Enum,
@@ -1231,8 +1231,8 @@ fn normalize(node: &SyntaxNode) -> String {
 /// dropped. The comma of a
 /// one-element tuple is kept: see [`comma_is_semantic`].
 #[derive(Default)]
-struct Norm {
-    out: String,
+pub(crate) struct Norm {
+    pub(crate) out: String,
     /// Trivia came after the last token.
     space: bool,
     /// The last token is a semantic comma.
@@ -1242,8 +1242,12 @@ struct Norm {
 }
 
 impl Norm {
-    fn push(&mut self, t: &SyntaxToken) {
-        let text = t.text();
+    pub(crate) fn push(&mut self, t: &SyntaxToken) {
+        self.push_as(t, t.text());
+    }
+
+    /// Pushes `t` written as `text`.
+    pub(crate) fn push_as(&mut self, t: &SyntaxToken, text: &str) {
         if t.kind().is_trivia() {
             self.space = !self.out.is_empty();
             return;
