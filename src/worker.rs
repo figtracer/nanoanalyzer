@@ -5,7 +5,8 @@
 //! and follows the parser's recursion only as far as it was checked: a shape that it misses
 //! can still overflow the parse thread's stack. Rust then aborts the whole process. So the CLI
 //! parses in a child process, the same binary run with [`WORKER_ARG`], which it starts at the
-//! first file it parses and keeps for the rest of the command. If the child dies, the file
+//! first file it parses and keeps for the rest of the command. The child also makes the
+//! nesting check, so that an outline lexes each file once (see [`outline::parse_text`]). If the child dies, the file
 //! that it was parsing goes to a fresh child, since `ra_ap_syntax` frees trees on a thread of
 //! its own a while after they were parsed, and a child may die freeing the tree of a file
 //! whose outline it has already sent. If a fresh child dies too, the file fails with one
@@ -17,8 +18,8 @@
 //! records are byte-identical to those of [`outline::parse`].
 //!
 //! Protocol: the parent writes the text of each file as an 8-byte little-endian length and the
-//! bytes. The child answers with one status byte (0: an encoded outline, 1: an error message),
-//! an 8-byte length and the bytes. The child exits when its input ends, or soon after its
+//! bytes. The child answers with one status byte (0: an encoded outline, 1: an error message,
+//! 2: a refused file, see [`refused_body`]), an 8-byte length and the bytes. The child exits when its input ends, or soon after its
 //! parent ends, even in the middle of a parse.
 
 use std::{
@@ -85,11 +86,15 @@ impl Job {
 
     /// The encoded record of a file, parsed in this process.
     pub fn parse(self, bytes: &[u8]) -> io::Result<Vec<u8>> {
-        self.record(&outline::checked_text(bytes)?)
+        self.record(&outline::text_of(bytes)?)
     }
 
-    /// The encoded record of a file's text.
+    /// The encoded record of a file's text, refused as [`outline::checked_text`] refuses it.
+    /// The outline reads the nesting bound from the tokens that it parses.
     fn record(self, text: &str) -> io::Result<Vec<u8>> {
+        if self != Job::Outline {
+            outline::check_nesting(text)?;
+        }
         Ok(match self {
             Job::Outline => outline::parse_text(text)?.encode(),
             Job::Facts => facts::parse_text(text)?.encode(),
@@ -166,7 +171,7 @@ impl Worker {
     /// The encoded record of a file: for outlines, [`outline::parse`] and `Outline::encode`,
     /// with the same records and errors, except that a parser that dies fails with one line.
     pub fn record(&mut self, bytes: &[u8]) -> io::Result<Vec<u8>> {
-        let text = outline::checked_text(bytes)?;
+        let text = outline::text_of(bytes)?;
         loop {
             let running = match &mut self.running {
                 Some(r) => r,
@@ -181,7 +186,7 @@ impl Worker {
                     running.files += 1;
                     return Ok(outline);
                 }
-                Ok(Err(message)) => return Err(io::Error::other(message)),
+                Ok(Err(e)) => return Err(e),
                 Err(_) => {
                     let error = self.running.take().map(Running::died);
                     // `ra_ap_syntax` frees trees on a thread of its own, a while after they
@@ -249,7 +254,7 @@ impl Running {
 
     /// Sends one file and reads the answer. An error means that the child is gone or broke the
     /// protocol.
-    fn round_trip(&mut self, text: &[u8]) -> io::Result<Result<Vec<u8>, String>> {
+    fn round_trip(&mut self, text: &[u8]) -> io::Result<io::Result<Vec<u8>>> {
         let stdin = self.stdin.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
         stdin.write_all(&(text.len() as u64).to_le_bytes())?;
         stdin.write_all(text)?;
@@ -258,9 +263,11 @@ impl Running {
         let mut status = [0u8];
         stdout.read_exact(&mut status)?;
         let body = read_frame(stdout)?;
+        let message = || String::from_utf8_lossy(&body).into_owned();
         match status[0] {
             0 => Ok(Ok(body)),
-            1 => Ok(Err(String::from_utf8_lossy(&body).into_owned())),
+            1 => Ok(Err(io::Error::other(message()))),
+            2 => Ok(Err(refused_from(&body).ok_or(io::ErrorKind::InvalidData)?)),
             _ => Err(io::ErrorKind::InvalidData.into()),
         }
     }
@@ -355,6 +362,25 @@ fn signal(_: &std::process::ExitStatus) -> Option<i32> {
     None
 }
 
+/// A refused file as an answer: its line (0 for none) as 4 little-endian bytes, and the reason.
+fn refused_body(r: &Refused) -> Vec<u8> {
+    let mut body = r.line.unwrap_or(0).to_le_bytes().to_vec();
+    body.extend_from_slice(r.reason.as_bytes());
+    body
+}
+
+/// The error of a [`refused_body`], as [`outline::checked_text`] gives it.
+fn refused_from(body: &[u8]) -> Option<io::Error> {
+    let (line, reason) = body.split_first_chunk::<4>()?;
+    let line = Some(u32::from_le_bytes(*line)).filter(|&l| l != 0);
+    let reason = String::from_utf8_lossy(reason).into_owned();
+    let path = String::new();
+    Some(io::Error::new(
+        io::ErrorKind::InvalidData,
+        Refused { path, line, reason },
+    ))
+}
+
 fn read_frame(r: &mut impl Read) -> io::Result<Vec<u8>> {
     let mut len = [0u8; 8];
     r.read_exact(&mut len)?;
@@ -389,7 +415,10 @@ pub fn serve(job: Job) -> io::Result<()> {
         let text = String::from_utf8(text).map_err(|_| io::ErrorKind::InvalidData)?;
         let (status, body) = match job.record(&text) {
             Ok(record) => (0u8, record),
-            Err(e) => (1u8, e.to_string().into_bytes()),
+            Err(e) => match e.get_ref().and_then(|e| e.downcast_ref::<Refused>()) {
+                Some(r) => (2u8, refused_body(r)),
+                None => (1u8, e.to_string().into_bytes()),
+            },
         };
         out.write_all(&[status])?;
         out.write_all(&(body.len() as u64).to_le_bytes())?;

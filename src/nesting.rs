@@ -48,7 +48,7 @@
 //! `union` or `yeet` is a name here, as the parser reads it wherever a name may be. Comments
 //! and doc comments add nothing.
 
-use ra_ap_parser::{SyntaxKind, SyntaxKind::*};
+use ra_ap_parser::{LexedStr, SyntaxKind, SyntaxKind::*};
 
 /// The largest nesting bound that [`outline::parse`](crate::outline::parse) accepts. The
 /// largest bound of the 123798 files of the cargo registry, reth and stateless is 815 (see
@@ -57,6 +57,11 @@ pub const MAX_NESTING: u32 = 4096;
 
 /// The nesting bound of `text`, and the byte offset of the deepest token found.
 pub fn nesting(text: &str) -> (u32, usize) {
+    nesting_of(&crate::outline::lex(text))
+}
+
+/// [`nesting`] of tokens already lexed, so that the parser can take the same tokens.
+pub fn nesting_of(lexed: &LexedStr<'_>) -> (u32, usize) {
     // Test hook, in test builds only: `NANOANALYZER_TEST_FORGE_NESTING=N` makes every bound N,
     // as if the scan missed a shape. Tests use it to check what a missed shape does.
     #[cfg(debug_assertions)]
@@ -66,7 +71,6 @@ pub fn nesting(text: &str) -> (u32, usize) {
     {
         return (n, 0);
     }
-    let lexed = crate::outline::lex(text);
     let mut s = Scan {
         stack: vec![Group::new(Kind::Root, 0)],
         brackets: 0,

@@ -14,7 +14,7 @@ use ra_ap_syntax::{
 use crate::{
     codec::{Reader, Writer},
     expand::{MacroRules, bare},
-    nesting::{MAX_NESTING, nesting},
+    nesting::{MAX_NESTING, nesting, nesting_of},
 };
 
 const MAGIC: &[u8; 4] = b"NAOL";
@@ -416,37 +416,97 @@ impl std::error::Error for Refused {}
 /// It parses in the calling process, so a stack overflow that the nesting bound did not foresee
 /// aborts it. The CLI parses through [`worker::Worker`](crate::worker::Worker) instead.
 pub fn parse(bytes: &[u8]) -> io::Result<Outline> {
-    parse_text(&checked_text(bytes)?)
+    parse_text(&text_of(bytes)?)
 }
 
-/// The text of a file that [`parse`] accepts: the checks that [`parse`] makes before parsing.
-pub fn checked_text(bytes: &[u8]) -> io::Result<std::borrow::Cow<'_, str>> {
+/// The text of a file, or an error for text over 4 GiB. Invalid UTF-8 is replaced lossily.
+pub fn text_of(bytes: &[u8]) -> io::Result<std::borrow::Cow<'_, str>> {
     let text = String::from_utf8_lossy(bytes);
-    let refused = |line, reason| {
-        let path = String::new();
-        io::Error::new(io::ErrorKind::InvalidData, Refused { path, line, reason })
-    };
     if u32::try_from(text.len()).is_err() {
         return Err(refused(None, "file over 4 GiB".into()));
-    }
-    let (depth, at) = nesting(&text);
-    if depth > MAX_NESTING {
-        let line = line_of(&line_starts(&text), at as u32);
-        let reason =
-            format!("code nests too deeply to parse (nesting {depth}, limit {MAX_NESTING})");
-        return Err(refused(Some(line), reason));
     }
     Ok(text)
 }
 
-/// Parses text that [`checked_text`] gave and builds its outline, on a thread with a
-/// [`PARSE_STACK`] stack.
-pub fn parse_text(text: &str) -> io::Result<Outline> {
-    on_parse_stack(|| build(text))
+/// The text of a file that [`parse`] accepts: [`text_of`] and [`check_nesting`].
+pub fn checked_text(bytes: &[u8]) -> io::Result<std::borrow::Cow<'_, str>> {
+    let text = text_of(bytes)?;
+    check_nesting(&text)?;
+    Ok(text)
 }
 
-/// Lexes that the outline path made in this process: the nesting bound's and the parser's.
-/// A counter for tests.
+/// Refuses text whose [nesting bound](crate::nesting) is over [`MAX_NESTING`].
+pub fn check_nesting(text: &str) -> io::Result<()> {
+    match nesting(text) {
+        (depth, at) if depth > MAX_NESTING => Err(too_deep(text, depth, at)),
+        _ => Ok(()),
+    }
+}
+
+fn refused(line: Option<u32>, reason: String) -> io::Error {
+    let path = String::new();
+    io::Error::new(io::ErrorKind::InvalidData, Refused { path, line, reason })
+}
+
+fn too_deep(text: &str, depth: u32, at: usize) -> io::Error {
+    let line = line_of(&line_starts(text), at as u32);
+    let reason = format!("code nests too deeply to parse (nesting {depth}, limit {MAX_NESTING})");
+    refused(Some(line), reason)
+}
+
+/// Parses text that [`text_of`] gave and builds its outline, on a thread with a
+/// [`PARSE_STACK`] stack. Refuses it as [`check_nesting`] does, from the tokens it parses.
+pub fn parse_text(text: &str) -> io::Result<Outline> {
+    on_parse_stack(|| match parse_checked(text) {
+        Ok(parsed) => Ok(build(text, &parsed.file())),
+        Err((depth, at)) => Err(too_deep(text, depth, at)),
+    })?
+}
+
+/// A tree parsed from the tokens that its nesting bound was read from.
+struct Parsed {
+    parse: ra_ap_syntax::Parse<SyntaxNode>,
+    lex_errors: bool,
+}
+
+impl Parsed {
+    fn file(&self) -> SourceFile {
+        SourceFile::cast(self.parse.syntax_node()).expect("the parser gives a source file")
+    }
+
+    /// Whether the lexer, the parser or the validation of the tree found an error, as
+    /// `SourceFile::parse(..).errors()` tells. It walks the tree.
+    fn has_errors(&self) -> bool {
+        self.lex_errors || !self.parse.errors().is_empty()
+    }
+}
+
+/// Lexes `text` once, and parses it from those tokens unless its nesting bound, the
+/// `(bound, offset)` of the error, is over [`MAX_NESTING`]. The tree is the one of
+/// `SourceFile::parse`, which would lex the text again.
+fn parse_checked(text: &str) -> Result<Parsed, (u32, usize)> {
+    use ra_ap_parser::StrStep;
+    let lexed = lex(text);
+    let (depth, at) = nesting_of(&lexed);
+    if depth > MAX_NESTING {
+        return Err((depth, at));
+    }
+    let output = ra_ap_parser::TopEntryPoint::SourceFile.parse(&lexed.to_input(EDITION));
+    let mut builder = ra_ap_syntax::SyntaxTreeBuilder::default();
+    lexed.intersperse_trivia(&output, &mut |step| match step {
+        StrStep::Token { kind, text } => builder.token(kind, text),
+        StrStep::Enter { kind } => builder.start_node(kind),
+        StrStep::Exit => builder.finish_node(),
+        StrStep::Error { msg, pos } => builder.error(msg.to_owned(), TextSize::new(pos as u32)),
+    });
+    let lex_errors = lexed.errors().next().is_some();
+    Ok(Parsed {
+        parse: builder.finish(),
+        lex_errors,
+    })
+}
+
+/// Lexes that the outline path made in this process. A counter for tests.
 static LEXES: AtomicU64 = AtomicU64::new(0);
 
 /// The lexes counted so far, see [`LEXES`].
@@ -458,12 +518,6 @@ pub fn lexes() -> u64 {
 pub fn lex(text: &str) -> ra_ap_parser::LexedStr<'_> {
     LEXES.fetch_add(1, Ordering::Relaxed);
     ra_ap_parser::LexedStr::new(EDITION, text)
-}
-
-/// Parses `text`, which lexes it again, counted in [`lexes`].
-fn parse_file(text: &str) -> ra_ap_syntax::Parse<SourceFile> {
-    LEXES.fetch_add(1, Ordering::Relaxed);
-    SourceFile::parse(text, EDITION)
 }
 
 /// Runs `f` on a thread with a [`PARSE_STACK`] stack.
@@ -480,8 +534,7 @@ pub fn on_parse_stack<T: Send>(f: impl FnOnce() -> T + Send) -> io::Result<T> {
     })
 }
 
-fn build(text: &str) -> Outline {
-    let file = parse_file(text).tree();
+fn build(text: &str, file: &SourceFile) -> Outline {
     let mut b = Builder {
         line_starts: line_starts(text),
         out: Outline::default(),
@@ -525,7 +578,7 @@ pub fn ident_lines(bytes: &[u8], ident: &str) -> Vec<u32> {
 
 /// Each IDENT token of `text`, as `(byte offset, name without r#)`, in order.
 pub fn ident_tokens(text: &str) -> Vec<(u32, &str)> {
-    let lexed = ra_ap_parser::LexedStr::new(EDITION, text);
+    let lexed = lex(text);
     (0..lexed.len())
         .filter(|&i| lexed.kind(i) == SyntaxKind::IDENT)
         .map(|i| {
@@ -555,7 +608,7 @@ pub fn ident_uses(bytes: &[u8], ident: &str) -> Vec<(u32, u32, IdentUse)> {
     use SyntaxKind::*;
     let text = String::from_utf8_lossy(bytes);
     let starts = line_starts(&text);
-    let lexed = ra_ap_parser::LexedStr::new(EDITION, &text);
+    let lexed = lex(&text);
     let toks: Vec<usize> = (0..lexed.len())
         .filter(|&i| !lexed.kind(i).is_trivia())
         .collect();
@@ -897,13 +950,13 @@ impl Builder {
             return;
         };
         // An expansion that nests too deeply does not expand, as one over the step budget.
-        if nesting(&text).0 > MAX_NESTING {
+        let Some(file) = parse_checked(&text)
+            .ok()
+            .filter(|p| !p.has_errors())
+            .map(|p| p.file())
+        else {
             return;
-        }
-        let parse = parse_file(&text);
-        if !parse.errors().is_empty() {
-            return;
-        }
+        };
         let mut sub = Builder {
             line_starts: line_starts(&text),
             out: Outline::default(),
@@ -913,7 +966,7 @@ impl Builder {
             next_scope: 0,
             in_expansion: true,
         };
-        sub.items(parse.tree().items(), &mut container.to_vec());
+        sub.items(file.items(), &mut container.to_vec());
         let range = call.syntax().text_range();
         let line = line_of(&self.line_starts, head_start(call.syntax()).into());
         for mut it in sub.out.items.into_iter().filter(|it| it.kind != Kind::Use) {

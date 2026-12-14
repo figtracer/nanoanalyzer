@@ -379,7 +379,8 @@ kept.
 - The parser recurses with the nesting of the code, freeing a tree recurses with its depth,
   and building a tree takes time that grows with the square of its depth. So before it parses
   a file, `outline::parse` reads a bound on its nesting from the tokens (`src/nesting.rs`),
-  and refuses the file if the bound is over `MAX_NESTING`, 4096. The bound counts delimited
+  and refuses the file if the bound is over `MAX_NESTING`, 4096. The parser takes the same
+  tokens, so a file is lexed once. The bound counts delimited
   groups and the chains that nest without them: paths, binary operators, method calls,
   prefix operators, `else if`, closures and generic arguments. It counts the tokens of macro
   token trees and attributes too, since the parser reads a token tree as code where it takes
