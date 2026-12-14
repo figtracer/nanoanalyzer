@@ -14,7 +14,6 @@ use crate::{
     facts::SiteKind,
     impact::{Level, Side},
     json::js,
-    layout,
     outline::{Item, Kind, Outline},
     query::{self, Change},
     resolve::{DefId, Outcome, Reason, World},
@@ -594,17 +593,11 @@ fn history(
     let name = it.qualified_name();
     let log = s.ix.source.path_log(&commit, path, HISTORY)?;
     for (n, c) in log.into_iter().enumerate() {
-        let mut outline = |commit: Option<&String>| -> io::Result<Outline> {
-            let Some(commit) = commit else {
-                return Ok(Outline::default());
-            };
-            let tree = s.ix.source.commit_tree(commit)?;
-            match layout::blob_at(&mut s.ix.source, &tree, path)? {
-                Some(blob) => s.ix.local_outline_at(&blob, path),
-                None => Ok(Outline::default()),
-            }
+        let mut outline = |blob: Option<&String>| match blob {
+            Some(blob) => s.ix.local_outline_at(blob, path),
+            None => Ok(Outline::default()),
         };
-        let (old, new) = (outline(c.parent.as_ref())?, outline(Some(&c.commit))?);
+        let (old, new) = (outline(c.old.as_ref())?, outline(c.new.as_ref())?);
         let change = query::diff_outlines(&old, &new)
             .into_iter()
             .find_map(|ch| match &ch {

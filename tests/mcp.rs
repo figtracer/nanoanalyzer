@@ -495,6 +495,75 @@ fn context_holds_what_an_edit_needs() {
     assert!(range.starts_with("# context HEAD: 1 targets"), "{range}");
 }
 
+/// The history is the one that `git log -- <path>` gives: a merge brings in the commits of
+/// its side branch, by committer time, and a merge equal to a parent is not listed. Dates are
+/// in the committer's zone, and a subject joins the lines of the first paragraph.
+#[test]
+fn context_history_is_that_of_git_log() {
+    let repo = Repo::new();
+    let at = |date: &str, args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(repo.dir.path())
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .env("GIT_COMMITTER_DATE", date)
+            .env("GIT_AUTHOR_DATE", date)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    let write = |text: &str| fs::write(repo.dir.path().join("src/lib.rs"), text).unwrap();
+    let lib = LIB.replace("s.w * 2", "s.w + s.w");
+    at(
+        "2030-01-01T00:00:00+0000",
+        &["checkout", "-q", "-b", "side"],
+    );
+    write(&lib.replace("s.w + s.w", "2 * s.w"));
+    at(
+        "2030-01-03T23:30:00-0300",
+        &["commit", "-q", "-a", "-m", "side: one\nline two  \n\nbody"],
+    );
+    at("2030-01-01T00:00:00+0000", &["checkout", "-q", "main"]);
+    fs::write(repo.dir.path().join("README"), "x").unwrap();
+    at("2030-01-02T00:00:00+0000", &["add", "README"]);
+    at(
+        "2030-01-02T00:00:00+0000",
+        &["commit", "-q", "-m", "main: readme"],
+    );
+    at(
+        "2030-01-05T00:00:00+0000",
+        &["merge", "-q", "--no-ff", "-m", "merge side", "side"],
+    );
+    let text = repo.cli(&["context", "HEAD", "helper"]);
+    let history: Vec<&str> = text
+        .lines()
+        .skip_while(|l| *l != "## history")
+        .skip(1)
+        .take_while(|l| l.starts_with("  "))
+        .collect();
+    let log = repo.git(&["log", "--format=%h %cs", "--", "src/lib.rs"]);
+    let log: Vec<&str> = log.lines().collect();
+    assert_eq!(history.len(), 3, "{history:?}");
+    assert!(
+        history[0].ends_with("[body] side: one line two"),
+        "{history:?}"
+    );
+    assert!(history[0].contains(" 2030-01-03 "), "{history:?}");
+    assert!(history[1].ends_with("[body] helper: add"), "{history:?}");
+    assert!(history[2].ends_with("[added] first"), "{history:?}");
+    for (h, l) in history.iter().zip(&log) {
+        let (id, date) = l.split_once(' ').unwrap();
+        assert!(h.trim_start().starts_with(&id[..7]), "{h} {l}");
+        assert!(h.contains(date), "{h} {l}");
+    }
+}
+
 #[test]
 fn context_lists_functions_named_as_values() {
     let repo = Repo::new();

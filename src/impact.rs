@@ -26,9 +26,9 @@ use crate::{
     outline::{Item, Kind, UseEdge},
     query::{self, Change, FileStatus, ItemDiff},
     resolve::{DefId, Outcome, Reason, World},
-    source::{EntryKind, ObjectId, ObjectSource, TreeEntry},
+    source::{ObjectId, ObjectSource, PathChange, changed_paths},
     swarm::id_hash,
-    symtree::{Index, deeper, join},
+    symtree::Index,
 };
 
 /// What a changed `Cargo.lock` or `Cargo.toml` can change.
@@ -47,14 +47,6 @@ pub enum BuildChange {
 pub struct Range {
     pub from: ObjectId,
     pub to: ObjectId,
-}
-
-/// A path whose blob differs between the two trees.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PathChange {
-    pub path: String,
-    pub old: bool,
-    pub new: bool,
 }
 
 /// One revision, loaded: the resolver's world and the marks of every file.
@@ -371,60 +363,6 @@ fn build_input(path: &str) -> bool {
 /// without a name in the code.
 fn hidden(path: &str) -> bool {
     !path.starts_with(".github/") && path.split('/').any(|c| c.starts_with('.'))
-}
-
-/// The paths of the blobs that differ between two trees, in path order. Equal subtrees are
-/// not read.
-fn changed_paths<S: ObjectSource>(
-    source: &mut S,
-    old: Option<&str>,
-    new: Option<&str>,
-    prefix: &str,
-    depth: usize,
-    out: &mut Vec<PathChange>,
-) -> io::Result<()> {
-    let mut read = |id: Option<&str>| id.map_or(Ok(Vec::new()), |id| source.tree(id));
-    let (mut a, mut b) = (read(old)?, read(new)?);
-    a.sort_by(|x, y| x.name.cmp(&y.name));
-    b.sort_by(|x, y| x.name.cmp(&y.name));
-    let (mut i, mut j) = (0, 0);
-    while i < a.len() || j < b.len() {
-        let order = match (a.get(i), b.get(j)) {
-            (Some(x), Some(y)) => x.name.cmp(&y.name),
-            (Some(_), None) => std::cmp::Ordering::Less,
-            _ => std::cmp::Ordering::Greater,
-        };
-        let x = a.get(i).filter(|_| order.is_le());
-        let y = b.get(j).filter(|_| order.is_ge());
-        i += usize::from(x.is_some());
-        j += usize::from(y.is_some());
-        if let (Some(x), Some(y)) = (x, y)
-            && x.id == y.id
-            && x.kind == y.kind
-        {
-            continue;
-        }
-        let name = &x.or(y).expect("one side").name;
-        let path = join(prefix, name);
-        let is = |e: Option<&TreeEntry>, kind| e.is_some_and(|e| e.kind == kind);
-        if is(x, EntryKind::Blob) || is(y, EntryKind::Blob) {
-            out.push(PathChange {
-                path: path.clone(),
-                old: is(x, EntryKind::Blob),
-                new: is(y, EntryKind::Blob),
-            });
-        }
-        let trees = [x, y].map(|e| {
-            e.filter(|e| e.kind == EntryKind::Tree)
-                .map(|e| e.id.clone())
-        });
-        if trees.iter().any(Option::is_some) {
-            let [old, new] = &trees;
-            let below = deeper(depth)?;
-            changed_paths(source, old.as_deref(), new.as_deref(), &path, below, out)?;
-        }
-    }
-    Ok(())
 }
 
 impl Side {

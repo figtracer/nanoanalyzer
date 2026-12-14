@@ -8,6 +8,8 @@ use std::{
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
 };
 
+use crate::symtree::{deeper, hex, join};
+
 /// Hex object id of a tree or a blob.
 pub type ObjectId = String;
 
@@ -62,6 +64,68 @@ fn cat_file(repo: &Path) -> Command {
     cmd
 }
 
+/// A path whose blob differs between the two trees.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PathChange {
+    pub path: String,
+    pub old: bool,
+    pub new: bool,
+}
+
+/// The paths of the blobs that differ between two trees, in path order. Equal subtrees are
+/// not read.
+pub fn changed_paths<S: ObjectSource>(
+    source: &mut S,
+    old: Option<&str>,
+    new: Option<&str>,
+    prefix: &str,
+    depth: usize,
+    out: &mut Vec<PathChange>,
+) -> io::Result<()> {
+    let mut read = |id: Option<&str>| id.map_or(Ok(Vec::new()), |id| source.tree(id));
+    let (mut a, mut b) = (read(old)?, read(new)?);
+    a.sort_by(|x, y| x.name.cmp(&y.name));
+    b.sort_by(|x, y| x.name.cmp(&y.name));
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() || j < b.len() {
+        let order = match (a.get(i), b.get(j)) {
+            (Some(x), Some(y)) => x.name.cmp(&y.name),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            _ => std::cmp::Ordering::Greater,
+        };
+        let x = a.get(i).filter(|_| order.is_le());
+        let y = b.get(j).filter(|_| order.is_ge());
+        i += usize::from(x.is_some());
+        j += usize::from(y.is_some());
+        if let (Some(x), Some(y)) = (x, y)
+            && x.id == y.id
+            && x.kind == y.kind
+        {
+            continue;
+        }
+        let name = &x.or(y).expect("one side").name;
+        let path = join(prefix, name);
+        let is = |e: Option<&TreeEntry>, kind| e.is_some_and(|e| e.kind == kind);
+        if is(x, EntryKind::Blob) || is(y, EntryKind::Blob) {
+            out.push(PathChange {
+                path: path.clone(),
+                old: is(x, EntryKind::Blob),
+                new: is(y, EntryKind::Blob),
+            });
+        }
+        let trees = [x, y].map(|e| {
+            e.filter(|e| e.kind == EntryKind::Tree)
+                .map(|e| e.id.clone())
+        });
+        if trees.iter().any(Option::is_some) {
+            let [old, new] = &trees;
+            let below = deeper(depth)?;
+            changed_paths(source, old.as_deref(), new.as_deref(), &path, below, out)?;
+        }
+    }
+    Ok(())
+}
+
 /// The start of the error of a read whose `git cat-file` has exited.
 const EXITED: &str = "git cat-file exited";
 
@@ -69,11 +133,79 @@ const EXITED: &str = "git cat-file exited";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LogEntry {
     pub commit: ObjectId,
-    /// The first parent, if any.
-    pub parent: Option<ObjectId>,
-    /// The commit date, `YYYY-MM-DD`.
+    /// The commit date, `YYYY-MM-DD`, as `git log --format=%cs` prints it.
     pub date: String,
+    /// As `git log --format=%s` prints it.
     pub subject: String,
+    /// The path's blob in the first parent and in the commit, if it is there.
+    pub old: Option<ObjectId>,
+    pub new: Option<ObjectId>,
+}
+
+/// A commit that [`GitSource::path_log`] read.
+struct Node {
+    id: ObjectId,
+    /// None for a commit of `.git/shallow`, as git takes it.
+    parents: Vec<ObjectId>,
+    tree: ObjectId,
+    /// The committer's time in seconds, which orders the walk.
+    time: i64,
+    date: String,
+    subject: String,
+    changed: Changed,
+}
+
+/// The paths whose blob differs between a commit and each parent, read when a walk first asks.
+enum Changed {
+    Unread,
+    /// For each parent, ids of [`Walked::paths`], sorted.
+    Read(Vec<Vec<u32>>),
+}
+
+/// What the walks of [`GitSource::path_log`] read: a session diffs each commit once.
+enum Walked {
+    /// No walk yet: `.git/shallow` is not read.
+    New,
+    Ready(Graph),
+}
+
+/// The commits that walks read, sorted by id, and the paths that their diffs name.
+struct Graph {
+    /// The commits of `.git/shallow`, sorted.
+    shallow: Vec<ObjectId>,
+    nodes: Vec<Node>,
+    /// Paths by id, and the ids in path order.
+    paths: Vec<String>,
+    order: Vec<u32>,
+    /// `(commit, path id, blob)` that walks looked up, sorted.
+    blobs: Vec<(ObjectId, u32, Option<ObjectId>)>,
+}
+
+/// The sort key of an entry of [`Graph::blobs`].
+fn blob_key(b: &(ObjectId, u32, Option<ObjectId>)) -> (&str, u32) {
+    (b.0.as_str(), b.1)
+}
+
+/// The commits that a [`Graph`] keeps before it drops them all.
+const GRAPH_NODES: usize = 1 << 16;
+
+impl Graph {
+    /// The id of a path, given one if it has none.
+    fn path_id(&mut self, path: &str) -> u32 {
+        let paths = &self.paths;
+        let k = self
+            .order
+            .partition_point(|&i| paths[i as usize].as_str() < path);
+        if let Some(&i) = self.order.get(k)
+            && self.paths[i as usize] == path
+        {
+            return i;
+        }
+        let i = self.paths.len() as u32;
+        self.paths.push(path.to_string());
+        self.order.insert(k, i);
+        i
+    }
 }
 
 /// Reads objects from a git repository through one long-lived `git cat-file --batch`.
@@ -90,6 +222,8 @@ pub struct GitSource {
     /// The `git cat-file --batch-check` that resolves revision names, replace objects
     /// followed, once one was asked.
     names: Option<Batch>,
+    /// What [`GitSource::path_log`] has read.
+    walked: Walked,
 }
 
 /// A long-lived `git cat-file` child and its pipes.
@@ -146,6 +280,7 @@ impl GitSource {
             repo: repo.to_path_buf(),
             promisors: promisor_remotes(repo)?,
             cat: Batch::start(cat_file(repo))?,
+            walked: Walked::New,
             objects: 0,
             object_bytes: 0,
             names: None,
@@ -335,37 +470,177 @@ impl GitSource {
             .ok_or_else(|| io::Error::other(format!("commit {commit} has no tree")))
     }
 
-    /// The newest `n` commits up to `commit` that change `path`, as `git log` lists them.
-    pub fn path_log(&self, commit: &str, path: &str, n: usize) -> io::Result<Vec<LogEntry>> {
-        let out = git(&self.repo)
-            .args(["log", "--format=%H%x09%P%x09%cs%x09%s", &format!("-n{n}")])
-            .arg(commit)
-            .args(["--", path])
-            .output()?;
-        if !out.status.success() {
-            return Err(io::Error::other(format!(
-                "git log {commit} -- {path}: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            )));
+    /// The newest `n` commits up to `commit` that change `path`, as `git log -n<n> <commit>
+    /// -- <path>` lists them: by committer time, newest first, with git's default history
+    /// simplification. A commit whose blob equals a parent's is not listed, and the walk
+    /// follows only that parent; one that differs from every parent is listed, and the walk
+    /// follows them all. A change of mode alone is not a change here.
+    pub fn path_log(&mut self, commit: &str, path: &str, n: usize) -> io::Result<Vec<LogEntry>> {
+        if let Walked::New = self.walked {
+            self.walked = Walked::Ready(Graph {
+                shallow: self.shallow()?,
+                nodes: Vec::new(),
+                paths: Vec::new(),
+                order: Vec::new(),
+                blobs: Vec::new(),
+            });
         }
-        let text = String::from_utf8_lossy(&out.stdout);
-        Ok(text
-            .lines()
-            .filter_map(|l| {
-                let mut f = l.splitn(4, '\t');
-                let (id, parents, date) = (f.next()?, f.next()?, f.next()?);
-                Some(LogEntry {
-                    commit: id.to_string(),
-                    parent: parents
-                        .split(' ')
-                        .next()
-                        .filter(|p| !p.is_empty())
-                        .map(str::to_string),
-                    date: date.to_string(),
-                    subject: f.next().unwrap_or_default().to_string(),
-                })
-            })
-            .collect())
+        let id = self.graph().path_id(path);
+        // `(time, commit)`, newest first; a commit goes after those of the same time, as
+        // git's `commit_list_insert_by_date` puts it.
+        let mut queue: Vec<(i64, ObjectId)> = Vec::new();
+        let mut seen: Vec<ObjectId> = vec![commit.to_string()];
+        let start = self.node(commit)?;
+        queue.push((self.graph().nodes[start].time, commit.to_string()));
+        let mut out = Vec::new();
+        while out.len() < n && !queue.is_empty() {
+            let (_, at) = queue.remove(0);
+            let node = self.changes(&at)?;
+            let g = self.graph();
+            let Node {
+                parents, changed, ..
+            } = &g.nodes[node];
+            let Changed::Read(changed) = changed else {
+                unreachable!("read by `changes`")
+            };
+            // The first parent with the same blob, if one has it; a root has it if the path
+            // is not there.
+            let same = match parents.is_empty() {
+                true => match self.graph_blob(&at, path)? {
+                    Some(_) => None,
+                    None => Some(None),
+                },
+                false => changed
+                    .iter()
+                    .position(|c| c.binary_search(&id).is_err())
+                    .map(Some),
+            };
+            let g = self.graph();
+            let parents = g.nodes[node].parents.clone();
+            let follow = match same {
+                Some(Some(k)) => &parents[k..k + 1],
+                _ => &parents[..],
+            };
+            for p in follow {
+                let k = seen.partition_point(|s| s < p);
+                if seen.get(k) == Some(p) {
+                    continue;
+                }
+                seen.insert(k, p.clone());
+                let node = self.node(p)?;
+                let time = self.graph().nodes[node].time;
+                let k = queue.partition_point(|q| q.0 >= time);
+                queue.insert(k, (time, p.clone()));
+            }
+            if same.is_none() {
+                let old = match parents.first() {
+                    Some(p) => self.graph_blob(p, path)?,
+                    None => None,
+                };
+                let new = self.graph_blob(&at, path)?;
+                let node = self.node(&at)?;
+                let node = &self.graph().nodes[node];
+                out.push(LogEntry {
+                    date: node.date.clone(),
+                    subject: node.subject.clone(),
+                    commit: at,
+                    old,
+                    new,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    fn graph(&mut self) -> &mut Graph {
+        match &mut self.walked {
+            Walked::Ready(g) => g,
+            Walked::New => unreachable!("made ready by `path_log`"),
+        }
+    }
+
+    /// The commits of `.git/shallow`, sorted: git takes them to have no parents.
+    fn shallow(&self) -> io::Result<Vec<ObjectId>> {
+        let out = git(&self.repo)
+            .args(["rev-parse", "--git-path", "shallow"])
+            .output()?;
+        let file = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let file = self.repo.join(file);
+        let mut ids: Vec<ObjectId> = match std::fs::read_to_string(&file) {
+            Ok(text) => text.split_whitespace().map(str::to_string).collect(),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(e),
+        };
+        ids.sort_unstable();
+        Ok(ids)
+    }
+
+    /// The index of a commit in [`Graph::nodes`], read if it is not there.
+    fn node(&mut self, id: &str) -> io::Result<usize> {
+        let g = self.graph();
+        let k = g.nodes.partition_point(|n| n.id.as_str() < id);
+        if g.nodes.get(k).is_some_and(|n| n.id == id) {
+            return Ok(k);
+        }
+        let raw = self.object(id, "commit")?;
+        let mut node = parse_commit(id.to_string(), &raw)?;
+        let g = self.graph();
+        if g.shallow.binary_search_by(|s| s.as_str().cmp(id)).is_ok() {
+            node.parents.clear();
+        }
+        if g.nodes.len() >= GRAPH_NODES {
+            g.nodes.clear();
+        }
+        let k = g.nodes.partition_point(|n| n.id.as_str() < id);
+        g.nodes.insert(k, node);
+        Ok(k)
+    }
+
+    /// [`GitSource::node`], with the paths that differ from each parent read.
+    fn changes(&mut self, id: &str) -> io::Result<usize> {
+        let node = self.node(id)?;
+        if let Changed::Read(_) = self.graph().nodes[node].changed {
+            return Ok(node);
+        }
+        let (tree, parents) = {
+            let n = &self.graph().nodes[node];
+            (n.tree.clone(), n.parents.clone())
+        };
+        let mut changed = Vec::new();
+        for p in &parents {
+            let p = self.node(p)?;
+            let old = self.graph().nodes[p].tree.clone();
+            let mut paths = Vec::new();
+            changed_paths(self, Some(&old), Some(&tree), "", 0, &mut paths)?;
+            let g = self.graph();
+            let mut ids: Vec<u32> = paths.iter().map(|c| g.path_id(&c.path)).collect();
+            ids.sort_unstable();
+            changed.push(ids);
+        }
+        // Reading the parents may have moved the node.
+        let node = self.node(id)?;
+        self.graph().nodes[node].changed = Changed::Read(changed);
+        Ok(node)
+    }
+
+    /// The blob at `path` in a commit of the graph.
+    fn graph_blob(&mut self, commit: &str, path: &str) -> io::Result<Option<ObjectId>> {
+        let g = self.graph();
+        let id = g.path_id(path);
+        let k = g.blobs.partition_point(|b| blob_key(b) < (commit, id));
+        if let Some(b) = g.blobs.get(k).filter(|b| blob_key(b) == (commit, id)) {
+            return Ok(b.2.clone());
+        }
+        let node = self.node(commit)?;
+        let tree = self.graph().nodes[node].tree.clone();
+        let blob = crate::layout::blob_at(self, &tree, path)?;
+        let g = self.graph();
+        if g.blobs.len() >= GRAPH_NODES {
+            g.blobs.clear();
+        }
+        let k = g.blobs.partition_point(|b| blob_key(b) < (commit, id));
+        g.blobs.insert(k, (commit.to_string(), id, blob.clone()));
+        Ok(blob)
     }
 
     fn object(&mut self, id: &str, want: &str) -> io::Result<Vec<u8>> {
@@ -422,6 +697,74 @@ impl GitSource {
     }
 }
 
+/// A commit object's tree, parents, committer time, `%cs` date and `%s` subject.
+fn parse_commit(id: ObjectId, raw: &[u8]) -> io::Result<Node> {
+    let bad = || io::Error::other(format!("commit {id} is malformed"));
+    let (head, message) = match raw.windows(2).position(|w| w == b"\n\n") {
+        Some(k) => (&raw[..k], &raw[k + 2..]),
+        None => (raw, &[][..]),
+    };
+    let (mut tree, mut parents, mut time, mut date) = (None, Vec::new(), None, None);
+    for line in head.split(|&b| b == b'\n') {
+        let line = String::from_utf8_lossy(line);
+        if let Some(t) = line.strip_prefix("tree ") {
+            tree = Some(t.to_string());
+        } else if let Some(p) = line.strip_prefix("parent ") {
+            parents.push(p.to_string());
+        } else if let Some(c) = line.strip_prefix("committer ") {
+            // `Name <email> <seconds> <+hhmm>`: the date in the committer's zone.
+            let mut f = c.rsplit(' ');
+            let (zone, secs) = (f.next().ok_or_else(bad)?, f.next().ok_or_else(bad)?);
+            let secs: i64 = secs.parse().map_err(|_| bad())?;
+            let sign = if zone.starts_with('-') { -1 } else { 1 };
+            let hhmm: i64 = zone
+                .trim_start_matches(['+', '-'])
+                .parse()
+                .map_err(|_| bad())?;
+            time = Some(secs);
+            date = Some(civil_date(
+                secs + sign * (hhmm / 100 * 3600 + hhmm % 100 * 60),
+            ));
+        }
+    }
+    // As git's `format_subject`: blank lines skipped, then the first paragraph's lines, their
+    // trailing white space dropped, joined by spaces.
+    let mut lines = message
+        .split(|&b| b == b'\n')
+        .map(|l| l.trim_ascii_end())
+        .skip_while(|l| l.is_empty());
+    let mut subject = Vec::new();
+    for line in lines.by_ref().take_while(|l| !l.is_empty()) {
+        if !subject.is_empty() {
+            subject.push(b' ');
+        }
+        subject.extend_from_slice(line);
+    }
+    Ok(Node {
+        tree: tree.ok_or_else(bad)?,
+        parents,
+        time: time.ok_or_else(bad)?,
+        date: date.ok_or_else(bad)?,
+        changed: Changed::Unread,
+        subject: String::from_utf8_lossy(&subject).into_owned(),
+        id,
+    })
+}
+
+/// `YYYY-MM-DD` of a count of seconds since 1970-01-01 (Howard Hinnant's `civil_from_days`).
+fn civil_date(secs: i64) -> String {
+    let z = secs.div_euclid(86400) + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
 /// The promisor remotes of a partial clone, in the order git's on-demand fetch tries them:
 /// `remote.<name>.promisor` remotes in config order, then `extensions.partialClone`.
 fn promisor_remotes(repo: &Path) -> io::Result<Vec<String>> {
@@ -475,10 +818,7 @@ impl ObjectSource for GitSource {
             }
             let mode = &rest[..sp];
             let name = name_text(&rest[sp + 1..nul]);
-            let oid: String = rest[nul + 1..nul + 1 + id_len]
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect();
+            let oid = hex(&rest[nul + 1..nul + 1 + id_len]);
             rest = &rest[nul + 1 + id_len..];
             // As git's `canon_mode`: the file type bits decide, so the zero-padded `040000`
             // of some old tools is a directory and the `100664` of early git is a file.
