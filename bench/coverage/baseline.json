@@ -5,6 +5,9 @@
   "items": 3725,
   "json_mismatch": 0,
   "lcov_mismatch": 0,
+  "suite_mismatch": 0,
+  "suite_record_bytes": 1009,
+  "suite_rows": 10,
   "test_mismatch": 0,
   "tested_items": 44
  }
