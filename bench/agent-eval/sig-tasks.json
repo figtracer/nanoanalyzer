@@ -1,0 +1,351 @@
+{
+ "tasks": [
+  {
+   "base": "bbb5076068a2fe19a4fb0d13e1ab0943a7c8e469",
+   "body": "This migrates the inject queue to its own lock, instead of sharing the scheduler's `synced` mutex with the idle worker state. They originally shared a lock as part of #5747 and #5754, but the unified critical sections that was intended to enable were removed with the alternative multi-threaded scheduler in #7275.\r\n\r\nThis is a first step towards\r\nhttps://github.com/tokio-rs/tokio/pull/7973.\r\n",
+   "commit": "6b3c90cc5898a0ac10f06b8e09593a00a09ce7be",
+   "features": "full",
+   "id": "tokio-6b3c90cc",
+   "kind": "sig",
+   "packages": [
+    "tokio"
+   ],
+   "pr": 8382,
+   "repo": "tokio",
+   "target": "Worker::inject",
+   "title": "rt: move the multi-thread inject queue to its own mutex",
+   "truth": [
+    {
+     "file": "tokio/src/runtime/scheduler/multi_thread/worker.rs",
+     "kind": "fn",
+     "name": "Worker::inject"
+    },
+    {
+     "file": "tokio/src/runtime/scheduler/multi_thread/worker.rs",
+     "kind": "fn",
+     "name": "<HandleasOverflow>::push_batch"
+    },
+    {
+     "file": "tokio/src/runtime/scheduler/multi_thread/worker.rs",
+     "kind": "fn",
+     "name": "Core::maintenance"
+    },
+    {
+     "file": "tokio/src/runtime/scheduler/multi_thread/worker.rs",
+     "kind": "fn",
+     "name": "Core::next_task"
+    },
+    {
+     "file": "tokio/src/runtime/scheduler/multi_thread/worker.rs",
+     "kind": "fn",
+     "name": "Handle::close"
+    },
+    {
+     "file": "tokio/src/runtime/scheduler/multi_thread/worker.rs",
+     "kind": "fn",
+     "name": "Handle::next_remote_task"
+    },
+    {
+     "file": "tokio/src/runtime/scheduler/multi_thread/worker.rs",
+     "kind": "fn",
+     "name": "Handle::push_remote_task"
+    },
+    {
+     "file": "tokio/src/runtime/scheduler/multi_thread/worker.rs",
+     "kind": "fn",
+     "name": "create"
+    },
+    {
+     "file": "tokio/src/runtime/scheduler/multi_thread/worker.rs",
+     "kind": "struct",
+     "name": "Shared"
+    },
+    {
+     "file": "tokio/src/runtime/scheduler/multi_thread/worker/taskdump.rs",
+     "kind": "fn",
+     "name": "Handle::trace_core"
+    }
+   ]
+  },
+  {
+   "base": "b68ea4156a7d0d63ba3351fb0299ea958f16e7fe",
+   "body": "As discussed on Discord, having the listeners return `Option<()>` was an accident due to them previously being implemented through `Stream::poll_next`.\r\n\r\nNotably this does not guarantee a new shutdown behavior for listeners. I did not find a documented behavior for `time`, but I suppose both modules could have similar guarantees.",
+   "commit": "c3b31ba2ab78a901502ff4ac22ec3f2896ab8805",
+   "features": "full",
+   "id": "tokio-c3b31ba2",
+   "kind": "sig",
+   "packages": [
+    "tokio"
+   ],
+   "pr": 7869,
+   "repo": "tokio",
+   "target": "RxFuture::poll_recv",
+   "title": "signal: guarantee that listeners never return `None`",
+   "truth": [
+    {
+     "file": "tokio/src/signal/mod.rs",
+     "kind": "fn",
+     "name": "RxFuture::poll_recv"
+    },
+    {
+     "file": "tokio/src/signal/unix.rs",
+     "kind": "fn",
+     "name": "Signal::poll_recv"
+    },
+    {
+     "file": "tokio/src/signal/windows.rs",
+     "kind": "fn",
+     "name": "CtrlBreak::poll_recv"
+    },
+    {
+     "file": "tokio/src/signal/windows.rs",
+     "kind": "fn",
+     "name": "CtrlC::poll_recv"
+    },
+    {
+     "file": "tokio/src/signal/windows.rs",
+     "kind": "fn",
+     "name": "CtrlClose::poll_recv"
+    },
+    {
+     "file": "tokio/src/signal/windows.rs",
+     "kind": "fn",
+     "name": "CtrlLogoff::poll_recv"
+    },
+    {
+     "file": "tokio/src/signal/windows.rs",
+     "kind": "fn",
+     "name": "CtrlShutdown::poll_recv"
+    }
+   ]
+  },
+  {
+   "base": "a1ee3ef218894f2441b5719812ab218ae0539c8d",
+   "body": "## Motivation\r\n\r\nUnfortunately, due to an oversight on my part, the capturing of spawn\r\nlocations was only tested with the `Runtime::spawn` method, and *not*\r\nwith `tokio::spawn`/`tokio::task::spawn`, which is how most tasks are\r\nspawned in Real Life. And, it turned out that because this was not\r\ntested...well, it was broken. Agh. My bad.\r\n\r\n## Solution\r\n\r\nAlthough the whole call chain for spawning tasks using `tokio::spawn`\r\nwas correctly annotated with `#[track_caller]`, the location wasn't\r\npropagated correctly because of the `context::with_current(|handle| {\r\n... })` closure that accesses the current runtime. Because the call to\r\nspawn the task occurs inside a closure, the *closure*'s location is\r\ncaptured instead of the caller. This means any task spawned by\r\n`tokio::spawn` records its location as being in\r\n`tokio/src/task/spawn.rs`, which is not what we'd like. This commit\r\nfixes that by capturing the spawn location outside the `with_current`\r\nclosure and passing it in explicitly.\r\n\r\nI've updated the tests to also spawn a task with `tokio::spawn`, so that\r\nwe ensure this works correctly.",
+   "commit": "a0d5b8ab308bbeaa8090d411550d6c887d699096",
+   "features": "full",
+   "id": "tokio-a0d5b8ab",
+   "kind": "sig",
+   "packages": [
+    "tokio"
+   ],
+   "pr": 7440,
+   "repo": "tokio",
+   "target": "TaskMeta::spawned_at",
+   "title": "runtime(unstable): fix task hook spawn locations for `tokio::spawn`",
+   "truth": [
+    {
+     "file": "tokio/src/runtime/task_hooks.rs",
+     "kind": "fn",
+     "name": "TaskMeta::spawned_at"
+    },
+    {
+     "file": "tokio/src/runtime/handle.rs",
+     "kind": "fn",
+     "name": "Handle::spawn_local_named"
+    },
+    {
+     "file": "tokio/src/runtime/handle.rs",
+     "kind": "fn",
+     "name": "Handle::spawn_named"
+    },
+    {
+     "file": "tokio/src/runtime/scheduler/current_thread/mod.rs",
+     "kind": "fn",
+     "name": "Handle::spawn"
+    },
+    {
+     "file": "tokio/src/runtime/scheduler/current_thread/mod.rs",
+     "kind": "fn",
+     "name": "Handle::spawn_local"
+    },
+    {
+     "file": "tokio/src/runtime/scheduler/multi_thread/handle.rs",
+     "kind": "fn",
+     "name": "Handle::bind_new_task"
+    },
+    {
+     "file": "tokio/src/runtime/scheduler/multi_thread/handle.rs",
+     "kind": "fn",
+     "name": "Handle::spawn"
+    },
+    {
+     "file": "tokio/src/runtime/task/harness.rs",
+     "kind": "fn",
+     "name": "Harness::complete"
+    },
+    {
+     "file": "tokio/src/runtime/task/mod.rs",
+     "kind": "fn",
+     "name": "Task::task_meta"
+    },
+    {
+     "file": "tokio/src/runtime/task_hooks.rs",
+     "kind": "struct",
+     "name": "TaskMeta"
+    }
+   ]
+  },
+  {
+   "base": "420d7b6aaaa7dfcd5e5f8e9e2b22fc94d9d52e5a",
+   "body": "## Motivation\r\n\r\nThis PR is part of the broader PR #3394 (_Activate more lints_)\r\n\r\nThis PR addresses several (small) performance flaws in the current code regarding references and values:\r\n\r\n- `&Option<T>` is less common, idiomatic, and allows for fewer memory optimisation strategies by the Rust compiler.\r\n- Passing arguments by value is less flexible and causes unnecessary allocations.\r\n- However, passing arguments by reference for tiny types (2 bytes or fewer) is also inefficient.\r\n- Marking a parameter as `mut` when it is, in fact, not `mut` is less flexible and can make the Rust compiler optimize badly in asynchronous code.\r\n- Including redundant `clone` calls allocates memory for it to immediately be dropped.\r\n\r\nIt also improves semantics by replacing `to_owned` with `copy` to make the code more readable.\r\n\r\n## Solution\r\n\r\nThis PR adds the following new Clippy lints, and also fixes them in the code:\r\n\r\n- [x] `ref_option`\r\n- [x] `needless_pass_by_value`\r\n- [x] `needless_pass_by_ref_mut`\r\n- [x] `trivially_copy_pass_by_ref`\r\n- [x] `redundant_clone`\r\n- [x] `implicit_clone`\r\n\r\nSee each individual commit's message for more information.",
+   "commit": "6bc0717b06c665baf9dea57d977363ade062bf17",
+   "features": null,
+   "id": "axum-6bc0717b",
+   "kind": "sig",
+   "packages": [
+    "axum",
+    "axum-extra",
+    "axum-macros"
+   ],
+   "pr": 3406,
+   "repo": "axum",
+   "target": "expand",
+   "title": "Improve value and reference passing efficiency",
+   "truth": [
+    {
+     "file": "axum-macros/src/debug_handler.rs",
+     "kind": "fn",
+     "name": "expand"
+    },
+    {
+     "file": "axum-macros/src/from_request/mod.rs",
+     "kind": "fn",
+     "name": "expand"
+    },
+    {
+     "file": "axum-macros/src/lib.rs",
+     "kind": "fn",
+     "name": "debug_handler"
+    },
+    {
+     "file": "axum-macros/src/lib.rs",
+     "kind": "fn",
+     "name": "debug_middleware"
+    },
+    {
+     "file": "axum-macros/src/lib.rs",
+     "kind": "fn",
+     "name": "derive_typed_path"
+    },
+    {
+     "file": "axum-macros/src/typed_path.rs",
+     "kind": "fn",
+     "name": "expand"
+    }
+   ]
+  },
+  {
+   "base": "24359ebd4da940f81bc0707a8af23ee97f880576",
+   "body": "I've been thinking that `IntoResponseParts` could be useful for adding cookies, flash messages, or more high level things to the response. Something like:\r\n\r\n```rust\r\n(\r\n    Cookie::new(\"key\", \"value\"),\r\n    Cookie::new(\"key-2\", \"value-2\"),\r\n    flash::error(\"something went wrong\"),\r\n    response,\r\n)\r\n```\r\n\r\nI think this is nicer than something like [tower-cookies](https://docs.rs/tower-cookies/latest/tower_cookies/index.html) which uses a middleware and a `Drop` implementation to set the cookies. This approach should compose more nicely and not require any middleware.\r\n\r\nThat made me think that `ResponseParts` probably isn't quite flexible enough since it only allows inserting headers and extensions. You can't check for existing values, or call any other methods on `HeaderMap` or `Extensions`.\r\n\r\nSo this makes the following changes:\r\n\r\n- Add `extensions(_mut)` and `headers(_mut)` methods to `ResponseParts`. The `*_mut` methods users can `std::mem::take` them and replace the existing ones but I think thats fine as it makes things much more flexible.\r\n- Add an associated error type to `IntoResponseParts`. I think handling errors, for example when converting things into headers, this way is cleaner. The new method signature `fn into_response_parts(self, res: ResponseParts) -> Result<ResponseParts, Self::Error>` is a bit of a mouthful but at least it forces the caller to check the result vs something like `fn(&mut ResponseParts) -> Result<(), _>` which makes it possible to discard the error.",
+   "commit": "84c725a1ae40ee3ae4dce83da4250447a3242215",
+   "features": null,
+   "id": "axum-84c725a1",
+   "kind": "sig",
+   "packages": [
+    "axum",
+    "axum-core"
+   ],
+   "pr": 813,
+   "repo": "axum",
+   "target": "IntoResponseParts::into_response_parts",
+   "title": "Make `IntoResponseParts` more flexible",
+   "truth": [
+    {
+     "file": "axum-core/src/response/into_response_parts.rs",
+     "kind": "fn",
+     "name": "IntoResponseParts::into_response_parts"
+    },
+    {
+     "file": "axum-core/src/response/into_response.rs",
+     "kind": "macro_rules",
+     "name": "impl_into_response"
+    },
+    {
+     "file": "axum-core/src/response/into_response_parts.rs",
+     "kind": "fn",
+     "name": "<HeaderMapasIntoResponseParts>::into_response_parts"
+    },
+    {
+     "file": "axum-core/src/response/into_response_parts.rs",
+     "kind": "fn",
+     "name": "<[(K,V);N]asIntoResponseParts>::into_response_parts"
+    },
+    {
+     "file": "axum/src/extension.rs",
+     "kind": "fn",
+     "name": "<ExtensionasIntoResponseParts>::into_response_parts"
+    },
+    {
+     "file": "axum/src/typed_header.rs",
+     "kind": "fn",
+     "name": "<TypedHeaderasIntoResponseParts>::into_response_parts"
+    }
+   ]
+  },
+  {
+   "base": "184ea656c0c7e6324ae35e6445ea7b190e6f26d0",
+   "body": "Same story as https://github.com/tokio-rs/axum/pull/698 but this time for extensions.\r\n\r\nRemoves `RequestParts::take_extensions` and `impl FromRequest for Extensions` meaning `Extensions` is no longer an extractor. Been thinking before that it probably didn't have much utility in the first place since all you can do is [`get`](https://docs.rs/http/latest/http/struct.Extensions.html#method.get) types, which `extract::Extension` can also do. Users can still use `RequestParts::extensions_mut` however to `std::mem::take` them if they really need to.\r\n\r\n## TODO\r\n\r\n- [x] Changelog",
+   "commit": "b1ef0be1a73f1f75ffc8c66455bbe61e09086592",
+   "features": null,
+   "id": "axum-b1ef0be1",
+   "kind": "sig",
+   "packages": [
+    "axum",
+    "axum-core",
+    "axum-extra"
+   ],
+   "pr": 699,
+   "repo": "axum",
+   "target": "RequestParts::extensions",
+   "title": "Remove `RequestParts::take_extensions`",
+   "truth": [
+    {
+     "file": "axum-core/src/extract/mod.rs",
+     "kind": "fn",
+     "name": "RequestParts::extensions"
+    },
+    {
+     "file": "axum-core/src/extract/mod.rs",
+     "kind": "fn",
+     "name": "RequestParts::extensions_mut"
+    },
+    {
+     "file": "axum-core/src/extract/mod.rs",
+     "kind": "fn",
+     "name": "RequestParts::new"
+    },
+    {
+     "file": "axum-core/src/extract/mod.rs",
+     "kind": "fn",
+     "name": "RequestParts::try_into_request"
+    },
+    {
+     "file": "axum-core/src/extract/mod.rs",
+     "kind": "struct",
+     "name": "RequestParts"
+    },
+    {
+     "file": "axum-core/src/extract/request_parts.rs",
+     "kind": "fn",
+     "name": "<RequestasFromRequest>::from_request"
+    },
+    {
+     "file": "axum-core/src/extract/request_parts.rs",
+     "kind": "fn",
+     "name": "<http::request::PartsasFromRequest>::from_request"
+    },
+    {
+     "file": "axum/src/extract/extension.rs",
+     "kind": "fn",
+     "name": "<ExtensionasFromRequest>::from_request"
+    },
+    {
+     "file": "axum/src/extract/matched_path.rs",
+     "kind": "fn",
+     "name": "<MatchedPathasFromRequest>::from_request"
+    }
+   ]
+  }
+ ]
+}

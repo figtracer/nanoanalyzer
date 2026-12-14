@@ -61,8 +61,17 @@ MODEL = os.environ.get("EVAL_MODEL", "gpt-6-sol")
 EFFORT = os.environ.get("EVAL_EFFORT", "medium")
 DEADLINE = {"loc": 20 * 60, "fix": 45 * 60, "issue": 20 * 60, "sig": 30 * 60, "tests": 20 * 60}
 TEST_DEADLINE = 1800
-# What `sig` tasks must pass after the agent ends.
-CHECK = ["check", "--workspace", "--all-targets", "--all-features", "--locked", "--offline"]
+# What `sig` tasks must pass after the agent ends: the packages that the commit changed.
+CHECK = ["check", "--all-targets", "--locked", "--offline"]
+
+
+def check_args(t, repo=None):
+    """`cargo check` of the task's packages; by path in `repo` (a name can be ambiguous: the
+    lockfile can hold a published tokio too), by directory for the prompt."""
+    spec = [x for d in t["packages"] for x in
+            ("-p", f"path+file://{os.path.join(repo, d)}" if repo else f"./{d}")]
+    feats = ["--features", t["features"]] if t.get("features") else ["--all-features"]
+    return [CHECK[0], *spec, *CHECK[1:3], *feats, *CHECK[3:]]
 
 # Codex features that add tools beyond files, shell and MCP. Off in both arms.
 OFF = ["apps", "plugins", "remote_plugin", "image_generation", "browser_use", "browser_use_external",
@@ -116,8 +125,7 @@ the repository root) and `item` (for example `Type::method`, `function` or `Type
 {text}"""
 SIG = """cargo works offline with the dependencies already fetched; build output goes to target/
 in this directory. Make the change that the pull request below describes, with every update
-that it needs elsewhere, so that `cargo check --workspace --all-targets --all-features`
-passes. Do not commit.
+that it needs elsewhere, so that `{check}` passes. Do not commit.
 
 --- pull request ---
 {text}"""
@@ -311,7 +319,9 @@ def prompt(t, kind, arm, path):
         "loc": lambda: LOC.format(text=loc_text(t)),
         "fix": lambda: FIX.format(text=t["text"]),
         "issue": lambda: ISSUE.format(text=t["text"]),
-        "sig": lambda: SIG.format(text=f"# {t['title']}\n\n{t['body'].strip()}"),
+        "sig": lambda: SIG.format(text=f"# {t['title']}\n\n{t['body'].strip()}",
+                                  check="cargo " + " ".join(a for a in check_args(t, path)
+                                                            if a not in ("--locked", "--offline"))),
         "tests": lambda: TESTS.format(text=t["diff"]),
     }[kind]())
     return "\n\n".join(parts)
@@ -418,12 +428,21 @@ def evaluate_fix(t, repo):
                 diff_lines=len(diff.splitlines()), untracked=untracked.split())
 
 
+def local(name):
+    """A module of this directory; bench/compare has a `score.py` too."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(f"agent_eval_{name}", os.path.join(HERE, f"{name}.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def changed_items(repo):
     """The non-test items that the working tree changed against HEAD, from the syn oracle, as
     `(file, leaf, container)`. Commits the tree first."""
     import oracle  # noqa: E402
-    from tasks import is_test  # noqa: E402
-    from score import leaf_and_container  # noqa: E402
+    is_test = local("tasks").is_test
+    leaf_and_container = local("score").leaf_and_container
     git(repo, "add", "-A")
     p = sh(["git", "-C", repo, "commit", "-q", "--no-verify", "-m", "agent"], 120)
     if p.returncode:
@@ -440,9 +459,9 @@ def changed_items(repo):
 def evaluate_sig(t, repo, home=None):
     """`cargo check` of the workspace, and whether the tree changed every truth item: the
     function and the callers that the commit updated."""
-    from score import leaf_and_container  # noqa: E402
+    leaf_and_container = local("score").leaf_and_container
     diff = git(repo, "diff", "HEAD")
-    p = cargo(CHECK, repo, home=home)
+    p = cargo(check_args(t, repo), repo, home=home)
     errors = len(re.findall(r"^error(\[E\d+\])?:", p.stderr, re.M))
     changed = changed_items(repo)
     missing = []
@@ -516,7 +535,7 @@ def prebuild(args):
         if t["repo"] not in built:
             built.add(t["repo"])
             target = os.path.join(S, "targets", t["repo"])
-            p = cargo(CHECK, d, dict(CARGO_TARGET_DIR=target))
+            p = cargo(check_args(t, d), d, dict(CARGO_TARGET_DIR=target))
             print(f"{t['repo']}: check {p.returncode} {p.stderr.strip()[-300:]}", file=sys.stderr)
         shutil.rmtree(d)
 

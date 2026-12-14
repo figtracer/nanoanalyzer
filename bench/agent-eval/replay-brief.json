@@ -1,0 +1,1386 @@
+{
+ "fix": {
+  "runs": [
+   {
+    "brief_tokens": [
+     468
+    ],
+    "calls": 1,
+    "held_brief": 0,
+    "held_old": 0,
+    "held_parts": 0,
+    "held_parts_any": 0,
+    "old_tokens": [
+     4970
+    ],
+    "parts_tokens": [
+     5761
+    ],
+    "run": "ripgrep-0407e104.with.1",
+    "truth": 1
+   },
+   {
+    "brief_tokens": [
+     558
+    ],
+    "calls": 1,
+    "held_brief": 0,
+    "held_old": 0,
+    "held_parts": 0,
+    "held_parts_any": 0,
+    "old_tokens": [
+     4474
+    ],
+    "parts_tokens": [
+     6299
+    ],
+    "run": "ripgrep-3860ead1.with.1",
+    "truth": 5
+   },
+   {
+    "brief_tokens": [
+     380
+    ],
+    "calls": 1,
+    "held_brief": 0,
+    "held_old": 0,
+    "held_parts": 0,
+    "held_parts_any": 0,
+    "old_tokens": [
+     4969
+    ],
+    "parts_tokens": [
+     4824
+    ],
+    "run": "ripgrep-3e85c6c1.with.0",
+    "truth": 1
+   },
+   {
+    "brief_tokens": [
+     380
+    ],
+    "calls": 1,
+    "held_brief": 0,
+    "held_old": 0,
+    "held_parts": 0,
+    "held_parts_any": 0,
+    "old_tokens": [
+     3484
+    ],
+    "parts_tokens": [
+     4824
+    ],
+    "run": "ripgrep-3e85c6c1.with.1",
+    "truth": 1
+   },
+   {
+    "brief_tokens": [
+     406
+    ],
+    "calls": 1,
+    "held_brief": 0,
+    "held_old": 0,
+    "held_parts": 0,
+    "held_parts_any": 0,
+    "old_tokens": [
+     4915
+    ],
+    "parts_tokens": [
+     5027
+    ],
+    "run": "ripgrep-4ab1862d.with.0",
+    "truth": 1
+   },
+   {
+    "brief_tokens": [
+     16,
+     406,
+     16,
+     587
+    ],
+    "calls": 4,
+    "held_brief": 0,
+    "held_old": 0,
+    "held_parts": 0,
+    "held_parts_any": 0,
+    "old_tokens": [
+     16,
+     3480,
+     16,
+     1791
+    ],
+    "parts_tokens": [
+     80,
+     5027,
+     80,
+     5234
+    ],
+    "run": "ripgrep-4ab1862d.with.1",
+    "truth": 1
+   },
+   {
+    "brief_tokens": [
+     306
+    ],
+    "calls": 1,
+    "held_brief": 0,
+    "held_old": 0,
+    "held_parts": 0,
+    "held_parts_any": 0,
+    "old_tokens": [
+     3470
+    ],
+    "parts_tokens": [
+     5707
+    ],
+    "run": "ripgrep-4df12981.with.0",
+    "truth": 1
+   },
+   {
+    "brief_tokens": [
+     279
+    ],
+    "calls": 1,
+    "held_brief": 0,
+    "held_old": 0,
+    "held_parts": 0,
+    "held_parts_any": 0,
+    "old_tokens": [
+     3478
+    ],
+    "parts_tokens": [
+     8239
+    ],
+    "run": "ripgrep-4df12981.with.1",
+    "truth": 1
+   },
+   {
+    "brief_tokens": [
+     559
+    ],
+    "calls": 1,
+    "held_brief": 0,
+    "held_old": 0,
+    "held_parts": 0,
+    "held_parts_any": 0,
+    "old_tokens": [
+     4978
+    ],
+    "parts_tokens": [
+     7880
+    ],
+    "run": "ripgrep-805fa32d.with.1",
+    "truth": 1
+   },
+   {
+    "brief_tokens": [
+     311
+    ],
+    "calls": 1,
+    "held_brief": 0,
+    "held_old": 0,
+    "held_parts": 0,
+    "held_parts_any": 0,
+    "old_tokens": [
+     5931
+    ],
+    "parts_tokens": [
+     6254
+    ],
+    "run": "ripgrep-cad1f5fa.with.0",
+    "truth": 1
+   },
+   {
+    "brief_tokens": [
+     286
+    ],
+    "calls": 1,
+    "held_brief": 0,
+    "held_old": 0,
+    "held_parts": 0,
+    "held_parts_any": 0,
+    "old_tokens": [
+     5965
+    ],
+    "parts_tokens": [
+     5081
+    ],
+    "run": "ripgrep-de2567a4.with.0",
+    "truth": 1
+   }
+  ],
+  "summary": {
+   "all_different": 0,
+   "all_same": 14,
+   "brief_and_all_parts_tokens": {
+    "max": 8518,
+    "mean": 5377,
+    "median": 5627.0,
+    "total": 75275
+   },
+   "brief_tokens": {
+    "max": 587,
+    "mean": 354,
+    "median": 380.0,
+    "total": 4958
+   },
+   "context_calls": 14,
+   "held_by_old": 0,
+   "in_a_brief_or_its_parts": 0,
+   "of_those_in_a_brief": 0,
+   "of_those_in_a_brief_or_its_parts": 0,
+   "old_tokens": {
+    "max": 5965,
+    "mean": 3710,
+    "median": 3979.0,
+    "total": 51937
+   },
+   "other_different": 0,
+   "other_same": 0,
+   "runs": 11,
+   "truth": 15
+  }
+ },
+ "loc": {
+  "runs": [
+   {
+    "brief_tokens": [
+     88,
+     157,
+     300
+    ],
+    "calls": 3,
+    "held_brief": 4,
+    "held_old": 6,
+    "held_parts": 6,
+    "held_parts_any": 6,
+    "old_tokens": [
+     8378,
+     2451,
+     4357
+    ],
+    "parts_tokens": [
+     8129,
+     7974,
+     9896
+    ],
+    "run": "reth-28339.with.0",
+    "truth": 7
+   },
+   {
+    "brief_tokens": [
+     92,
+     157,
+     87
+    ],
+    "calls": 3,
+    "held_brief": 4,
+    "held_old": 5,
+    "held_parts": 5,
+    "held_parts_any": 6,
+    "old_tokens": [
+     4914,
+     843,
+     775
+    ],
+    "parts_tokens": [
+     8297,
+     7974,
+     8069
+    ],
+    "run": "reth-28339.with.1",
+    "truth": 7
+   },
+   {
+    "brief_tokens": [
+     452,
+     291,
+     100
+    ],
+    "calls": 3,
+    "held_brief": 0,
+    "held_old": 1,
+    "held_parts": 1,
+    "held_parts_any": 1,
+    "old_tokens": [
+     4943,
+     4970,
+     1434
+    ],
+    "parts_tokens": [
+     5690,
+     5996,
+     5293
+    ],
+    "run": "reth-28530.with.0",
+    "truth": 2
+   },
+   {
+    "brief_tokens": [
+     440,
+     459,
+     455
+    ],
+    "calls": 3,
+    "held_brief": 1,
+    "held_old": 1,
+    "held_parts": 1,
+    "held_parts_any": 1,
+    "old_tokens": [
+     3491,
+     3459,
+     3474
+    ],
+    "parts_tokens": [
+     11475,
+     5621,
+     5834
+    ],
+    "run": "reth-28530.with.1",
+    "truth": 2
+   },
+   {
+    "brief_tokens": [
+     594,
+     231,
+     380
+    ],
+    "calls": 3,
+    "held_brief": 4,
+    "held_old": 5,
+    "held_parts": 5,
+    "held_parts_any": 5,
+    "old_tokens": [
+     1771,
+     2972,
+     4482
+    ],
+    "parts_tokens": [
+     8670,
+     8230,
+     11086
+    ],
+    "run": "reth-28898.with.0",
+    "truth": 13
+   },
+   {
+    "brief_tokens": [
+     380
+    ],
+    "calls": 1,
+    "held_brief": 4,
+    "held_old": 5,
+    "held_parts": 5,
+    "held_parts_any": 5,
+    "old_tokens": [
+     7431
+    ],
+    "parts_tokens": [
+     11086
+    ],
+    "run": "reth-28898.with.1",
+    "truth": 13
+   },
+   {
+    "brief_tokens": [
+     609,
+     316,
+     421
+    ],
+    "calls": 3,
+    "held_brief": 5,
+    "held_old": 5,
+    "held_parts": 5,
+    "held_parts_any": 5,
+    "old_tokens": [
+     4938,
+     4441,
+     1095
+    ],
+    "parts_tokens": [
+     6508,
+     9650,
+     6663
+    ],
+    "run": "reth-28940.with.0",
+    "truth": 8
+   },
+   {
+    "brief_tokens": [
+     316,
+     635,
+     338
+    ],
+    "calls": 3,
+    "held_brief": 2,
+    "held_old": 2,
+    "held_parts": 2,
+    "held_parts_any": 2,
+    "old_tokens": [
+     3467,
+     3452,
+     3486
+    ],
+    "parts_tokens": [
+     9650,
+     5512,
+     8904
+    ],
+    "run": "reth-28940.with.1",
+    "truth": 8
+   },
+   {
+    "brief_tokens": [
+     446,
+     641
+    ],
+    "calls": 2,
+    "held_brief": 4,
+    "held_old": 6,
+    "held_parts": 6,
+    "held_parts_any": 8,
+    "old_tokens": [
+     2496,
+     3483
+    ],
+    "parts_tokens": [
+     7150,
+     10312
+    ],
+    "run": "reth-28996.with.0",
+    "truth": 15
+   },
+   {
+    "brief_tokens": [
+     578
+    ],
+    "calls": 1,
+    "held_brief": 1,
+    "held_old": 1,
+    "held_parts": 1,
+    "held_parts_any": 1,
+    "old_tokens": [
+     2982
+    ],
+    "parts_tokens": [
+     9301
+    ],
+    "run": "reth-28996.with.1",
+    "truth": 15
+   },
+   {
+    "brief_tokens": [
+     14,
+     149,
+     115,
+     197,
+     105
+    ],
+    "calls": 5,
+    "held_brief": 5,
+    "held_old": 6,
+    "held_parts": 6,
+    "held_parts_any": 8,
+    "old_tokens": [
+     14,
+     7445,
+     2484,
+     2165,
+     2558
+    ],
+    "parts_tokens": [
+     70,
+     6759,
+     8967,
+     4944,
+     9555
+    ],
+    "run": "reth-29025.with.0",
+    "truth": 13
+   },
+   {
+    "brief_tokens": [
+     15,
+     118,
+     105
+    ],
+    "calls": 3,
+    "held_brief": 3,
+    "held_old": 8,
+    "held_parts": 8,
+    "held_parts_any": 8,
+    "old_tokens": [
+     15,
+     9895,
+     2277
+    ],
+    "parts_tokens": [
+     75,
+     6515,
+     9555
+    ],
+    "run": "reth-29025.with.1",
+    "truth": 13
+   },
+   {
+    "brief_tokens": [
+     623,
+     196
+    ],
+    "calls": 2,
+    "held_brief": 2,
+    "held_old": 2,
+    "held_parts": 2,
+    "held_parts_any": 2,
+    "old_tokens": [
+     4456,
+     1783
+    ],
+    "parts_tokens": [
+     11722,
+     5050
+    ],
+    "run": "reth-29071.with.0",
+    "truth": 2
+   },
+   {
+    "brief_tokens": [
+     623,
+     196,
+     196
+    ],
+    "calls": 3,
+    "held_brief": 2,
+    "held_old": 2,
+    "held_parts": 2,
+    "held_parts_any": 2,
+    "old_tokens": [
+     7480,
+     3999,
+     2194
+    ],
+    "parts_tokens": [
+     11722,
+     5050,
+     5050
+    ],
+    "run": "reth-29071.with.1",
+    "truth": 2
+   },
+   {
+    "brief_tokens": [
+     228,
+     422,
+     561
+    ],
+    "calls": 3,
+    "held_brief": 2,
+    "held_old": 2,
+    "held_parts": 2,
+    "held_parts_any": 2,
+    "old_tokens": [
+     3485,
+     3471,
+     1475
+    ],
+    "parts_tokens": [
+     6213,
+     9493,
+     9139
+    ],
+    "run": "reth-29107.with.0",
+    "truth": 2
+   },
+   {
+    "brief_tokens": [
+     561,
+     228,
+     223
+    ],
+    "calls": 3,
+    "held_brief": 2,
+    "held_old": 2,
+    "held_parts": 2,
+    "held_parts_any": 2,
+    "old_tokens": [
+     2476,
+     2493,
+     1083
+    ],
+    "parts_tokens": [
+     9139,
+     6213,
+     6045
+    ],
+    "run": "reth-29107.with.1",
+    "truth": 2
+   },
+   {
+    "brief_tokens": [
+     80,
+     362,
+     564
+    ],
+    "calls": 3,
+    "held_brief": 2,
+    "held_old": 2,
+    "held_parts": 2,
+    "held_parts_any": 2,
+    "old_tokens": [
+     10843,
+     4187,
+     4159
+    ],
+    "parts_tokens": [
+     7934,
+     8820,
+     10370
+    ],
+    "run": "reth-29109.with.0",
+    "truth": 2
+   },
+   {
+    "brief_tokens": [
+     80,
+     362
+    ],
+    "calls": 2,
+    "held_brief": 2,
+    "held_old": 2,
+    "held_parts": 2,
+    "held_parts_any": 2,
+    "old_tokens": [
+     7332,
+     4289
+    ],
+    "parts_tokens": [
+     7934,
+     8820
+    ],
+    "run": "reth-29109.with.1",
+    "truth": 2
+   },
+   {
+    "brief_tokens": [
+     530,
+     362
+    ],
+    "calls": 2,
+    "held_brief": 2,
+    "held_old": 2,
+    "held_parts": 2,
+    "held_parts_any": 2,
+    "old_tokens": [
+     2429,
+     2852
+    ],
+    "parts_tokens": [
+     2540,
+     2964
+    ],
+    "run": "reth-29114.with.1",
+    "truth": 2
+   },
+   {
+    "brief_tokens": [
+     670,
+     407
+    ],
+    "calls": 2,
+    "held_brief": 2,
+    "held_old": 2,
+    "held_parts": 2,
+    "held_parts_any": 2,
+    "old_tokens": [
+     2496,
+     2485
+    ],
+    "parts_tokens": [
+     11058,
+     8221
+    ],
+    "run": "reth-29116.with.0",
+    "truth": 3
+   },
+   {
+    "brief_tokens": [
+     670,
+     584,
+     86,
+     200
+    ],
+    "calls": 4,
+    "held_brief": 3,
+    "held_old": 3,
+    "held_parts": 3,
+    "held_parts_any": 3,
+    "old_tokens": [
+     7419,
+     4968,
+     1480,
+     1775
+    ],
+    "parts_tokens": [
+     11058,
+     11501,
+     7997,
+     4702
+    ],
+    "run": "reth-29116.with.1",
+    "truth": 3
+   },
+   {
+    "brief_tokens": [
+     396,
+     316
+    ],
+    "calls": 2,
+    "held_brief": 4,
+    "held_old": 4,
+    "held_parts": 4,
+    "held_parts_any": 4,
+    "old_tokens": [
+     5951,
+     4962
+    ],
+    "parts_tokens": [
+     9329,
+     8512
+    ],
+    "run": "reth-29122.with.0",
+    "truth": 9
+   },
+   {
+    "brief_tokens": [
+     316
+    ],
+    "calls": 1,
+    "held_brief": 3,
+    "held_old": 3,
+    "held_parts": 3,
+    "held_parts_any": 3,
+    "old_tokens": [
+     4171
+    ],
+    "parts_tokens": [
+     8512
+    ],
+    "run": "reth-29122.with.1",
+    "truth": 9
+   },
+   {
+    "brief_tokens": [
+     483
+    ],
+    "calls": 1,
+    "held_brief": 0,
+    "held_old": 0,
+    "held_parts": 0,
+    "held_parts_any": 0,
+    "old_tokens": [
+     4985
+    ],
+    "parts_tokens": [
+     8134
+    ],
+    "run": "reth-29124.with.0",
+    "truth": 5
+   },
+   {
+    "brief_tokens": [
+     440,
+     219,
+     564,
+     659
+    ],
+    "calls": 4,
+    "held_brief": 4,
+    "held_old": 4,
+    "held_parts": 4,
+    "held_parts_any": 4,
+    "old_tokens": [
+     6195,
+     6174,
+     6190,
+     6149
+    ],
+    "parts_tokens": [
+     10297,
+     5335,
+     11359,
+     13920
+    ],
+    "run": "reth-29124.with.1",
+    "truth": 5
+   },
+   {
+    "brief_tokens": [
+     254,
+     678,
+     229,
+     259
+    ],
+    "calls": 4,
+    "held_brief": 6,
+    "held_old": 6,
+    "held_parts": 6,
+    "held_parts_any": 6,
+    "old_tokens": [
+     2955,
+     3483,
+     1787,
+     1495
+    ],
+    "parts_tokens": [
+     7116,
+     12093,
+     8346,
+     8159
+    ],
+    "run": "reth-29133.with.0",
+    "truth": 8
+   },
+   {
+    "brief_tokens": [
+     678,
+     254,
+     259,
+     240
+    ],
+    "calls": 4,
+    "held_brief": 6,
+    "held_old": 6,
+    "held_parts": 6,
+    "held_parts_any": 6,
+    "old_tokens": [
+     8421,
+     2156,
+     2170,
+     2169
+    ],
+    "parts_tokens": [
+     12093,
+     7116,
+     8159,
+     8126
+    ],
+    "run": "reth-29133.with.1",
+    "truth": 8
+   },
+   {
+    "brief_tokens": [
+     410,
+     100,
+     98,
+     247,
+     277
+    ],
+    "calls": 5,
+    "held_brief": 9,
+    "held_old": 10,
+    "held_parts": 10,
+    "held_parts_any": 10,
+    "old_tokens": [
+     2296,
+     355,
+     291,
+     845,
+     791
+    ],
+    "parts_tokens": [
+     8270,
+     466,
+     402,
+     8602,
+     4965
+    ],
+    "run": "reth-29135.with.0",
+    "truth": 10
+   },
+   {
+    "brief_tokens": [
+     100,
+     188,
+     178,
+     391,
+     315,
+     278,
+     679
+    ],
+    "calls": 7,
+    "held_brief": 8,
+    "held_old": 8,
+    "held_parts": 8,
+    "held_parts_any": 9,
+    "old_tokens": [
+     355,
+     466,
+     3458,
+     3489,
+     982,
+     931,
+     721
+    ],
+    "parts_tokens": [
+     466,
+     577,
+     8079,
+     11170,
+     4863,
+     4965,
+     11522
+    ],
+    "run": "reth-29135.with.1",
+    "truth": 10
+   },
+   {
+    "brief_tokens": [
+     290,
+     623,
+     266
+    ],
+    "calls": 3,
+    "held_brief": 2,
+    "held_old": 2,
+    "held_parts": 2,
+    "held_parts_any": 2,
+    "old_tokens": [
+     4453,
+     8496,
+     2468
+    ],
+    "parts_tokens": [
+     7831,
+     6377,
+     8221
+    ],
+    "run": "reth-29138.with.0",
+    "truth": 3
+   },
+   {
+    "brief_tokens": [
+     266,
+     481,
+     623,
+     373
+    ],
+    "calls": 4,
+    "held_brief": 3,
+    "held_old": 3,
+    "held_parts": 3,
+    "held_parts_any": 3,
+    "old_tokens": [
+     5895,
+     8444,
+     3455,
+     1500
+    ],
+    "parts_tokens": [
+     8221,
+     4859,
+     6377,
+     8660
+    ],
+    "run": "reth-29138.with.1",
+    "truth": 3
+   },
+   {
+    "brief_tokens": [
+     745,
+     247
+    ],
+    "calls": 2,
+    "held_brief": 2,
+    "held_old": 2,
+    "held_parts": 2,
+    "held_parts_any": 2,
+    "old_tokens": [
+     7483,
+     3899
+    ],
+    "parts_tokens": [
+     9645,
+     6634
+    ],
+    "run": "reth-29140.with.0",
+    "truth": 2
+   },
+   {
+    "brief_tokens": [
+     111,
+     745,
+     247,
+     18
+    ],
+    "calls": 4,
+    "held_brief": 2,
+    "held_old": 2,
+    "held_parts": 2,
+    "held_parts_any": 2,
+    "old_tokens": [
+     4472,
+     4999,
+     2491,
+     18
+    ],
+    "parts_tokens": [
+     12474,
+     9645,
+     6634,
+     90
+    ],
+    "run": "reth-29140.with.1",
+    "truth": 2
+   },
+   {
+    "brief_tokens": [
+     463
+    ],
+    "calls": 1,
+    "held_brief": 1,
+    "held_old": 1,
+    "held_parts": 1,
+    "held_parts_any": 1,
+    "old_tokens": [
+     4972
+    ],
+    "parts_tokens": [
+     5877
+    ],
+    "run": "reth-29149.with.0",
+    "truth": 2
+   },
+   {
+    "brief_tokens": [
+     463
+    ],
+    "calls": 1,
+    "held_brief": 1,
+    "held_old": 1,
+    "held_parts": 1,
+    "held_parts_any": 1,
+    "old_tokens": [
+     3973
+    ],
+    "parts_tokens": [
+     5877
+    ],
+    "run": "reth-29149.with.1",
+    "truth": 2
+   },
+   {
+    "brief_tokens": [
+     721,
+     196
+    ],
+    "calls": 2,
+    "held_brief": 3,
+    "held_old": 3,
+    "held_parts": 3,
+    "held_parts_any": 3,
+    "old_tokens": [
+     5929,
+     4157
+    ],
+    "parts_tokens": [
+     8709,
+     9236
+    ],
+    "run": "reth-29153.with.0",
+    "truth": 3
+   },
+   {
+    "brief_tokens": [
+     196,
+     721,
+     196
+    ],
+    "calls": 3,
+    "held_brief": 3,
+    "held_old": 3,
+    "held_parts": 3,
+    "held_parts_any": 3,
+    "old_tokens": [
+     4949,
+     4943,
+     1476
+    ],
+    "parts_tokens": [
+     9236,
+     8709,
+     9236
+    ],
+    "run": "reth-29153.with.1",
+    "truth": 3
+   },
+   {
+    "brief_tokens": [
+     373,
+     148
+    ],
+    "calls": 2,
+    "held_brief": 1,
+    "held_old": 1,
+    "held_parts": 1,
+    "held_parts_any": 1,
+    "old_tokens": [
+     2467,
+     1469
+    ],
+    "parts_tokens": [
+     8227,
+     5921
+    ],
+    "run": "reth-29168.with.0",
+    "truth": 3
+   },
+   {
+    "brief_tokens": [
+     758
+    ],
+    "calls": 1,
+    "held_brief": 1,
+    "held_old": 1,
+    "held_parts": 1,
+    "held_parts_any": 1,
+    "old_tokens": [
+     3489
+    ],
+    "parts_tokens": [
+     6961
+    ],
+    "run": "reth-29169.with.0",
+    "truth": 6
+   },
+   {
+    "brief_tokens": [
+     758,
+     828
+    ],
+    "calls": 2,
+    "held_brief": 3,
+    "held_old": 3,
+    "held_parts": 3,
+    "held_parts_any": 3,
+    "old_tokens": [
+     3489,
+     3949
+    ],
+    "parts_tokens": [
+     6961,
+     7085
+    ],
+    "run": "reth-29169.with.1",
+    "truth": 6
+   },
+   {
+    "brief_tokens": [
+     104,
+     130,
+     165,
+     108
+    ],
+    "calls": 4,
+    "held_brief": 4,
+    "held_old": 4,
+    "held_parts": 4,
+    "held_parts_any": 4,
+    "old_tokens": [
+     171,
+     4442,
+     1087,
+     218
+    ],
+    "parts_tokens": [
+     280,
+     9388,
+     8207,
+     328
+    ],
+    "run": "reth-29173.with.0",
+    "truth": 4
+   },
+   {
+    "brief_tokens": [
+     197,
+     162
+    ],
+    "calls": 2,
+    "held_brief": 4,
+    "held_old": 4,
+    "held_parts": 4,
+    "held_parts_any": 4,
+    "old_tokens": [
+     3490,
+     3484
+    ],
+    "parts_tokens": [
+     8364,
+     9501
+    ],
+    "run": "reth-29173.with.1",
+    "truth": 4
+   },
+   {
+    "brief_tokens": [
+     361
+    ],
+    "calls": 1,
+    "held_brief": 2,
+    "held_old": 2,
+    "held_parts": 2,
+    "held_parts_any": 2,
+    "old_tokens": [
+     3495
+    ],
+    "parts_tokens": [
+     8588
+    ],
+    "run": "reth-29175.with.0",
+    "truth": 2
+   },
+   {
+    "brief_tokens": [
+     18,
+     362
+    ],
+    "calls": 2,
+    "held_brief": 2,
+    "held_old": 2,
+    "held_parts": 2,
+    "held_parts_any": 2,
+    "old_tokens": [
+     18,
+     10923
+    ],
+    "parts_tokens": [
+     90,
+     8588
+    ],
+    "run": "reth-29175.with.1",
+    "truth": 2
+   },
+   {
+    "brief_tokens": [
+     660,
+     225
+    ],
+    "calls": 2,
+    "held_brief": 3,
+    "held_old": 3,
+    "held_parts": 3,
+    "held_parts_any": 3,
+    "old_tokens": [
+     8429,
+     4365
+    ],
+    "parts_tokens": [
+     7589,
+     4771
+    ],
+    "run": "reth-29177.with.0",
+    "truth": 4
+   },
+   {
+    "brief_tokens": [
+     89,
+     235,
+     225
+    ],
+    "calls": 3,
+    "held_brief": 2,
+    "held_old": 2,
+    "held_parts": 2,
+    "held_parts_any": 2,
+    "old_tokens": [
+     7388,
+     3466,
+     3394
+    ],
+    "parts_tokens": [
+     8204,
+     4940,
+     4771
+    ],
+    "run": "reth-29177.with.1",
+    "truth": 4
+   },
+   {
+    "brief_tokens": [
+     257,
+     442,
+     85
+    ],
+    "calls": 3,
+    "held_brief": 3,
+    "held_old": 3,
+    "held_parts": 3,
+    "held_parts_any": 3,
+    "old_tokens": [
+     7486,
+     7480,
+     2363
+    ],
+    "parts_tokens": [
+     7080,
+     10582,
+     4351
+    ],
+    "run": "reth-29178.with.0",
+    "truth": 3
+   },
+   {
+    "brief_tokens": [
+     257,
+     85
+    ],
+    "calls": 2,
+    "held_brief": 3,
+    "held_old": 3,
+    "held_parts": 3,
+    "held_parts_any": 3,
+    "old_tokens": [
+     5498,
+     5361
+    ],
+    "parts_tokens": [
+     7080,
+     4351
+    ],
+    "run": "reth-29178.with.1",
+    "truth": 3
+   }
+  ],
+  "summary": {
+   "all_different": 0,
+   "all_same": 129,
+   "brief_and_all_parts_tokens": {
+    "max": 14579,
+    "mean": 7730,
+    "median": 8257,
+    "total": 997197
+   },
+   "brief_tokens": {
+    "max": 828,
+    "mean": 336,
+    "median": 278,
+    "total": 43323
+   },
+   "context_calls": 129,
+   "held_by_old": 156,
+   "in_a_brief_or_its_parts": 162,
+   "of_those_in_a_brief": 141,
+   "of_those_in_a_brief_or_its_parts": 156,
+   "old_tokens": {
+    "max": 10923,
+    "mean": 3707,
+    "median": 3483,
+    "total": 478233
+   },
+   "other_different": 0,
+   "other_same": 29,
+   "runs": 48,
+   "truth": 261
+  }
+ }
+}

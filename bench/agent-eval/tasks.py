@@ -17,7 +17,12 @@ v2 (a) signature changes: a non-test function whose signature changed and whose 
 than 4 characters (shorter names such as `new` or `poll` match too many bodies), and at least
 MIN_CALLERS other non-test items whose body changed and names it (the callers the commit
 updated), in at least 2 files; at most MAX_ITEMS changed items in all. Truth: the function and
-those callers. The commit leaves Cargo.lock as it is: the agents build offline.
+those callers. The commit leaves Cargo.lock as it is: the agents build offline. The check
+covers the packages that the commit changed (`packages`), with all targets, and all features
+or `full` where a package has it (tokio's other features need `--cfg tokio_unstable`).
+`harness.py selfcheck` then drops a task whose parent or commit does not build here
+(ripgrep-8ac66a9e: its manifest patches `regex` to a path on the author's machine;
+ripgrep-efd9cfb2, from 2019: `encoding_rs` 0.8.28 sets RUSTC_BOOTSTRAP, which cargo now refuses).
 v2 (b) issue text that does not name the code: a commit that closes an issue (`Fixes #N` in
 the message, or the PR's closing issues), 1 to 15 truth items, no more added than changed,
 an issue text of at least 80 characters, and no truth item named in the issue: no leaf or
@@ -254,13 +259,37 @@ def sig(args):
                  for e in [f] + callers]
         tasks.append(dict(id=f"{args.name}-{sha[:8]}", repo=args.name, base=parent, commit=sha,
                           pr=pr, kind="sig", title=title, body=body,
-                          target=strip_generics(f["name"]), truth=truth))
+                          target=strip_generics(f["name"]), truth=truth,
+                          **dict(zip(("packages", "features"),
+                                     packages(args.repo, sha, changed_files(args.repo, sha))))))
         print(f"{tasks[-1]['id']}  {f['name']}  callers {len(callers)} in "
               f"{len({e['file'] for e in callers})} files  {subject[:60]}", file=sys.stderr)
         if len(tasks) == args.take:
             break
     json.dump(dict(tasks=tasks), sys.stdout, indent=1, sort_keys=True)
     print()
+
+
+def packages(repo, sha, files):
+    """The directories of the packages that hold the changed `.rs` files at `sha` (the nearest
+    Cargo.toml with a `[package]`), and the features to check them with: `full` when one of
+    them has a `full` feature, else every feature."""
+    dirs, full = [], False
+    for f in files:
+        if not f.endswith(".rs"):
+            continue
+        d = os.path.dirname(f)
+        while True:
+            p = subprocess.run(["git", "-C", repo, "show", f"{sha}:{os.path.join(d, 'Cargo.toml')}"],
+                               capture_output=True, text=True)
+            if p.returncode == 0 and re.search(r"^\[package\]", p.stdout, re.M):
+                dirs.append(d)
+                full |= bool(re.search(r"^full\s*=", p.stdout, re.M))
+                break
+            if not d:
+                break
+            d = os.path.dirname(d)
+    return sorted(set(dirs)), "full" if full else None
 
 
 def tests_tasks(args):

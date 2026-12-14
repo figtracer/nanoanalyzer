@@ -1,0 +1,486 @@
+{
+ "tasks": [
+  {
+   "added": [
+    {
+     "file": "tokio/src/runtime/time/source.rs",
+     "kind": "fn",
+     "name": "TimeSource::duration_until_tick"
+    }
+   ],
+   "base": "0dfdc6ac20029a0c0271626379504318d4f1c7f2",
+   "commit": "bc38d827d2c0745120683e5e6a4e7fa2c4d32f98",
+   "id": "tokio-bc38d827",
+   "issues": [
+    8678
+   ],
+   "kind": "issue",
+   "pr": 8679,
+   "repo": "tokio",
+   "text": "# time: paused clock overshoots timer deadlines from fractional time\n\n**Version**\n\nTokio `1.54.0` development snapshot at commit `ce685ee6916549ed7e52dbfd5430858bbdc734d3`.\nFeatures: `rt`, `time`, `test-util`, `net`.\n\n**Platform**\n\nLinux `7.0.0-38-generic`, x86_64; Rust `1.99.0`.\n\n**Description**\n\nWith paused time, advancing the clock by a fractional millisecond before\nawaiting a timer causes auto-advance to overshoot an integer-millisecond\ndeadline. This occurs with I/O enabled or disabled.\n\nCreate a standalone Cargo project with this `Cargo.toml`:\n\n```toml\n[package]\nname = \"tokio-time-repro\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\ntokio = { git = \"https://github.com/tokio-rs/tokio\", rev = \"ce685ee6916549ed7e52dbfd5430858bbdc734d3\", features = [\"rt\", \"time\", \"test-util\", \"net\"] }\n```\n\nUse this `src/main.rs`, then run `cargo run`:\n\n```rust\nuse std::time::Duration;\nuse tokio::runtime::Builder;\nuse tokio::time::{self, Instant};\n\nfn main() {\n    for enable_io in [false, true] {\n        let mut builder = Builder::new_current_thread();\n        builder.enable_time().start_paused(true);\n        if enable_io {\n            builder.enable_io();\n        }\n        builder.build().unwrap().block_on(async {\n            let start = Instant::now();\n            time::advance(Duration::from_micros(900)).await;\n            time::sleep_until(start + Duration::from_millis(17)).await;\n            println!(\"io={enable_io}: {:?}\", start.elapsed());\n        });\n    }\n}\n```\n\n**Expected behavior**\n\nAuto-advance reaches the next pending timer at 17 ms:\n\n```text\nio=false: 17ms\nio=true: 17ms\n```\n\nThe deadline already lies on a millisecond boundary. No finer timer\nresolution is needed.\n\n**Actual behavior**\n\nAuto-advance reaches 17.9 ms:\n\n```text\nio=false: 17.9ms\nio=true: 17.9ms\n```\n\n**Cause and proposed fix**\n\nThe timer driver floors current elapsed time to milliseconds before\nsubtracting it from the deadline tick. At 0.9 ms, the calculation requests\n17 ms instead of the remaining 16.1 ms. Paused-clock auto-advance adds that\n17 ms to current time, reaching 17.9 ms.\n\nSubtract precise elapsed duration from the rounded deadline in both timer\nschedulers. Preserve upward deadline rounding and saturate expired waits\nat zero. A local patch produces the expected output for both I/O settings.\nReal-time polling remains subject to platform timer resolution.",
+   "truth": [
+    {
+     "file": "tokio/src/runtime/scheduler/util/time_alt.rs",
+     "kind": "fn",
+     "name": "next_expiration_time",
+     "op": "~"
+    },
+    {
+     "file": "tokio/src/runtime/time/mod.rs",
+     "kind": "fn",
+     "name": "Driver::park_internal",
+     "op": "~"
+    },
+    {
+     "file": "tokio/src/runtime/time/source.rs",
+     "kind": "fn",
+     "name": "TimeSource::tick_to_duration",
+     "op": "-"
+    }
+   ]
+  },
+  {
+   "added": [
+    {
+     "file": "tokio/src/runtime/scheduler/current_thread/mod.rs",
+     "kind": "fn",
+     "name": "Handle::unpark"
+    },
+    {
+     "file": "tokio/src/runtime/scheduler/mod.rs",
+     "kind": "fn",
+     "name": "Handle::unpark_timer"
+    }
+   ],
+   "base": "9597b6f1bbd3338aa6722db15735f9442fba85d9",
+   "commit": "fc0d151753b5fb10125ecef2d48f29b192c9abcf",
+   "id": "tokio-fc0d1517",
+   "issues": [
+    5207
+   ],
+   "kind": "issue",
+   "pr": 8767,
+   "repo": "tokio",
+   "text": "# rt: unnecessary calls to unpark I/O driver\n\nI'm filing this as a runtime issue though the symptom is invocations to the I/O driver unpark method.\r\n\r\nI have identified unnecessary calls to the time driver's unpark() method, which translates to calls to the I/O driver waker. The calls are unnecessary due to the I/O driver not currently being parked. Each call driver `unpark` call is relatively expensive.\r\n\r\nEach `time::sleep()` will potentially unpark the time driver. This is so that if the driver is parked, it can observe the new timeout. This unpark always happens even when using the current-thread runtime. The unpark is unnecessary because the I/O driver is not currently parked.",
+   "truth": [
+    {
+     "file": "tokio/src/runtime/blocking/schedule.rs",
+     "kind": "fn",
+     "name": "<BlockingScheduleastask::Schedule>::release",
+     "op": "~"
+    },
+    {
+     "file": "tokio/src/runtime/scheduler/current_thread/mod.rs",
+     "kind": "fn",
+     "name": "<ArcasSchedule>::schedule",
+     "op": "~"
+    },
+    {
+     "file": "tokio/src/runtime/scheduler/current_thread/mod.rs",
+     "kind": "fn",
+     "name": "<HandleasWake>::wake_by_ref",
+     "op": "~"
+    },
+    {
+     "file": "tokio/src/runtime/scheduler/current_thread/mod.rs",
+     "kind": "fn",
+     "name": "Context::has_pending_work",
+     "op": "~"
+    },
+    {
+     "file": "tokio/src/runtime/scheduler/current_thread/mod.rs",
+     "kind": "fn",
+     "name": "Context::park",
+     "op": "~"
+    },
+    {
+     "file": "tokio/src/runtime/scheduler/current_thread/mod.rs",
+     "kind": "fn",
+     "name": "CurrentThread::new",
+     "op": "~"
+    },
+    {
+     "file": "tokio/src/runtime/scheduler/current_thread/mod.rs",
+     "kind": "struct",
+     "name": "Shared",
+     "op": "~"
+    },
+    {
+     "file": "tokio/src/runtime/time/entry.rs",
+     "kind": "fn",
+     "name": "TimerEntry::init",
+     "op": "~"
+    },
+    {
+     "file": "tokio/src/runtime/time/entry.rs",
+     "kind": "fn",
+     "name": "TimerEntry::reset",
+     "op": "~"
+    },
+    {
+     "file": "tokio/src/runtime/time/mod.rs",
+     "kind": "fn",
+     "name": "Handle::reregister",
+     "op": "~"
+    },
+    {
+     "file": "tokio/src/runtime/scheduler/inject/rt_multi_thread.rs",
+     "kind": "fn",
+     "name": "Inject::is_empty",
+     "op": ">"
+    }
+   ]
+  },
+  {
+   "added": [],
+   "base": "c1489e0ef85f00f3590585eab1f1712129834742",
+   "commit": "cf4ab4f3b8605d897d2c3b8cadec9358a890cb6b",
+   "id": "tokio-cf4ab4f3",
+   "issues": [
+    6167
+   ],
+   "kind": "issue",
+   "pr": 8752,
+   "repo": "tokio",
+   "text": "# Runtime builder panics when unable to spawn worker threads\n\n**Version**\r\n1.28.2\r\n\r\n**Platform**\r\nlinux ubuntu18.04\r\n\r\n**Description**\r\nUsing sccache to improve compilation speed, but encountering an error with the third-party library tokio.\r\n\r\nthread 'main' panicked at 'failed to spawn thread: Os {code: 11, kind: WouldBlock, message: \"Resource temporarily unavailable\" }', src/jobserver.rs:53:18\r\nthread 'main' panicked at 'OS can't pawn worker thread:Resource temporarily unavailable (os error 11)', /home/.cargo/registry/src/github.com/tokio-1.28.2/src/runtime/scheduler/multi_thread/worker.rs:365:13\r\nmake[2]: fork: Resource temporarily unavailable\r\n\r\nsccache version : 0.7.1\r\nThe server has 256 cores, with a parallelism setting of 100, and then compile in Docker.\r\nThe aforementioned issue occurs sporadically, and the probability of occurrence increases as the parallelism value is set higher\r\nThe server resources are abundant, such as memory and maximum thread count.\r\n\r\n[short summary of the bug]\r\nruntime::spawn_blocking error, Resource temporarily unavailable\r\n\r\n",
+   "truth": [
+    {
+     "file": "tokio/src/runtime/blocking/pool.rs",
+     "kind": "fn",
+     "name": "LockedImpl::spawn_task",
+     "op": "~"
+    },
+    {
+     "file": "tokio/src/runtime/scheduler/multi_thread/worker.rs",
+     "kind": "fn",
+     "name": "Launch::launch",
+     "op": "~"
+    }
+   ]
+  },
+  {
+   "added": [],
+   "base": "5b840d2990488f92ad741a670101e6ff85ca45f0",
+   "commit": "d7d4a363d90f0d47eb3658939bd2c17e25b8ce3d",
+   "id": "axum-d7d4a363",
+   "issues": [
+    4018
+   ],
+   "kind": "issue",
+   "pr": 4019,
+   "repo": "axum",
+   "text": "# Router adds Content-Length: 0 to 304 Not Modified responses with an empty body\n\n- [x] I have looked for existing issues (including closed) about this\n\n### Version\ntokio-rs/axum main at `216d1aebdd00`, Linux x86_64.\n\n### Description\nA GET handler returns a 304 with an empty body and no Content-Length. The Router adds `Content-Length: 0`. For a nonempty cached representation, that is the wrong length. RFC 9110 section 8.6 permits a length on 304 only if it equals the length of the corresponding 200 response.\n\n```rust\nuse axum::{body::Body, http::{header::CONTENT_LENGTH, Request, StatusCode}, routing::get, Router};\nuse tower::ServiceExt;\n\n#[tokio::test]\nasync fn not_modified_length() {\n    let app = Router::new().route(\"/\", get(|| async { (StatusCode::NOT_MODIFIED, Body::empty()) }));\n    let res = app.oneshot(Request::new(Body::empty())).await.unwrap();\n    assert_eq!(res.status(), StatusCode::NOT_MODIFIED);\n    assert_eq!(res.headers().get(CONTENT_LENGTH), None); // actual: Some(\"0\")\n}\n```\n\n`RouteFuture::poll` infers the header from the outgoing body's exact size hint. Skipping inference for 304 while preserving an explicit representation length fixes the reproduction. Verified in memory at the Tower service boundary.",
+   "truth": [
+    {
+     "file": "axum/src/routing/route.rs",
+     "kind": "fn",
+     "name": "<RouteFutureasFuture>::poll",
+     "op": "~"
+    },
+    {
+     "file": "axum/src/routing/route.rs",
+     "kind": "fn",
+     "name": "set_content_length",
+     "op": "~"
+    }
+   ]
+  },
+  {
+   "added": [
+    {
+     "file": "axum-macros/src/typed_path.rs",
+     "kind": "fn",
+     "name": "find_first_not_double"
+    }
+   ],
+   "base": "42d6fdc80d8933ced5ff4ae858f43a3581106c75",
+   "commit": "5b52bcdcfa7143d755c27d0df43e19754a3f3a0d",
+   "id": "axum-5b52bcdc",
+   "issues": [
+    3681
+   ],
+   "kind": "issue",
+   "pr": 3782,
+   "repo": "axum",
+   "text": "# The TypedPath derive macro breaks for segments with a prefix or suffix\n\n- [X] I have looked for existing issues (including closed) about this\n\n## Bug Report\n\n### Version\n\naxum v0.8.8\naxum-extra v0.12.5\n\n### Crates\n\naxum-extra\n\n### Description\n\nCurrently, the `typed_path` attribute macro does not support paths like `#[typed_path(\"/@{username}\")]` and requires a manual trait implementation. ",
+   "truth": [
+    {
+     "file": "axum-macros/src/typed_path.rs",
+     "kind": "fn",
+     "name": "format_str_from_path",
+     "op": "~"
+    },
+    {
+     "file": "axum-macros/src/typed_path.rs",
+     "kind": "fn",
+     "name": "parse_path",
+     "op": "~"
+    }
+   ]
+  },
+  {
+   "added": [],
+   "base": "a480d71f6d55cef84f273e5a5e0563d5354ab328",
+   "commit": "6ed9210351633ed2c420dc051dc0a13b73744dfe",
+   "id": "axum-6ed92103",
+   "issues": [
+    3623
+   ],
+   "kind": "issue",
+   "pr": 3760,
+   "repo": "axum",
+   "text": "# `FromRequest` derive with `Option<T>` field unexpected semantics\n\n<!--\nThank you for reporting an issue.\n\nPlease fill in as much of the template below as you're able.\n-->\n\n- [x] I have looked for existing issues (including closed) about this\n\n## Bug Report\n\n### Version\n\n0.8.8\n\n### Platform\n\n`25.2.0 Darwin Kernel Version 25.2.0: Tue Nov 18 21:07:05 PST 2025; root:xnu-12377.61.12~1/RELEASE_ARM64_T6020 arm64`\n\n### Crates\n\n`axum-macros`\n\n### Description\n\n```rust\n#[derive(FromRequest)]\n#[from_request(rejection(MyError))]\npub struct Args {\n    #[from_request(via(Path))]\n    something: String,\n    #[from_request(via(Json))]\n    request: Option<T>\n}\n```\n\n**What I expect:** for the optional `request` field, I get a `Some(T)` only if a valid JSON body is provided. If it is invalid, it should cause a `JsonRejection` with the `From<JsonRejection> for MyError` impl.\n\n**What is happening:** the expanded version is using `FromRequest` and `.ok()` to convert a `JsonRejection` into `None`.\n\n**What I think should happen:** optional field should require the extractor to implement `OptionalFromRequest`, and use that.",
+   "truth": [
+    {
+     "file": "axum-macros/src/from_request/mod.rs",
+     "kind": "fn",
+     "name": "extract_fields",
+     "op": "~"
+    }
+   ]
+  },
+  {
+   "added": [
+    {
+     "file": "crates/core/flags/hiargs.rs",
+     "kind": "fn",
+     "name": "default_thread_count"
+    },
+    {
+     "file": "crates/core/flags/hiargs.rs",
+     "kind": "fn",
+     "name": "threads_from_env"
+    }
+   ],
+   "base": "0856f3971e9f0bd987282dfec64494e9e03e860d",
+   "commit": "b674410666d5aa3fd66c9d4683791ae811fe4fae",
+   "id": "ripgrep-b6744106",
+   "issues": [
+    3317
+   ],
+   "kind": "issue",
+   "pr": null,
+   "repo": "ripgrep",
+   "text": "# Limit CPUs or threads via environmental variable\n\nIt would be helpful to be able to set an environmental variable to limit the number of CPUs parallel searches will use. On a multi-user system it is common for ripgrep to use many CPUs and prevent other users from running commands. I know there is the \"-j\" flag but this is easy to forget so if we could set a default in a users environment it would be very useful. ",
+   "truth": [
+    {
+     "file": "crates/core/flags/defs.rs",
+     "kind": "fn",
+     "name": "<ThreadsasFlag>::doc_long",
+     "op": "~"
+    },
+    {
+     "file": "crates/core/flags/hiargs.rs",
+     "kind": "fn",
+     "name": "HiArgs::from_low_args",
+     "op": "~"
+    }
+   ]
+  },
+  {
+   "added": [],
+   "base": "574b20493bcf6f20c1aea43d4b3b9952fc3ee17f",
+   "commit": "9c49a258944543082630246983b373525bb9f851",
+   "id": "ripgrep-9c49a258",
+   "issues": [
+    3503
+   ],
+   "kind": "issue",
+   "pr": null,
+   "repo": "ripgrep",
+   "text": "# Missing column number for a multi-line pattern in a lookahead segment\n\n### Please tick this box to confirm you have reviewed the above.\n\n- [x] I have a different issue.\n\n### What version of ripgrep are you using?\n\nripgrep 15.1.0\n\n### How did you install ripgrep?\n\nStock system APT package \n\n### What operating system are you using ripgrep on?\n\nDebian GNU/Linux forky/sid\n\n\n### Describe your bug.\n\nI'd like to match a start of a multi-line regular expression and show its line and column numbers.  By default ripgrep reports each line for a multi-line match, but in my case I am interested only in the start of the match.  I tried to put the multi-line portion of the pattern in a zero-width lookahead group, which seems to work, but the column number is sometimes reported and sometimes missing.\n\n### What are the steps to reproduce the behavior?\n\nHere is an example for the ripgrep repository at 3fce3b5bb0236da2df6d99672afb8a719642eca7.  The pattern below is an approximate match for methods in `crates/searcher/src/searcher/mod.rs` which return `self`.\n\n```shell\nrg --pretty --pcre2 --multiline --column \\\n    \"(?s)^ *pub fn(?=.{0,250} self\\s*[}])\" \\\n    crates/searcher/src/searcher/mod.rs\n```\n\n \n\n### What is the actual behavior?\n\n```shell\n$ rg --debug --pretty --pcre2 --multiline --column \\\n    \"(?s)^ *pub fn(?=.{0,250} self\\s*[}])\" \\\n    crates/searcher/src/searcher/mod.rs\n\nrg: DEBUG|rg::flags::parse|crates/core/flags/parse.rs:97: no extra arguments found from configuration file\nrg: DEBUG|rg::flags::hiargs|crates/core/flags/hiargs.rs:954: read CWD from environment: /home/user/Code/gh/BurntSushi/ripgrep\nrg: DEBUG|rg::flags::hiargs|crates/core/flags/hiargs.rs:1092: number of paths given to search: 1\nrg: DEBUG|rg::flags::hiargs|crates/core/flags/hiargs.rs:1103: is_one_file? true\nrg: DEBUG|rg::flags::hiargs|crates/core/flags/hiargs.rs:1278: found hostname for hyperlink configuration: localhost\nrg: DEBUG|rg::flags::hiargs|crates/core/flags/hiargs.rs:1288: hyperlink format: \"\"\nrg: DEBUG|rg::flags::hiargs|crates/core/flags/hiargs.rs:175: using 1 thread(s)\nrg: DEBUG|ignore::gitignore|/usr/share/cargo/registry/ignore-0.4.25/src/gitignore.rs:398: opened gitignore file: /home/user/.gitignore_global\nrg: DEBUG|globset|/usr/share/cargo/registry/globset-0.4.18/src/lib.rs:506: glob `Glob(\"**/.DS_Store?\")` converted to regex: `\"(?-u)^(?:/?|.*/)\\\\.DS_Store[^/]$\"`\nrg: DEBUG|globset|/usr/share/cargo/registry/globset-0.4.18/src/lib.rs:506: glob `Glob(\"**/._*\")` converted to regex: `\"(?-u)^(?:/?|.*/)\\\\._[^/]*$\"`\nrg: DEBUG|globset|/usr/share/cargo/registry/globset-0.4.18/src/lib.rs:506: glob `Glob(\"**/*.py[cod]\")` converted to regex: `\"(?-u)^(?:/?|.*/)[^/]*\\\\.py[cod]$\"`\nrg: DEBUG|globset|/usr/share/cargo/registry/globset-0.4.18/src/lib.rs:515: built glob set; 0 literals, 18 basenames, 16 extensions, 0 prefixes, 0 suffixes, 0 required extensions, 3 regexes\n346:    pub fn line_terminator(\n358:1:    pub fn invert_match(&mut self, yes: bool) -> &mut SearcherBuilder {\n368:1:    pub fn line_number(&mut self, yes: bool) -> &mut SearcherBuilder {\n388:1:    pub fn multi_line(&mut self, yes: bool) -> &mut SearcherBuilder {\n399:    pub fn after_context(\n413:    pub fn before_context(\n431:1:    pub fn passthru(&mut self, yes: bool) -> &mut SearcherBuilder {\n457:    pub fn heap_limit(\n495:    pub fn memory_map(\n510:    pub fn binary_detection(\n533:    pub fn encoding(\n553:1:    pub fn bom_sniffing(&mut self, yes: bool) -> &mut SearcherBuilder {\n563:    pub fn stop_on_nonmatch(\n583:1:    pub fn max_matches(&mut self, limit: Option<u64>) -> &mut SearcherBuilder {\n```\n\nThe pattern is anchored at the start of the line so the column numbers should be all `1`.  For some matches it shows as expected, but others report only the line number.\n\n### What is the expected behavior?\n\nEach matched position should report the column number (in this case `1`).",
+   "truth": [
+    {
+     "file": "crates/printer/src/util.rs",
+     "kind": "fn",
+     "name": "find_iter_at_in_context",
+     "op": "~"
+    }
+   ]
+  },
+  {
+   "added": [
+    {
+     "file": "crates/core/flags/defs.rs",
+     "kind": "fn",
+     "name": "<MaxBytesasFlag>::doc_category"
+    },
+    {
+     "file": "crates/core/flags/defs.rs",
+     "kind": "fn",
+     "name": "<MaxBytesasFlag>::doc_long"
+    },
+    {
+     "file": "crates/core/flags/defs.rs",
+     "kind": "fn",
+     "name": "<MaxBytesasFlag>::doc_short"
+    },
+    {
+     "file": "crates/core/flags/defs.rs",
+     "kind": "fn",
+     "name": "<MaxBytesasFlag>::doc_variable"
+    },
+    {
+     "file": "crates/core/flags/defs.rs",
+     "kind": "fn",
+     "name": "<MaxBytesasFlag>::is_switch"
+    },
+    {
+     "file": "crates/core/flags/defs.rs",
+     "kind": "fn",
+     "name": "<MaxBytesasFlag>::name_long"
+    },
+    {
+     "file": "crates/core/flags/defs.rs",
+     "kind": "fn",
+     "name": "<MaxBytesasFlag>::update"
+    },
+    {
+     "file": "crates/core/flags/defs.rs",
+     "kind": "struct",
+     "name": "MaxBytes"
+    },
+    {
+     "file": "crates/searcher/src/searcher/mod.rs",
+     "kind": "fn",
+     "name": "SearcherBuilder::max_bytes"
+    }
+   ],
+   "base": "855d9d30b551261d82912556897d0df1fe33936e",
+   "commit": "5302ffaeb2d8b582603f5c88bf352d4c631cf684",
+   "id": "ripgrep-5302ffae",
+   "issues": [
+    3035
+   ],
+   "kind": "issue",
+   "pr": null,
+   "repo": "ripgrep",
+   "text": "# add built-in ability to limit search to first N bytes of file/stream (like with `head -c`)\n\n#### Describe your feature request\n\nI recently had the use case of searching an nginx cache (using slicing) containing many 100 GiB of data. Each file contains the response HTTP header for the slice. The slices can be over a MiB in size (could vary depending on nginx config), but the content is irrelevant, all I needed was within the first 1-2KiB of every file.\n\nIt was a pain to find certain cache slices because ripgrep has to stream the entire file (it contains a binary header, so binary mode must be used) in case there is no match, which holds for the vast majority of files.\n\nI thought of having a built-in `head -c` that would prevent needless examination of file contents beyond a known header.\n\nAn anecdotal benchmark on my system shows a factor 2000 lower search time with a cold filesystem cache and factor 400 with a warm cache. This is a completely different dataset with fewer, larger files, though, the original system is unfortunately no longer accessible to me.\n\nI implemented a draft for this feature here, would love a review and, hopefully, merge: https://github.com/moschroe/ripgrep/tree/feat_head-bytes (should I open a PR?)\nIt is most likely not as clean as it could be, so I'd be happy to improve it until acceptable.",
+   "truth": [
+    {
+     "file": "crates/core/flags/defs.rs",
+     "kind": "const",
+     "name": "FLAGS",
+     "op": "~"
+    },
+    {
+     "file": "crates/core/flags/hiargs.rs",
+     "kind": "fn",
+     "name": "HiArgs::from_low_args",
+     "op": "~"
+    },
+    {
+     "file": "crates/core/flags/hiargs.rs",
+     "kind": "fn",
+     "name": "HiArgs::searcher",
+     "op": "~"
+    },
+    {
+     "file": "crates/core/flags/hiargs.rs",
+     "kind": "struct",
+     "name": "HiArgs",
+     "op": "~"
+    },
+    {
+     "file": "crates/core/flags/lowargs.rs",
+     "kind": "struct",
+     "name": "LowArgs",
+     "op": "~"
+    },
+    {
+     "file": "crates/searcher/src/searcher/mod.rs",
+     "kind": "fn",
+     "name": "<ConfigasDefault>::default",
+     "op": "~"
+    },
+    {
+     "file": "crates/searcher/src/searcher/mod.rs",
+     "kind": "fn",
+     "name": "Searcher::fill_multi_line_buffer_from_file",
+     "op": "~"
+    },
+    {
+     "file": "crates/searcher/src/searcher/mod.rs",
+     "kind": "fn",
+     "name": "Searcher::search_file_maybe_path",
+     "op": "~"
+    },
+    {
+     "file": "crates/searcher/src/searcher/mod.rs",
+     "kind": "fn",
+     "name": "Searcher::search_reader_impl",
+     "op": "~"
+    },
+    {
+     "file": "crates/searcher/src/searcher/mod.rs",
+     "kind": "struct",
+     "name": "Config",
+     "op": "~"
+    }
+   ]
+  },
+  {
+   "added": [],
+   "base": "9e549ca846e3d5274b108ee8037fca5c28931687",
+   "commit": "41ed91f66b23920a2629062a334df807c3bee345",
+   "id": "reth-41ed91f6",
+   "issues": [
+    23051
+   ],
+   "kind": "issue",
+   "pr": 28527,
+   "repo": "reth",
+   "text": "# debug_executionWitness: missing address preimages in keys for accounts present in state trie\n\n## Describe the bug\n\n`debug_executionWitness` for block 24640436 includes the state trie leaf for account `0x28932efcbdaf9e4dfc36f8724a0264caa0efe541` (an EOA with balance 1 Gwei) in its `state` array, but this account's address is missing from the `keys` array.\n\nThis account **is accessed during block execution** \u2014 specifically by a `BALANCE` opcode at step 291 of transaction [`0x20d9846706598e345fac935169c861bde7f8d601d66b1a950365a5c156997c63`](https://etherscan.io/tx/0x20d9846706598e345fac935169c861bde7f8d601d66b1a950365a5c156997c63) (tx index 14 in the block).\n\nThis is distinct from sibling nodes that are only needed for state root proof \u2014 those correctly do not need preimages in `keys`.\n\n### Proof of access\n\n`debug_traceTransaction` for the above tx shows:\n\n```\nstep 291: BALANCE  target=0x28932efcbdaf9e4dfc36f8724a0264caa0efe541  gas=102861  depth=1\n```\n\n`prestateTracer` for the same tx confirms the account in the pre-state:\n\n```json\n{\n  \"0x28932efcbdaf9e4dfc36f8724a0264caa0efe541\": {\n    \"balance\": \"0x3b9aca00\"\n  }\n}\n```\n\n### Verification\n\n```\nkeccak256(0x28932efcbdaf9e4dfc36f8724a0264caa0efe541) = 4d53a01a95ce44764c1d0682b5f56cf21055ff528afd1f435769fd9f7b646032\n```\n\nThis hashed key is reachable as a leaf in the witness state trie (rooted at the parent block's state root `0x210b22b622a58a2b3af915bdaaa2c2c1be173e2eef13e2a7aad64650d3b2d359`), but `0x28932efcbdaf9e4dfc36f8724a0264caa0efe541` does not appear in the `keys` array.\n\n### Expected behavior\n\n`keys` should contain the address preimage for every account that is accessed during block execution.\n\n## Steps to reproduce\n\n1. Fetch `debug_executionWitness` for block 24640436:\n   ```\n   curl -X POST <reth_url> -H \"Content-Type: application/json\" \\\n     -d '{\"jsonrpc\":\"2.0\",\"method\":\"debug_executionWitness\",\"params\":[\"0x177fbb4\"],\"id\":1}'\n   ```\n2. Verify `0x28932efcbdaf9e4dfc36f8724a0264caa0efe541` is NOT in the `keys` array\n3. Verify the account's trie leaf IS reachable from the state trie in the `state` array\n4. Verify the account IS accessed during execution via `debug_traceTransaction` on tx `0x20d9846706598e345fac935169c861bde7f8d601d66b1a950365a5c156997c63`\n\n## Platform(s)\n\nLinux (x86)\n\n## What version/commit are you on?\n\nreth 1.3.12\n\n## What database version are you on?\n\nN/A (RPC endpoint)\n\n## Which chain / network are you on?\n\nmainnet\n\n## What type of node are you running?\n\nArchive (default)",
+   "truth": [
+    {
+     "file": "crates/evm/evm/src/witness.rs",
+     "kind": "fn",
+     "name": "ExecutionWitnessRecord::hashed_post_state",
+     "op": "~"
+    }
+   ]
+  },
+  {
+   "added": [],
+   "base": "bb71dd4f8904f03486f91d81fc23b36792cd6c01",
+   "commit": "a64dec124ade8402a1c9ca49851760591439916a",
+   "id": "reth-a64dec12",
+   "issues": [
+    27887
+   ],
+   "kind": "issue",
+   "pr": 27895,
+   "repo": "reth",
+   "text": "# eth_maxPriorityFeePerGas returns 0 while feeHistory median tips are non-zero (diverges from Geth)\n\n### Describe the bug\n\n`eth_maxPriorityFeePerGas` consistently returns `0x0` on Reth mainnet nodes (`v2.5.2` and `v2.7.0`), while a Geth node at the **same block** returns a non-zero value (`0x2b7d` / 11133 wei).\n\nThis does not appear to be explained by \u201cno priority fees on-chain\u201d: `eth_feeHistory` on the same Reth nodes reports non-zero p50 rewards over recent blocks.\n\nRelated: #24181 was closed as expected when most txs pay no priority fee. Reopening with same-head Geth comparison + feeHistory evidence.\n\nObserved at `2026-10-13T18:48:39Z`, block `26185464` (`0x18f8ef8`):\n\n| Client | `eth_maxPriorityFeePerGas` | `eth_gasPrice` | `eth_feeHistory` p50 rewards (last 5) |\n| --- | --- | --- | --- |\n| `reth/v2.7.0-3d592ec` | `0x0` (0 wei) | `0x5c58e9e` | `0xf2fbb6`, `0x601963b`, `0x23688dd`, `0x2faf081`, `0x5f60c7d` |\n| `reth/v2.5.2-5a6940e` | `0x0` (0 wei) | `0x5c58e9e` | same as above |\n| `Geth/v1.17.6-stable` | `0x2b7d` (11133 wei) | `0x5c5ba1b` | same as above |\n\n### Steps to reproduce\n\nOn a synced Ethereum mainnet Reth node:\n\n```bash\ncurl -s http://localhost:8545 \\\n  -H 'Content-Type: application/json' \\\n  -d '{\"jsonrpc\":\"2.0\",\"method\":\"eth_maxPriorityFeePerGas\",\"params\":[],\"id\":1}'\n\ncurl -s http://localhost:8545 \\\n  -H 'Content-Type: application/json' \\\n  -d '{\"jsonrpc\":\"2.0\",\"method\":\"eth_feeHistory\",\"params\":[\"0x5\",\"latest\",[50]],\"id\":1}'\n\ncurl -s http://localhost:8545 \\\n  -H 'Content-Type: application/json' \\\n  -d '{\"jsonrpc\":\"2.0\",\"method\":\"eth_blockNumber\",\"params\":[],\"id\":1}'\n```\n\nCompare against a Geth node at the same `eth_blockNumber`.\n\nExpected: Reth suggestion should be in a similar ballpark to Geth / recent feeHistory median tips (or documented if intentionally different).\nActual: Reth returns `0x0` despite non-zero feeHistory p50 rewards.\n\n### Node logs\n\n```text\nN/A \u2013 RPC response divergence; no error in logs.\n```\n\n### Platform(s)\n\nLinux (x86)\n\n### Container Type\n\nKubernetes\n\n### What version/commit are you on?\n\n- `reth/v2.7.0-3d592ec/x86_64-unknown-linux-gnu`\n- also reproduced on `reth/v2.5.2-5a6940e/x86_64-unknown-linux-gnu`\n\n### What database version are you on?\n\nunknown (not checked on these nodes)\n\n### Which chain / network are you on?\n\nethereum mainnet\n\n### What type of node are you running?\n\nArchive (default)\n\n### What prune config do you use, if any?\n\n_No response_\n\n### If you've built Reth from source, provide the full command you used\n\n_No response_\n\n### Code of Conduct\n\n- [x] I agree to follow the Code of Conduct",
+   "truth": [
+    {
+     "file": "crates/rpc/rpc-server-types/src/constants.rs",
+     "kind": "const",
+     "name": "gas_oracle::DEFAULT_IGNORE_GAS_PRICE",
+     "op": "~"
+    }
+   ]
+  },
+  {
+   "added": [],
+   "base": "130dd9d74fdd5ed9a3856de26a928247de10a51b",
+   "commit": "d01adb181733379b39d010929eec3a853e8b600e",
+   "id": "reth-d01adb18",
+   "issues": [
+    27867
+   ],
+   "kind": "issue",
+   "pr": 27899,
+   "repo": "reth",
+   "text": "# --disable-auth-server still reads/creates the engine JWT secret\n\n### Describe the bug\n\nWith `--disable-auth-server`, reth still loads the engine API JWT secret at launch. If `--authrpc.jwtsecret` isn't set, it creates `<datadir>/jwt.hex` on every start, even though the auth server never starts.\n\n`--disable-auth-server` was added in #17376 for chains whose consensus doesn't use the engine API. On those nodes the JWT has no use, but the secret file still has to exist (or gets created), and operators who clean up unused secrets end up handling it anyway.\n\n### Steps to reproduce\n\nUsing the v2.2.0 release binary (`88505c7f`), with a fresh datadir each time:\n\n```sh\nreth node --dev --datadir /tmp/r1 --disable-discovery --port 0 --ipcdisable --disable-auth-server\n```\n\n1. **`--disable-auth-server`, no `--authrpc.jwtsecret`:** the secret is still created, and no auth server starts:\n   ```\n   INFO Creating JWT auth secret file path=\"/tmp/r1/jwt.hex\"\n   ```\n2. **Without `--disable-auth-server`, for comparison:** the same `Creating JWT auth secret file` line, then `INFO RPC auth server started url=127.0.0.1:\u2026`.\n3. **`--disable-auth-server --authrpc.jwtsecret /tmp/missing.hex`:** startup fails, although the secret is never used:\n   ```\n   ERROR shutting down due to error err=failed to read from \"/tmp/missing.hex\": No such file or directory (os error 2)\n   ```\n\n### Where\n\nSeen on v2.2.0:\n\n- `crates/node/builder/src/launch/engine.rs` loads the secret unconditionally:\n  ```rust\n  // extract the jwt secret from the args if possible\n  let jwt_secret = ctx.auth_jwt_secret()?;\n  ```\n  `LaunchContext::auth_jwt_secret` (`launch/common.rs`) calls `RethRpcServerConfig::auth_jwt_secret` (`crates/rpc/rpc-builder/src/config.rs`). That reads `--authrpc.jwtsecret` with `JwtSecret::from_file`, which fails if the file is missing. With no path it calls `get_or_create_jwt_secret_from_path(<datadir>/jwt.hex)`.\n- The secret only reaches `AddOnsContext.jwt_secret`, then `config.rpc.auth_server_config(jwt_secret)` in `rpc.rs`. The resulting auth config is used only when the auth server starts. When `disable_auth` is set, `launch_add_ons_with_opt_engine` uses a noop auth handle and the secret goes unused.\n\n### Expected behaviour\n\nWhen `--disable-auth-server` is set, don't read or create the JWT secret. For example, skip `auth_jwt_secret()` when `ctx.node_config().rpc.disable_auth_server` is true, and make `AddOnsContext.jwt_secret` an `Option`, or load it lazily for add-ons that start the auth server.\n\n### Platform(s)\n\nLinux (x86)\n\n### What version/commit are you on?\n\nv2.2.0 (`88505c7fcbfdebfd3b56d88c86b62e950043c6c4`, release binary)\n",
+   "truth": [
+    {
+     "file": "crates/node/builder/src/launch/engine.rs",
+     "kind": "fn",
+     "name": "EngineNodeLauncher::launch_node",
+     "op": "~"
+    }
+   ]
+  }
+ ]
+}
