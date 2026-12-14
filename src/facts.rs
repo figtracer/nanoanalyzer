@@ -1220,17 +1220,20 @@ pub fn parse(bytes: &[u8]) -> io::Result<Facts> {
 
 /// The facts of text that [`checked_text`] gave.
 pub fn parse_text(text: &str) -> io::Result<Facts> {
-    on_parse_stack(|| build(text, None, line_starts(text)))
+    on_parse_stack(|| {
+        let file = SourceFile::parse(text, EDITION).tree();
+        of_tree(&file, None, line_starts(text))
+    })
 }
 
-/// The facts of a file's text with macro calls expanded in it: places are those of the file,
-/// whose line starts are `line_starts`, through `origins`.
-pub fn parse_expanded(text: &str, origins: &Origins, line_starts: &[u32]) -> io::Result<Facts> {
-    on_parse_stack(|| build(text, Some(origins), line_starts.to_vec()))
+/// The facts of a file's text with macro calls expanded in it, parsed into `file`: places are
+/// those of the file, whose line starts are `line_starts`, through `origins`. Runs on the
+/// caller's stack, which must be a parse stack.
+pub fn of_expanded(file: &SourceFile, origins: &Origins, line_starts: &[u32]) -> Facts {
+    of_tree(file, Some(origins), line_starts.to_vec())
 }
 
-fn build(text: &str, origins: Option<&Origins>, line_starts: Vec<u32>) -> Facts {
-    let file = SourceFile::parse(text, EDITION).tree();
+fn of_tree(file: &SourceFile, origins: Option<&Origins>, line_starts: Vec<u32>) -> Facts {
     let mut x = Extract {
         origins,
         line_starts,
@@ -2391,15 +2394,8 @@ impl Extract<'_> {
                         K::SOURCE_FILE | K::ITEM_LIST | K::MACRO_ITEMS | K::EXTERN_ITEM_LIST
                     )
                 });
-                let kind = match node.parent().map(|p| p.kind()) {
-                    Some(K::SOURCE_FILE | K::ITEM_LIST) => Some(CallKind::Items),
-                    Some(K::MACRO_EXPR) if statement(node) => Some(CallKind::Stmt),
-                    Some(K::MACRO_EXPR) => Some(CallKind::Expr),
-                    _ => None,
-                };
-                let path = ast::MacroCall::cast(node.clone()).and_then(|c| c.path());
-                if let (Some(kind), Some(name)) = (kind, lone_name(path)) {
-                    let name = self.sym(unraw(&name));
+                if let Some((kind, name)) = lone_call(node) {
+                    let name = self.sym(&name);
                     self.mark(MarkKind::Call(kind), name, node);
                 }
                 if in_items {
@@ -3448,6 +3444,20 @@ fn bare(mut ty: Option<ast::Type>) -> Option<ast::Type> {
 }
 
 /// The name of a path that is one plain segment without arguments.
+/// The kind and name of a macro call whose path is a lone name, where a macro_rules! call can
+/// expand: among items, as a statement, or as an expression.
+pub(crate) fn lone_call(node: &SyntaxNode) -> Option<(CallKind, String)> {
+    use SyntaxKind as K;
+    let kind = match node.parent()?.kind() {
+        K::SOURCE_FILE | K::ITEM_LIST => CallKind::Items,
+        K::MACRO_EXPR if statement(node) => CallKind::Stmt,
+        K::MACRO_EXPR => CallKind::Expr,
+        _ => return None,
+    };
+    let name = lone_name(ast::MacroCall::cast(node.clone())?.path())?;
+    Some((kind, name))
+}
+
 fn lone_name(path: Option<ast::Path>) -> Option<String> {
     let path = path?;
     let seg = path.segment()?;
