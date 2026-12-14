@@ -68,3 +68,43 @@ jobs:
           path: ${{ matrix.binary }}
           retention-days: 1
           if-no-files-found: error
+
+  compare:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        repo: [tokio, axum, ripgrep]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: bin-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/bin
+      - name: Build the reference index
+        run: |
+          chmod +x "$RUNNER_TEMP"/bin/*
+          sha256sum "$RUNNER_TEMP"/bin/*
+          rustup toolchain install 1.100.1 --profile minimal -c rust-analyzer,rust-src
+          rustup default 1.100.1
+          rust-analyzer --version
+          read -r name url sha < <(grep '^${{ matrix.repo }}[[:space:]]' bench/compare/repos.tsv)
+          git clone -q "$url" "$RUNNER_TEMP/$name"
+          cd "$RUNNER_TEMP/$name"
+          git checkout -q "$sha"
+          git rev-parse HEAD
+          echo '{"procMacro":{"enable":true},"cargo":{"features":"all","buildScripts":{"enable":true}}}' > ../ra.json
+          timeout -s KILL 5400 rust-analyzer scip . --output ../index.scip --config-path "$RUNNER_TEMP/ra.json"
+          sha256sum ../index.scip
+          git status --short
+      - name: Compare on the same runner
+        run: |
+          nproc
+          uptime
+          timeout -s KILL 1800 python3 -u bench/peers/compare.py "$RUNNER_TEMP" "${{ matrix.repo }}"
+          uptime

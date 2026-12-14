@@ -131,6 +131,25 @@ def tally(c, tool, sites, covered, entities, right, undecided):
     c[tool + "_undecided"] += len(undecided)
 
 
+def tally_nano(c, truth, sites, got):
+    owners, undecided = got
+    owners = [o for o in owners if next(iter(o))[0] in truth.indexed]
+    lines = [{s[:2] for s in o} for o in owners]
+    listed = set().union(*lines) if lines else set()
+    tally(c, "nano", sites, sites & listed, len(owners),
+          sum(bool(o & sites) for o in lines), undecided)
+    c["nano_refuted"] += sum(not (l & sites) and any(s in truth.at for s in o)
+                             for o, l in zip(owners, lines))
+
+
+def tally_ranges(c, tool, truth, sites, ents, undecided):
+    ents = [e for e in ents if e[0] in truth.indexed]
+    inside = lambda s, e: s[0] == e[0] and e[1] <= s[1] <= e[2]  # noqa: E731
+    covered = {s for s in sites if any(inside(s, e) for e in ents)}
+    tally(c, tool, sites, covered, len(ents),
+          sum(any(inside(s, e) for s in sites) for e in ents), undecided)
+
+
 BASELINE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "callers-baseline.json")
 # `--check`: no fewer truth sites covered and callers right, no more silent or refuted.
 KEPT = ("truth_sites", "nano_covered", "nano_entities_right", "nano_silent", "nano_refuted")
@@ -160,22 +179,11 @@ def main():
         for _, name, at, sites in fns:
             got = nano_answer(os.path.abspath(args.bin), repo, store, name, at)
             if got is not None:
-                owners, undecided = got
-                owners = [o for o in owners if next(iter(o))[0] in truth.indexed]
-                lines = [{s[:2] for s in o} for o in owners]
-                listed = set().union(*lines) if lines else set()
-                tally(c, "nano", sites, sites & listed, len(owners),
-                      sum(bool(o & sites) for o in lines), undecided)
-                c["nano_refuted"] += sum(not (l & sites) and any(s in truth.at for s in o)
-                                         for o, l in zip(owners, lines))
+                tally_nano(c, truth, sites, got)
             got = sem_answer(os.path.abspath(args.sem), repo, name, at) if args.sem else None
             if got is not None:
                 ents, undecided = got
-                ents = [e for e in ents if e[0] in truth.indexed]
-                inside = lambda s, e: s[0] == e[0] and e[1] <= s[1] <= e[2]  # noqa: E731
-                covered = {s for s in sites if any(inside(s, e) for e in ents)}
-                tally(c, "sem", sites, covered, len(ents),
-                      sum(any(inside(s, e) for s in sites) for e in ents), undecided)
+                tally_ranges(c, "sem", truth, sites, ents, undecided)
     out = dict(c)
     for tool in ("nano", "sem"):
         if c[tool + "_answered"]:
