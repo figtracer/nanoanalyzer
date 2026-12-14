@@ -232,3 +232,12 @@ fn verdict_against_manifest() {
         "{head}"
     );
 }
+
+/// A trait with a required method that names a type with no public path cannot be implemented
+/// outside the crate: adding a required item to it is minor, as in indexmap 1.9.3.
+#[test]
+fn sealed_by_unnameable_type() {
+    let lib = "mod m { pub struct Marker; }\npub trait T { fn f(&self); fn marker(&self) -> m::Marker; }\n";
+    let next = "mod m { pub struct Marker; }\npub trait T { fn f(&self); fn g(&self); fn marker(&self) -> m::Marker; }\n";
+    assert_eq!(findings(lib, next), ["minor trait-item-added k::T::g"]);
+}
