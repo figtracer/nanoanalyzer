@@ -1,0 +1,233 @@
+name: proof-na-reuse
+
+# Every check and every scorer's --check, mutants with 0 missed, and the cold outline time of
+# reth and five repositories against main before this branch. Push a `proof/na-reuse-*` branch
+# to start it.
+on:
+  push:
+    branches: ["proof/na-reuse-*"]
+
+permissions:
+  contents: read
+
+env:
+  # origin/main before the change: the cold outline time before it.
+  BEFORE: 0c71c4d45632f563c4b2e8056e1a34de6ff43218
+
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal -c rustfmt,clippy && rustc -vV && git --version && nproc
+      - run: cargo fmt --all --check && cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+      - run: python3 bench/itemdiff/test_score.py && python3 bench/compare/test_edges.py
+
+  scorers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal && cargo build --release --locked
+      - name: clones (blobless; nanoanalyzer fetches the blobs it parses)
+        run: |
+          mkdir -p "$RUNNER_TEMP/repos"
+          while IFS=$'\t' read -r name url rev; do
+            case "$name" in ''|'#'*) continue ;; esac
+            git clone --quiet --filter=blob:none "$url" "$RUNNER_TEMP/repos/$name"
+          done < bench/compare/repos.tsv
+      - name: item-diff against the syn oracle
+        run: python3 bench/compare/score.py --repos "$RUNNER_TEMP/repos" --check -q
+      - name: stateless scorers
+        run: |
+          python3 bench/itemdiff/score.py --stateless "$RUNNER_TEMP/repos/stateless" --check
+          python3 bench/queries/score.py --stateless "$RUNNER_TEMP/repos/stateless" --check
+          python3 bench/queries/holdout/score.py --stateless "$RUNNER_TEMP/repos/stateless" --check
+          python3 bench/impact/score.py --stateless "$RUNNER_TEMP/repos/stateless" --check
+      - name: swarm on reth PR pairs
+        run: |
+          git clone --quiet --bare https://github.com/paradigmxyz/reth.git "$RUNNER_TEMP/reth"
+          specs=$(cut -f1,2 bench/swarm/pairs.tsv | grep -v '^#' | tr '\t' '\n' | sort -u | sed 's|.*|+refs/pull/&/head:refs/pr/&|')
+          git -C "$RUNNER_TEMP/reth" fetch --quiet origin $specs
+          python3 bench/swarm/score.py --reth "$RUNNER_TEMP/reth" --check -q
+      - name: history against the git oracle on ripgrep (full clone)
+        run: |
+          git clone --quiet https://github.com/BurntSushi/ripgrep "$RUNNER_TEMP/ripgrep"
+          git -C "$RUNNER_TEMP/ripgrep" checkout --quiet 3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f
+          python3 bench/history/score.py --repo "$RUNNER_TEMP/ripgrep" --n 30 --name ripgrep --check
+      - name: MCP latency on reth, cold store then warm
+        run: |
+          rev=bf41f744783ef43ff1e1130a10ef4bce63e619f7
+          uptime
+          python3 bench/mcp/latency.py --repo "$RUNNER_TEMP/repos/reth" --rev "$rev" --store "$RUNNER_TEMP/store-reth" --n 20
+          uptime
+          python3 bench/mcp/latency.py --repo "$RUNNER_TEMP/repos/reth" --rev "$rev" --store "$RUNNER_TEMP/store-reth" --n 20
+
+  scip:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: tokio, url: 'https://github.com/tokio-rs/tokio', sha: 33148bdf2273618f39f051b86594318b86b8965d, check: '--check'}
+          - {name: serde, url: 'https://github.com/serde-rs/serde', sha: 0233d417233589e5429d6235cacdb93d738d543a, check: '--check'}
+          - {name: ripgrep, url: 'https://github.com/BurntSushi/ripgrep', sha: 3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f, check: '--check'}
+          - {name: axum, url: 'https://github.com/tokio-rs/axum', sha: 7b4c83c96fd596f61ca787d0b64cc79b542b5b59, check: '--check'}
+          - {name: syn, url: 'https://github.com/dtolnay/syn', sha: e5a358030b0a125d0e9a60daf305a596ee37eeb5, check: '--check'}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal -c rust-analyzer,rust-src && rustup default stable && rustc -vV && rust-analyzer --version && nproc
+      - run: cargo build --release --locked
+      - name: clone ${{ matrix.name }}
+        run: |
+          git clone --quiet "${{ matrix.url }}" "$RUNNER_TEMP/r"
+          git -C "$RUNNER_TEMP/r" checkout --quiet "${{ matrix.sha }}"
+      - name: scip (all features)
+        run: |
+          cd "$RUNNER_TEMP/r"
+          echo '{"procMacro": {"enable": true}, "cargo": {"features": "all", "buildScripts": {"enable": true}}}' > "$RUNNER_TEMP/ra.json"
+          timeout 5400 rust-analyzer scip . --output "$RUNNER_TEMP/${{ matrix.name }}.scip" --config-path "$RUNNER_TEMP/ra.json" 2>&1 | tail -5
+          sha256sum "$RUNNER_TEMP/${{ matrix.name }}.scip"
+      - name: edges and callers against SCIP
+        run: |
+          python3 bench/compare/edges.py --repo "$RUNNER_TEMP/r" --scip "$RUNNER_TEMP/${{ matrix.name }}.scip" --name "${{ matrix.name }}" ${{ matrix.check }}
+          python3 bench/compare/callers.py --repo "$RUNNER_TEMP/r" --scip "$RUNNER_TEMP/${{ matrix.name }}.scip" --name "${{ matrix.name }}" ${{ matrix.check }}
+      - name: context against SCIP and mutants
+        if: matrix.name == 'axum' || matrix.name == 'tokio' || matrix.name == 'ripgrep'
+        run: |
+          uptime
+          python3 bench/mcp/score.py --repo "$RUNNER_TEMP/r" --scip "$RUNNER_TEMP/${{ matrix.name }}.scip" --name "${{ matrix.name }}" --check
+      - name: MCP latency, warm store
+        if: matrix.name == 'axum' || matrix.name == 'tokio' || matrix.name == 'ripgrep'
+        run: |
+          python3 bench/mcp/latency.py --repo "$RUNNER_TEMP/r" --store "$RUNNER_TEMP/store-lat" --n 20
+          uptime
+          python3 bench/mcp/latency.py --repo "$RUNNER_TEMP/r" --store "$RUNNER_TEMP/store-lat" --n 20 --name "${{ matrix.name }}" --check
+      - name: MCP latency before, warm store
+        if: matrix.name == 'axum' || matrix.name == 'tokio' || matrix.name == 'ripgrep'
+        run: |
+          git fetch --quiet --depth 1 origin "$BEFORE" && git worktree add --quiet "$RUNNER_TEMP/before" "$BEFORE"
+          cargo build --release --locked --manifest-path "$RUNNER_TEMP/before/Cargo.toml" --target-dir "$RUNNER_TEMP/before-target"
+          uptime
+          python3 bench/mcp/latency.py --repo "$RUNNER_TEMP/r" --store "$RUNNER_TEMP/store-lat" --n 20 --bin "$RUNNER_TEMP/before-target/release/nanoanalyzer"
+
+  api:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal && cargo build --release --locked && nproc
+      - run: python3 bench/api/fetch.py --out "$RUNNER_TEMP/rel"
+      - name: api against the truth, with the time of both tools on this runner class
+        run: |
+          uptime
+          python3 bench/api/score.py --rel "$RUNNER_TEMP/rel" --check -q
+          uptime
+
+  cold:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal && cargo build --release --locked && nproc
+      - name: build main before the change
+        run: |
+          git fetch --quiet --depth 1 origin "$BEFORE" && git worktree add --quiet "$RUNNER_TEMP/before" "$BEFORE"
+          cargo build --release --locked --manifest-path "$RUNNER_TEMP/before/Cargo.toml" --target-dir "$RUNNER_TEMP/before-target"
+      - name: clones, with every blob that `index HEAD` reads fetched once
+        run: |
+          mkdir -p "$RUNNER_TEMP/repos"
+          while IFS=$'\t' read -r name url rev; do
+            case "$name" in ''|'#'*|stateless) continue ;; esac
+            git clone --quiet --filter=blob:none "$url" "$RUNNER_TEMP/repos/$name"
+            git -C "$RUNNER_TEMP/repos/$name" checkout --quiet "$rev"
+            NANOANALYZER_STORE="$RUNNER_TEMP/warmup" target/release/nanoanalyzer -C "$RUNNER_TEMP/repos/$name" index HEAD
+          done < bench/compare/repos.tsv
+      - name: cold index HEAD, before and after in turns
+        run: |
+          uptime
+          python3 bench/reuse/cold.py --before "$RUNNER_TEMP/before-target/release/nanoanalyzer" --after target/release/nanoanalyzer --runs 7 \
+            "$RUNNER_TEMP/repos/reth" "$RUNNER_TEMP/repos/axum" "$RUNNER_TEMP/repos/ripgrep" "$RUNNER_TEMP/repos/serde" "$RUNNER_TEMP/repos/syn" "$RUNNER_TEMP/repos/tokio"
+          uptime
+
+  mutate:
+    name: mutate (${{ matrix.repo }}, ${{ matrix.skip }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { repo: ripgrep, url: "https://github.com/BurntSushi/ripgrep", rev: 3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f, commits: 10, skip: 0 }
+          - { repo: ripgrep, url: "https://github.com/BurntSushi/ripgrep", rev: 3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f, commits: 10, skip: 10 }
+          - { repo: ripgrep, url: "https://github.com/BurntSushi/ripgrep", rev: 3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f, commits: 10, skip: 20 }
+          - { repo: axum, url: "https://github.com/tokio-rs/axum", rev: 7b4c83c96fd596f61ca787d0b64cc79b542b5b59, commits: 8, skip: 0 }
+          - { repo: axum, url: "https://github.com/tokio-rs/axum", rev: 7b4c83c96fd596f61ca787d0b64cc79b542b5b59, commits: 8, skip: 8 }
+          - { repo: stateless, url: "https://github.com/paradigmxyz/stateless", rev: b7c14668085547113a2715979fc20300d26cdb3f, commits: 4, skip: 0 }
+          - { repo: stateless, url: "https://github.com/paradigmxyz/stateless", rev: b7c14668085547113a2715979fc20300d26cdb3f, commits: 4, skip: 4 }
+          - { repo: stateless, url: "https://github.com/paradigmxyz/stateless", rev: b7c14668085547113a2715979fc20300d26cdb3f, commits: 4, skip: 8 }
+          - { repo: serde, url: "https://github.com/serde-rs/serde", rev: 0233d417233589e5429d6235cacdb93d738d543a, commits: 8, skip: 0 }
+          - { repo: serde, url: "https://github.com/serde-rs/serde", rev: 0233d417233589e5429d6235cacdb93d738d543a, commits: 8, skip: 8 }
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/../target
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
+      - name: Build nanoanalyzer
+        run: |
+          rustup toolchain install stable --profile minimal && rustc -vV && nproc
+          cargo build --release --locked
+          cp "$CARGO_TARGET_DIR/release/nanoanalyzer" "$RUNNER_TEMP/nanoanalyzer"
+      - name: Install nextest
+        run: curl -LsSf https://get.nexte.st/latest/linux | tar zxf - -C "${CARGO_HOME:-$HOME/.cargo}/bin"
+      - name: Clone
+        run: git clone --quiet ${{ matrix.url }} "$RUNNER_TEMP/repo" && git -C "$RUNNER_TEMP/repo" checkout -q ${{ matrix.rev }}
+      - name: Mutate
+        run: |
+          python3 bench/impact/mutate.py --repo "$RUNNER_TEMP/repo" --bin "$RUNNER_TEMP/nanoanalyzer" \
+            --store "$RUNNER_TEMP/store" --rev ${{ matrix.rev }} --commits ${{ matrix.commits }} \
+            --skip ${{ matrix.skip }} --out "$RUNNER_TEMP/${{ matrix.repo }}-${{ matrix.skip }}.jsonl"
+      - name: Missed is 0
+        run: |
+          python3 -c "import json,sys; m=sum(json.loads(l).get('missed',0) for l in open(sys.argv[1]) if l.strip()); print('missed', m); sys.exit(m != 0)" "$RUNNER_TEMP/${{ matrix.repo }}-${{ matrix.skip }}.jsonl"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: mutate-${{ matrix.repo }}-${{ matrix.skip }}
+          path: ${{ runner.temp }}/${{ matrix.repo }}-${{ matrix.skip }}.jsonl
+
+  coverage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal -c llvm-tools-preview && rustup default stable && cargo build --release --locked
+      - run: cargo install cargo-llvm-cov --locked --version 0.6.14 && cargo llvm-cov --version
+      - name: coverage of ripgrep, the whole suite and ten tests one by one
+        run: |
+          git clone --quiet https://github.com/BurntSushi/ripgrep "$RUNNER_TEMP/rg"
+          cd "$RUNNER_TEMP/rg" && git checkout --quiet 3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f
+          cargo llvm-cov --workspace --lcov --output-path "$RUNNER_TEMP/rg.lcov"
+          cargo llvm-cov report --json --output-path "$RUNNER_TEMP/rg.json"
+          # One test at a time: the instrumented test binary of grep-searcher, one profile each.
+          source <(cargo llvm-cov show-env --export-prefix)
+          bin=$(cargo test -p grep-searcher --lib --no-run --message-format=json | jq -r 'select(.profile.test == true and .target.name == "grep_searcher") | .executable')
+          tools="$(rustc --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin"
+          mkdir -p "$RUNNER_TEMP/per-test" "$RUNNER_TEMP/prof"
+          for t in $("$bin" --list | grep ': test$' | sed 's/: test$//' | head -10); do
+            rm -f "$RUNNER_TEMP"/prof/*
+            LLVM_PROFILE_FILE="$RUNNER_TEMP/prof/%p.profraw" "$bin" --exact "$t" > /dev/null
+            "$tools/llvm-profdata" merge -sparse "$RUNNER_TEMP"/prof/*.profraw -o "$RUNNER_TEMP/t.profdata"
+            "$tools/llvm-cov" export -format=lcov -instr-profile="$RUNNER_TEMP/t.profdata" "$bin" \
+              -ignore-filename-regex '/rustc/|/\.cargo/registry/' > "$RUNNER_TEMP/per-test/grep_searcher\$$t.info"
+          done
+          ls "$RUNNER_TEMP/per-test" | wc -l
+      - name: item coverage against line coverage
+        run: |
+          python3 bench/coverage/check.py --repo "$RUNNER_TEMP/rg" --lcov "$RUNNER_TEMP/rg.lcov" --json "$RUNNER_TEMP/rg.json" --per-test "$RUNNER_TEMP/per-test" --name ripgrep --check
