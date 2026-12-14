@@ -2883,13 +2883,17 @@ fn covers(
         && match (what, of) {
             (What::All, _) => true,
             (What::Under(m), What::Under(n) | What::Test(n)) => {
-                m.is_empty()
-                    || n == m
-                    || n.strip_prefix(m.as_str())
-                        .is_some_and(|r| r.starts_with("::"))
+                m.is_empty() || n == m || under(n, m)
             }
+            // A test pick runs the test and the tests that an attribute macro makes of it.
+            (What::Test(m), What::Test(n)) => n == m || under(n, m),
             _ => false,
         }
+}
+
+/// Whether the test path `n` is under the module or test `m`.
+fn under(n: &str, m: &str) -> bool {
+    n.strip_prefix(m).is_some_and(|r| r.starts_with("::"))
 }
 
 impl Found {

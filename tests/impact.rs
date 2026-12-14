@@ -758,6 +758,9 @@ fn the_census_counts_the_tests_selected_by_name() {
     let repo = Repo::new(&[("Cargo.toml", MANIFEST), ("src/lib.rs", LIB)]);
     repo.commit(&[("src/lib.rs", &LIB.replace("{ 1 }", "{ 1 + 0 }"))]);
     let out = repo.run(&["--format", "json", "tests", "HEAD~1..HEAD"]);
-    assert!(out.contains("\"tests_known\":2,\"tests_selected\":1,"), "{out}");
+    assert!(
+        out.contains("\"tests_known\":2,\"tests_selected\":1,"),
+        "{out}"
+    );
     assert!(out.contains("\"why\":{\"exact\":1}"), "{out}");
 }
