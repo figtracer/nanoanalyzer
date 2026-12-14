@@ -1320,3 +1320,62 @@ fn context_history_distance_is_the_file_commit() {
     let want = "\"section\":\"history\",\"distance\":4,";
     assert!(out[first..].starts_with(want), "{out}");
 }
+
+/// `context` reads 5 commits of the target's file, and no more: a blob of an older commit is
+/// not read (here it is gone, as in a blobless clone that holds the newest blobs only).
+#[test]
+fn context_history_reads_five_file_commits() {
+    let dir = TempDir::new().unwrap();
+    let d = dir.path();
+    git(d, &["init", "-q", "-b", "main"]);
+    fs::write(
+        d.join("Cargo.toml"),
+        "[package]\nname = \"k\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    fs::create_dir_all(d.join("src")).unwrap();
+    let mut blobs = Vec::new();
+    for k in 0..10 {
+        let f = if k == 9 { "2" } else { "1" };
+        let lib =
+            format!("pub fn f() -> u32 {{\n    {f}\n}}\n\npub fn g() -> u32 {{\n    {k}\n}}\n");
+        fs::write(d.join("src/lib.rs"), lib).unwrap();
+        git(d, &["add", "-A"]);
+        git(d, &["commit", "-q", "-m", &format!("c{k}")]);
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(d)
+            .args(["rev-parse", "HEAD:src/lib.rs"])
+            .output()
+            .unwrap();
+        blobs.push(String::from_utf8(out.stdout).unwrap().trim().to_string());
+    }
+    // The blob of the 8th newest commit's parent, c2.
+    let gone = &blobs[2];
+    fs::remove_file(d.join(".git/objects").join(&gone[..2]).join(&gone[2..])).unwrap();
+    let store = TempDir::new().unwrap();
+    let out = stdout(&cli(d, store.path(), &[], &["context", "HEAD", "f"]));
+    assert!(out.contains("[body] c9"), "{out}");
+    assert!(!out.contains("unavailable"), "{out}");
+}
+
+/// In a blobless clone, `history` stops at the first blob the clone lacks, with the changes it
+/// found, and fetches nothing.
+#[test]
+fn history_stops_at_a_blob_the_partial_clone_lacks() {
+    let p = Partial::new();
+    p.wrap_fetches("");
+    let store = TempDir::new().unwrap();
+    let out = stdout(&cli(
+        &p.clone,
+        store.path(),
+        &[],
+        &["history", "HEAD", "lib1.rs:1"],
+    ));
+    assert!(out.contains("## f4_1  lib1.rs:1"), "{out}");
+    assert!(
+        out.contains("stopped: blob ") && out.contains(" is not in the partial clone"),
+        "{out}"
+    );
+    assert_eq!(p.fetches(), 0, "{out}");
+}
