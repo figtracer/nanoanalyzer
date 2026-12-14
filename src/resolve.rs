@@ -2355,11 +2355,12 @@ impl<'w> Resolver<'w> {
         mut rows: Vec<(Place, u32, u32)>,
         name: &str,
     ) -> Option<(DefId, u32)> {
-        if std_selves(name, str::is_empty) != 0 || self.loose(name, Loose::Callable, None) {
+        if std_selves(name, str::is_empty) != 0 {
             return None;
         }
         let mut seen: Vec<DefId> = Vec::new();
-        let mut found = None;
+        // The method, and the trait that declares it.
+        let mut found: Option<((DefId, u32), DefId)> = None;
         loop {
             while let Some((place, within, ty)) = rows.pop() {
                 let facts = self.file_of(place.module);
@@ -2380,7 +2381,11 @@ impl<'w> Resolver<'w> {
                 }
             }
             let Some((id, home)) = traits.pop() else {
-                return found;
+                // A loose impl may give the type a method of the name, unless it is an impl
+                // of the same trait: then it is the same method.
+                return found
+                    .filter(|&(_, t)| !self.loose_beside(name, Loose::Callable, t))
+                    .map(|(m, _)| m);
             };
             if seen.contains(&id) {
                 continue;
@@ -2393,7 +2398,7 @@ impl<'w> Resolver<'w> {
                 if found.is_some() {
                     return None;
                 }
-                found = Some((m, home));
+                found = Some(((m, home), id));
             }
             let def = &self.facts(id.file).defs[id.def as usize];
             if def.ty != NONE && home != NONE {
@@ -2465,6 +2470,17 @@ impl<'w> Resolver<'w> {
                     }
                 }
         })
+    }
+
+    /// Whether [`Resolver::loose`] holds for an impl of a trait other than `trait_`.
+    fn loose_beside(&self, name: &str, least: Loose, trait_: DefId) -> bool {
+        let from = self
+            .loose_methods
+            .partition_point(|m| m.name.as_str() < name);
+        let named = self.loose_methods[from..].iter();
+        named
+            .take_while(|m| m.name == name)
+            .any(|m| m.loose <= least && m.of != trait_)
     }
 
     /// Whether a blanket impl's bounds, the row `bounds`, hold only for a closure or a
