@@ -233,6 +233,23 @@ def main():
               f"{benchlib.ratio(c['confirmed'], c['ours_major']):.3f} | "
               f"{c['verdict_ok']}/{c['pairs']} | {c['secs_truth']:.1f} | {c['secs_ours']:.2f} |")
     print()
+    # After review: truth items out of our scope leave the recall; extras that the review
+    # finds real breaks (their limit, scope) count for us.
+    print("| Crate | In-scope breaking | Found | Recall in scope | Ours major | Real per review | "
+          "Precision per review |")
+    print("| --- |" + " --- |" * 6)
+    for name, c in list(per.items()) + [("**total**", tot)]:
+        rows = [d for d in disagree if name == "**total**" or d[0] == name]
+        cls = [review.get(d, "unreviewed").split(":")[0] for d in rows]
+        out_of_scope = sum(1 for d, k in zip(rows, cls)
+                           if k == "scope" and not d[2].startswith("extra"))
+        real = sum(1 for d, k in zip(rows, cls)
+                   if d[2].startswith("extra") and k in ("scope", "their limit"))
+        base = c["truth_major"] - out_of_scope
+        print(f"| {name} | {base} | {c['found']} | {benchlib.ratio(c['found'], base):.3f} | "
+              f"{c['ours_major']} | {c['confirmed'] + real} | "
+              f"{benchlib.ratio(c['confirmed'] + real, c['ours_major']):.3f} |")
+    print()
     classes = {}
     for d in disagree:
         cls = review.get(d, "unreviewed")
