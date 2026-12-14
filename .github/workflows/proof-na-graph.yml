@@ -10,8 +10,8 @@ permissions:
   contents: read
 
 env:
-  # `--check` once bench/mcp/latency-baseline.json has the Linux numbers.
-  LATENCY: ""
+  # The commit before na-graph, whose latency is measured beside.
+  BEFORE: eb794b52c5cb33faec95bae71532379ad836a8ff
 
 jobs:
   suite:
@@ -57,7 +57,14 @@ jobs:
           uptime
           python3 bench/mcp/latency.py --repo "$RUNNER_TEMP/repos/reth" --rev "$rev" --store "$RUNNER_TEMP/store-reth" --n 20
           uptime
-          python3 bench/mcp/latency.py --repo "$RUNNER_TEMP/repos/reth" --rev "$rev" --store "$RUNNER_TEMP/store-reth" --n 20 --name reth $LATENCY
+          python3 bench/mcp/latency.py --repo "$RUNNER_TEMP/repos/reth" --rev "$rev" --store "$RUNNER_TEMP/store-reth" --n 20
+      - name: MCP latency on reth before, warm store
+        run: |
+          git fetch --quiet --depth 1 origin "$BEFORE" && git worktree add --quiet "$RUNNER_TEMP/before" "$BEFORE"
+          cargo build --release --locked --manifest-path "$RUNNER_TEMP/before/Cargo.toml" --target-dir "$RUNNER_TEMP/before-target"
+          rev=bf41f744783ef43ff1e1130a10ef4bce63e619f7
+          uptime
+          python3 bench/mcp/latency.py --repo "$RUNNER_TEMP/repos/reth" --rev "$rev" --store "$RUNNER_TEMP/store-reth" --n 20 --bin "$RUNNER_TEMP/before-target/release/nanoanalyzer"
 
   scip:
     runs-on: ubuntu-latest
@@ -99,4 +106,11 @@ jobs:
         run: |
           python3 bench/mcp/latency.py --repo "$RUNNER_TEMP/r" --store "$RUNNER_TEMP/store-lat" --n 20
           uptime
-          python3 bench/mcp/latency.py --repo "$RUNNER_TEMP/r" --store "$RUNNER_TEMP/store-lat" --n 20 --name "${{ matrix.name }}" $LATENCY
+          python3 bench/mcp/latency.py --repo "$RUNNER_TEMP/r" --store "$RUNNER_TEMP/store-lat" --n 20 --name "${{ matrix.name }}" --check
+      - name: MCP latency before, warm store
+        if: matrix.name == 'axum' || matrix.name == 'tokio' || matrix.name == 'ripgrep'
+        run: |
+          git fetch --quiet --depth 1 origin "$BEFORE" && git worktree add --quiet "$RUNNER_TEMP/before" "$BEFORE"
+          cargo build --release --locked --manifest-path "$RUNNER_TEMP/before/Cargo.toml" --target-dir "$RUNNER_TEMP/before-target"
+          uptime
+          python3 bench/mcp/latency.py --repo "$RUNNER_TEMP/r" --store "$RUNNER_TEMP/store-lat" --n 20 --bin "$RUNNER_TEMP/before-target/release/nanoanalyzer"
