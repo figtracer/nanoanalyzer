@@ -582,6 +582,50 @@ fn context_lists_functions_named_as_values() {
 }
 
 #[test]
+fn context_lists_the_calls_of_the_functions_declared_in_the_item() {
+    let repo = Repo::new();
+    let lib = format!(
+        "{LIB}\npub fn deep() -> u32 {{\n    1\n}}\n\
+         pub fn host() -> u32 {{\n    fn inner() -> u32 {{\n        crate::deep()\n    }}\n    inner()\n}}\n"
+    );
+    repo.commit(&[("src/lib.rs", &lib)], "nested");
+    // `deep` is called in the body of `host`, inside the function that it declares.
+    for target in ["host", "src/lib.rs:31"] {
+        let text = repo.cli(&["context", "HEAD", target]);
+        assert!(text.contains("## callees\n"), "{text}");
+        assert!(text.contains("  k::deep  (fn, src/lib.rs:26)"), "{text}");
+    }
+}
+
+#[test]
+fn context_lists_what_a_call_with_no_exact_answer_may_call() {
+    let repo = Repo::new();
+    let lib = format!(
+        "{LIB}\npub struct P;\nimpl P {{\n    pub fn poke(&self) -> u32 {{\n        1\n    }}\n}}\n\
+         pub fn prod(v: &[P]) -> u32 {{\n    v.iter().map(|p| p.poke()).sum()\n}}\n"
+    );
+    repo.commit(&[("src/lib.rs", &lib)], "poke");
+    // The closure's parameter has no known type: `poke` is the one method of that name.
+    let text = repo.cli(&["context", "HEAD", "prod"]);
+    let possible = "## possible callees\n  k::P::poke  (fn, src/lib.rs:28)  `pub fn poke(&self) -> u32`  .poke at 33:24\n";
+    assert!(text.contains(possible), "{text}");
+}
+
+#[test]
+fn context_ranks_a_possible_group_of_tests_with_the_certain_test_it_holds() {
+    let repo = Repo::new();
+    let lib = "pub fn a() {}\npub fn c1() { a() }\npub fn c2() { c1() }\npub fn c3() { c2() }\n\
+               pub fn c4() { c3() }\npub fn c5() { c4() }\npub fn c6() { c5() }\npub fn c7() { c6() }\n\n\
+               #[cfg(test)]\nmod tests {\n    #[test]\n    fn certain() {\n        super::a()\n    }\n\n\
+                   #[some_attr]\n    fn possible(y: impl Sized) {\n        y.a();\n    }\n}\n";
+    repo.commit(&[("src/lib.rs", lib)], "groups");
+    // `tests::*` runs the certain test `tests::certain`: it goes before the farther callers.
+    let text = repo.cli(&["context", "HEAD", "a", "--budget", "200"]);
+    let group = "## possible tests\n  k lib tests::*  src/lib.rs:18\n";
+    assert!(text.contains(group), "{text}");
+}
+
+#[test]
 fn context_cuts_whole_entries_to_the_budget() {
     let repo = Repo::new();
     let full = repo.cli(&["--format", "json", "context", "HEAD", "helper"]);
