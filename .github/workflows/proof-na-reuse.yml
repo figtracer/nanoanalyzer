@@ -12,7 +12,7 @@ permissions:
 
 env:
   # origin/main before the change: the cold outline time before it.
-  BEFORE: 0c71c4d45632f563c4b2e8056e1a34de6ff43218
+  BEFORE: 3cd554554a31860453fa52c4493b92b425f5717b
 
 jobs:
   suite:
@@ -95,6 +95,10 @@ jobs:
         run: |
           python3 bench/compare/edges.py --repo "$RUNNER_TEMP/r" --scip "$RUNNER_TEMP/${{ matrix.name }}.scip" --name "${{ matrix.name }}" ${{ matrix.check }}
           python3 bench/compare/callers.py --repo "$RUNNER_TEMP/r" --scip "$RUNNER_TEMP/${{ matrix.name }}.scip" --name "${{ matrix.name }}" ${{ matrix.check }}
+      - name: edges and callers against SCIP, --macros
+        run: |
+          python3 bench/compare/edges.py --repo "$RUNNER_TEMP/r" --scip "$RUNNER_TEMP/${{ matrix.name }}.scip" --name "${{ matrix.name }}" ${{ matrix.check }} --macros
+          python3 bench/compare/callers.py --repo "$RUNNER_TEMP/r" --scip "$RUNNER_TEMP/${{ matrix.name }}.scip" --name "${{ matrix.name }}" ${{ matrix.check }} --macros
       - name: context against SCIP and mutants
         if: matrix.name == 'axum' || matrix.name == 'tokio' || matrix.name == 'ripgrep'
         run: |
@@ -126,6 +130,8 @@ jobs:
           uptime
           python3 bench/api/score.py --rel "$RUNNER_TEMP/rel" --check -q
           uptime
+      - name: api against the truth, --macros
+        run: python3 bench/api/score.py --rel "$RUNNER_TEMP/rel" --check -q --macros
 
   cold:
     runs-on: ubuntu-latest
