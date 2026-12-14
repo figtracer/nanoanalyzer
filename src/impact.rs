@@ -2488,7 +2488,8 @@ impl Cone {
             target(p) && member(&p.package) && !whole.iter().any(|w| w.package == p.package)
         });
         // One pick per test, a certain one before a possible one; a whole target and a
-        // module before the tests that they hold.
+        // module before the tests that they hold. A possible pick does not hide a certain
+        // one: the certain test stays listed as certain.
         picks.sort_by(|a, b| {
             (&a.package, &a.bin, &a.what, !a.certain)
                 .cmp(&(&b.package, &b.bin, &b.what, !b.certain))
@@ -2496,7 +2497,8 @@ impl Cone {
         picks.dedup_by(|b, a| (&a.package, &a.bin, &a.what) == (&b.package, &b.bin, &b.what));
         let mut kept: Vec<Pick> = Vec::new();
         for p in picks {
-            if !kept.iter().any(|k| k.covers(&p.package, &p.bin, &p.what)) {
+            let hidden = |k: &Pick| k.covers(&p.package, &p.bin, &p.what) && k.certain >= p.certain;
+            if !kept.iter().any(hidden) {
                 kept.push(p);
             }
         }
@@ -2765,10 +2767,12 @@ impl Selection {
                     count(widen.cause());
                     continue;
                 }
+                // A certain pick before a possible one that also covers the test.
                 let Some(p) = self
                     .picks
                     .iter()
-                    .find(|p| p.covers(&package.name, &bin, &what))
+                    .filter(|p| p.covers(&package.name, &bin, &what))
+                    .min_by_key(|p| !p.certain)
                 else {
                     continue;
                 };
