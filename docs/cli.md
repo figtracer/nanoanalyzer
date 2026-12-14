@@ -410,6 +410,9 @@ by steps from the target, then by section: source, callees, types, callers, test
 The budget keeps entries in that order and skips one that does not fit; the last line counts
 what it left out, by section. The same rules give the same entries on every run.
 
+- Callees are those of `callees`, with the calls of the functions declared in the target's
+  body. Possible callees, last, are the functions that a call with no exact answer may call:
+  those of its name, at most 4 and nearest first, when the repository has at most 12.
 - Callers are the exact callers of `callers`, and the functions that name the target as a
   value (`map(f)`); farther callers come from the walk of `tests`, up to 8 steps, with the
   next step on the way.
@@ -417,7 +420,8 @@ what it left out, by section. The same rules give the same entries on every run.
 - History is the last 5 commits that changed the target's file and the target, newest first,
   with the parts that changed.
 - Possible callers are the sites with no exact answer, and units up to 2 steps away that the
-  walk reaches without an exact chain.
+  walk reaches without an exact chain. A possible group of tests (`tests::*`) that holds a
+  certain test ranks with that test.
 
 JSON: `rev`, `target`, `budget`, `tokens`, `entries` (each with `section`, `distance`, `item`,
 `path`, `line`, `tokens` and `text`), and `left_out` (`entries`, `tokens`, and `sections`,

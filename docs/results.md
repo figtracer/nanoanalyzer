@@ -258,60 +258,78 @@ cold reth index wrote 19.6 MB and peaked at 46 MB RSS.
 
 `context` against sem 0.30.1's context (`sem_find`, mode `context`), both over MCP, at the
 same token budgets (`bench/mcp/score.py`). 30 functions per repository, truth from
-rust-analyzer SCIP; mean recall per function.
+rust-analyzer SCIP; mean recall per function. In parentheses: nanoanalyzer before
+[na-graph](proofs/na-graph.md).
 
 | Repository, budget | Callers nano | Callers sem | Callees nano | Callees sem | Tokens nano | Tokens sem |
 | --- | --- | --- | --- | --- | --- | --- |
-| axum, 2000 | **0.78** | 0.68 | 0.59 | **0.80** | 1665 | 980 |
-| axum, 8000 | **0.82** | 0.69 | 0.59 | **0.80** | 6209 | 1368 |
-| tokio, 2000 | **0.57** | 0.29 | **0.62** | 0.33 | 1680 | 294 |
-| tokio, 8000 | **0.57** | 0.29 | **0.62** | 0.33 | 5818 | 357 |
-| ripgrep, 2000 | **0.85** | 0.76 | 0.90 | **0.97** | 1771 | 1083 |
-| ripgrep, 8000 | **0.85** | 0.79 | 0.90 | **0.97** | 6350 | 1425 |
+| axum, 2000 | **0.78** | 0.68 | 0.72 (0.59) | **0.80** | 1702 | 980 |
+| axum, 8000 | **0.82** | 0.69 | 0.72 (0.59) | **0.80** | 6270 | 1368 |
+| tokio, 2000 | **0.57** | 0.29 | **0.68** (0.62) | 0.33 | 1707 | 294 |
+| tokio, 8000 | **0.57** | 0.29 | **0.68** (0.62) | 0.33 | 5850 | 357 |
+| ripgrep, 2000 | **0.85** | 0.76 | **1.00** (0.90) | 0.97 | 1784 | 1083 |
+| ripgrep, 8000 | **0.85** | 0.79 | **1.00** (0.90) | 0.97 | 6377 | 1425 |
 
 Both found the target's source for every function, except sem for 1 tokio function it could
-not find.
+not find. Callees gained the calls of functions declared in the target, possible callees by
+name for a call with no exact answer, and `self.f()` in a trait's default method.
 
 Tests that fail when a function is mutated (the mutants of [impact and
 tests](#impact-and-tests) whose function is not a test):
 
 | Repository, budget | Mutants with a failing test named, nano | sem | Failing tests named, nano | sem |
 | --- | --- | --- | --- | --- |
-| axum, 2000 | **5 of 6** | 2 of 6 | **24%** of 870 | 0.2% |
-| axum, 8000 | **5 of 6** | 1 of 6 | **67%** | 0.1% |
-| ripgrep, 2000 | **17 of 21** | 1 of 21 | **38%** of 2509 | 0.04% |
-| ripgrep, 8000 | **19 of 21** | 1 of 21 | **52%** | 0.04% |
+| axum, 2000 | **6 of 6** (5) | 2 of 6 | **25%** of 870 (24%) | 0.2% |
+| axum, 8000 | **6 of 6** (5) | 1 of 6 | **67%** (67%) | 0.1% |
+| ripgrep, 2000 | **17 of 21** (17) | 1 of 21 | **42%** of 2509 (38%) | 0.04% |
+| ripgrep, 8000 | **19 of 21** (19) | 1 of 21 | **56%** (52%) | 0.04% |
 
-Latency per call, ms, p50 / p99 (one server per budget; the first call, which builds the
-store or the index, apart):
+Latency of a repeated call, warm store, one session, 20 functions, each called twice; ms for
+the second (`bench/mcp/latency.py`), with the first call of the tool and the peak RSS of the
+server. Before is the commit of [na-mcp](proofs/na-mcp.md):
 
-| Repository | `callers` nano | sem | context nano | sem | First call nano | sem | Server start nano | sem |
+| Repository | `context` p50 (before) | sem | `tests` p50 (before) | First `context` (before) | First `tests` (before) | Peak RSS MB (before) |
+| --- | --- | --- | --- | --- | --- | --- |
+| axum | 3.3 (25) | **0.6** | 5.8 (28) | 112 (68 to 90) | 51 (72 to 87) | 48 (43) |
+| tokio | **1.2** (16) | **1.2** | 11 (139) | 205 (278) | 198 (328) | 134 (117) |
+| ripgrep | 2.1 (31) | **1.2** | 2.8 (47) | 85 (18) | 44 (83 to 109) | 50 (44 to 45) |
+| reth (local, 76bed73) | 12.7 (195) | | 142 (557) | 869 (978) | 833 (1141) | 405 (391) |
+
+Latency per call in `score.py`, ms, p50 / p99: one server per budget, and each call a
+function that the session has not asked before, so the walk tables are still being built:
+
+| Repository | `callers` nano | sem | context nano (before) | sem | First call nano | sem | Server start nano | sem |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| axum | **0.18** / 18 | 7.1 / 16 | 27 / 368 | **0.6** / 130 | **85** | 160 | **16** | 553 |
-| tokio | **0.40** / 31 | 9.4 / 35 | 92 / 974 | **1.2** / 317 | **212** | 315 | **17** | 555 |
-| ripgrep | **0.14** / 12 | 6.2 / 11 | 35 / 260 | **1.1** / 639 | **56** | 161 | **16** | 553 |
+| axum | **0.17** / 18 | 6.7 / 16 | 13 (27) / 413 | **0.6** / 143 | **97** | 177 | **16** | 554 |
+| tokio | **0.33** / 31 | 8.9 / 35 | 29 (92) / 1029 | **1.2** / 311 | **245** | 316 | **17** | 550 |
+| ripgrep | **0.13** / 12 | 6.3 / 10 | 7.0 (35) / 348 | **1.2** / 660 | **66** | 162 | **16** | 552 |
 
-sem answers its context from a graph in memory; `context` walks the tests' graph for each
-call, which is where its tests and farther callers come from. sem's first context of an
-entity in a session is its full answer; a repeat is one line, so each budget had its own
-session.
+sem answers its context from a graph in memory. `context` walks the tests' graph for each
+call, over tables that a revision keeps once its walks built them: the uses of each name, a
+plan of the uses to look at per unit, the reach rows per file, and the history's commits.
+sem's first context of an entity in a session is its full answer; a repeat is one line, so
+each budget had its own session.
 
-`mcp` on reth (76bed73b, 1402 `.rs` files), warm store, one session, 20 functions, each call
-twice; ms for the second (`bench/mcp/latency.py`, load 1.1):
+`mcp` on reth (76bed73b, 1402 `.rs` files), `latency.py` at 5ad8ebb (later commits change
+memory only), load 1.3:
 
 | Tool | p50 | p99 |
 | --- | --- | --- |
-| `defs`, `outline` | 0.17 | 0.6 |
-| `refs`, `callers`, `callees` | 0.24 to 0.47 | 3.2 |
-| `context` | 193 | 207 |
-| `item_diff` (`HEAD~1..3`) | 29 | 30 |
-| `tests` (`HEAD~1..3`) | 557 | 560 |
+| `defs`, `outline` | 0.16 | 0.61 |
+| `refs`, `callers`, `callees` | 0.10 to 0.39 | 2.9 |
+| `context` | 13.4 | 17.5 |
+| `item_diff` (`HEAD~1..3`) | 26 | 27 |
+| `tests` (`HEAD~1..3`) | 144 | 144 |
 
-Peak RSS 390 MB. The first `context` of the session took 0.97 s and the first `tests` 1.13 s:
-they load the marks of the revision, which later calls reuse.
+At load 5 the same run gives `context` 18 ms. The reth row of the table above is the
+baseline run at the final commit, load 1.3.
+
+A warm `context` on reth expands about 21700 units and looks at about 293000 uses
+(`NANOANALYZER_COUNTERS=1`: 866724 units and 11738465 uses over 40 calls); 46% of its time
+is the walk, 24% the selection of tests.
 
 Method: Apple M5 Pro, release build, load under 2.2. nanoanalyzer at
-the commit of [na-mcp](proofs/na-mcp.md); sem 0.30.1 (macOS arm64 binary, sha256
+the commit of [na-graph](proofs/na-graph.md); sem 0.30.1 (macOS arm64 binary, sha256
 `feeae479bbac6d6169c66d8d04d2ed89f03306fa7be8b7271e343707d76ebd75`), telemetry and update
 checks off, its own home directory. Truth callers are the functions around SCIP references to
 the function, `use` lines left out; truth callees are the repository functions that SCIP

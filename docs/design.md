@@ -548,11 +548,20 @@ macOS does not enforce `ulimit -v`, so that column runs on Linux only.
   reached items.
 - `context` counts 4 bytes as a token. Code in model tokenizers runs near 3 to 4 bytes a
   token, so a budget can hold up to about a third more real tokens than it says.
-- `context` lists the callees that `callees` resolves. A method call with no exact answer is
-  left out, and a call through a trait names the trait's method, not the impl it runs. A
-  function declared inside another is part of that one's source; its own calls are not listed.
+- `context` lists the callees that `callees` resolves, with those of the functions declared
+  in its body. For a call with no exact answer it lists possible callees by name: the
+  repository's functions of that name, at most 4 and nearest file first, and none when there
+  are more than 12. They come last, in the room that is left. A call through a trait names
+  the trait's method, not the impl it runs.
 - `mcp` serves one repository per process, one request at a time, and keeps its memory: a
-  record cache of 256 MiB and the last 2 revisions, about 400 MB resident on reth.
+  record cache of 256 MiB, the last 2 revisions with the tables their walks built, and the
+  history's commits, what it learnt of each directory per commit, at most 1 MiB of raw
+  trees and its last 256 answers. About 405 MB resident on reth.
+- The history of a `context` walks the commits in the process, as `git log -- <path>`
+  simplifies them, without the commit-graph: the first call of a session reads every
+  commit back to the path's oldest change (axum and ripgrep: their first `context` takes
+  about 110 and 85 ms, against 70 to 90 and 18 ms with one `git log` per call). Later calls read
+  only the trees of directories that no walk read before.
 
 ## Milestones
 
