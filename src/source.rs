@@ -50,6 +50,16 @@ fn git(repo: &Path) -> Command {
     cmd
 }
 
+/// The `git cat-file --batch` that reads objects.
+fn cat_file(repo: &Path) -> Command {
+    let mut cmd = git(repo);
+    cmd.args(["cat-file", "--batch"]);
+    cmd
+}
+
+/// The start of the error of a read whose `git cat-file` has exited.
+const EXITED: &str = "git cat-file exited";
+
 /// A commit of [`GitSource::path_log`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LogEntry {
@@ -66,21 +76,42 @@ pub struct GitSource {
     repo: std::path::PathBuf,
     /// Promisor remotes, in the order git tries them. Empty unless this is a partial clone.
     promisors: Vec<String>,
-    child: Child,
-    stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
+    /// The `git cat-file --batch` that reads objects. One that exits (a failed on-demand
+    /// fetch in a partial clone ends it) is started again, so the next read works.
+    cat: Batch,
     /// Objects read through `cat-file`, and their bytes.
     objects: u64,
     object_bytes: u64,
-    /// The process that resolves names, once one was asked.
-    names: Option<Names>,
+    /// The `git cat-file --batch-check` that resolves revision names, replace objects
+    /// followed, once one was asked.
+    names: Option<Batch>,
 }
 
-/// A `git cat-file --batch-check` that resolves revision names, replace objects followed.
-struct Names {
+/// A long-lived `git cat-file` child and its pipes.
+struct Batch {
     child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
+}
+
+impl Batch {
+    fn start(mut cmd: Command) -> io::Result<Batch> {
+        let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+        let stdin = child.stdin.take().expect("piped stdin");
+        let stdout = BufReader::new(child.stdout.take().expect("piped stdout"));
+        Ok(Batch {
+            child,
+            stdin,
+            stdout,
+        })
+    }
+}
+
+impl Drop for Batch {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 impl GitSource {
@@ -106,19 +137,10 @@ impl GitSource {
                 ),
             ));
         }
-        let mut child = git(repo)
-            .args(["cat-file", "--batch"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()?;
-        let stdin = child.stdin.take().expect("piped stdin");
-        let stdout = BufReader::new(child.stdout.take().expect("piped stdout"));
         Ok(GitSource {
             repo: repo.to_path_buf(),
             promisors: promisor_remotes(repo)?,
-            child,
-            stdin,
-            stdout,
+            cat: Batch::start(cat_file(repo))?,
             objects: 0,
             object_bytes: 0,
             names: None,
@@ -167,20 +189,11 @@ impl GitSource {
             return Ok(String::from_utf8_lossy(&out.stdout).trim().to_string());
         }
         if self.names.is_none() {
-            let mut child = Command::new("git")
-                .arg("-C")
+            let mut cmd = Command::new("git");
+            cmd.arg("-C")
                 .arg(&self.repo)
-                .args(["cat-file", "--batch-check=%(objectname) %(objecttype)"])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .spawn()?;
-            let stdin = child.stdin.take().expect("piped stdin");
-            let stdout = BufReader::new(child.stdout.take().expect("piped stdout"));
-            self.names = Some(Names {
-                child,
-                stdin,
-                stdout,
-            });
+                .args(["cat-file", "--batch-check=%(objectname) %(objecttype)"]);
+            self.names = Some(Batch::start(cmd)?);
         }
         let names = self.names.as_mut().expect("started");
         names.stdin.write_all(bytes)?;
@@ -349,14 +362,27 @@ impl GitSource {
     }
 
     fn object(&mut self, id: &str, want: &str) -> io::Result<Vec<u8>> {
+        let read = self.read_object(id, want);
+        if let Err(e) = &read
+            && e.to_string().starts_with(EXITED)
+            && let Ok(cat) = Batch::start(cat_file(&self.repo))
+        {
+            // This read fails; the next one goes to a new `cat-file`.
+            self.cat = cat;
+        }
+        read
+    }
+
+    fn read_object(&mut self, id: &str, want: &str) -> io::Result<Vec<u8>> {
         // If cat-file has exited, the write fails with a broken pipe and the read sees end of
         // file. Neither must look like a closed stdout, which the CLI treats as success.
-        let exited = || io::Error::other(format!("git cat-file exited while reading object {id}"));
-        writeln!(self.stdin, "{id}")
-            .and_then(|()| self.stdin.flush())
+        let exited = || io::Error::other(format!("{EXITED} while reading object {id}"));
+        let cat = &mut self.cat;
+        writeln!(cat.stdin, "{id}")
+            .and_then(|()| cat.stdin.flush())
             .map_err(|_| exited())?;
         let mut header = String::new();
-        if self.stdout.read_line(&mut header)? == 0 {
+        if cat.stdout.read_line(&mut header)? == 0 {
             return Err(exited());
         }
         let mut parts = header.split_whitespace();
@@ -370,7 +396,7 @@ impl GitSource {
             .parse()
             .map_err(|_| crate::codec::invalid("bad object size"))?;
         let mut data = vec![0; size + 1];
-        self.stdout.read_exact(&mut data).map_err(|e| {
+        cat.stdout.read_exact(&mut data).map_err(|e| {
             if e.kind() == io::ErrorKind::UnexpectedEof {
                 exited()
             } else {
@@ -622,15 +648,4 @@ pub fn name_text(bytes: &[u8]) -> String {
 /// Whether `rest` starts with `x` and two hex digits: the tail of a `\xNN` escape.
 fn is_escape(rest: &[u8]) -> bool {
     matches!(rest, [b'x', a, b, ..] if a.is_ascii_hexdigit() && b.is_ascii_hexdigit())
-}
-
-impl Drop for GitSource {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        if let Some(names) = &mut self.names {
-            let _ = names.child.kill();
-            let _ = names.child.wait();
-        }
-    }
 }
