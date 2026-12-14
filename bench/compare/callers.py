@@ -86,10 +86,10 @@ def samples(truth, repo, n):
     return random.Random(1).sample(out, min(n, len(out)))
 
 
-def nano_answer(binary, repo, store, name, at):
+def nano_answer(binary, flags, repo, store, name, at):
     """`(caller entities as site sets, undecided sites)`, or `None` without the target."""
     env = dict(os.environ, NANOANALYZER_STORE=store)
-    p = benchlib.run([binary, "-C", repo, "--format", "json", "callers", "HEAD", name], env=env)
+    p = benchlib.run([binary, *flags, "-C", repo, "--format", "json", "callers", "HEAD", name], env=env)
     if p.returncode != 0:  # No item of that name: a macro makes the function.
         return None
     d = json.loads(p.stdout)
@@ -177,7 +177,9 @@ def main():
     ap.add_argument("--name", help="the repository's key in the baseline")
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--save", action="store_true")
+    benchlib.add_macros_arg(ap)
     args = ap.parse_args()
+    flags, baseline = benchlib.mode(args, BASELINE)
     if (args.check or args.save) and not args.name:
         sys.exit("--check and --save need --name")
     repo = os.path.abspath(args.repo)
@@ -188,7 +190,7 @@ def main():
     c["truth_sites"] = sum(len(s) for *_, s in fns)
     with benchlib.private_store() as store:
         for _, name, at, sites in fns:
-            got = nano_answer(os.path.abspath(args.bin), repo, store, name, at)
+            got = nano_answer(os.path.abspath(args.bin), flags, repo, store, name, at)
             if got is not None:
                 tally_nano(c, truth, sites, got)
             got = sem_answer(os.path.abspath(args.sem), repo, name, at) if args.sem else None
@@ -208,11 +210,11 @@ def main():
             f.write(text + "\n")
     if not (args.check or args.save):
         return
-    base = benchlib.load_baseline(BASELINE) or {}
+    base = benchlib.load_baseline(baseline) or {}
     kept = {k: out.get(k, 0) for k in KEPT}
     if args.save:
         base[args.name] = kept
-        benchlib.save_baseline(BASELINE, base)
+        benchlib.save_baseline(baseline, base)
         return
     want = base.get(args.name)
     if want is None:

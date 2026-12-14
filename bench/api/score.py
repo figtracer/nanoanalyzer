@@ -152,7 +152,9 @@ def main():
     ap.add_argument("--update", action="store_true")
     ap.add_argument("--import", dest="import_dir")
     ap.add_argument("-q", action="store_true")
+    benchlib.add_macros_arg(ap)
     args = ap.parse_args()
+    flags, baseline = benchlib.mode(args, BASELINE)
     if args.import_dir:
         return import_truth(args.import_dir)
     if not args.rel:
@@ -178,7 +180,7 @@ def main():
         with benchlib.private_store() as store:
             start = time.monotonic()
             out = benchlib.run_json(args.bin, os.path.join(args.rel, name),
-                                    ["api", f"v{old}..v{new}"], store)
+                                    [*flags, "api", f"v{old}..v{new}"], store)
             secs = time.monotonic() - start
         c["secs_ours"] += secs
         ours_secs += secs
@@ -261,19 +263,19 @@ def main():
               for name, c in per.items()}
     result["disagreements"] = sorted(f"{a} {b} {c}" for a, b, c in disagree)
     if args.update:
-        benchlib.save_baseline(BASELINE, result)
+        benchlib.save_baseline(baseline, result)
     if args.check:
-        base = benchlib.load_baseline(BASELINE)
+        base = benchlib.load_baseline(baseline)
         if base != result:
             if base:
                 for k in sorted(set(base) | set(result)):
                     if base.get(k) != result.get(k):
                         print(f"differs: {k}\n  baseline {base.get(k)}\n  now      {result.get(k)}")
-            sys.exit("api scores differ from baseline.json")
+            sys.exit(f"api scores differ from {os.path.basename(baseline)}")
         unreviewed = [d for d in disagree if d not in review]
         if unreviewed:
             sys.exit(f"{len(unreviewed)} disagreements are not in review.tsv")
-        print("check: same as baseline.json, every disagreement reviewed")
+        print(f"check: same as {os.path.basename(baseline)}, every disagreement reviewed")
 
 
 if __name__ == "__main__":

@@ -164,12 +164,14 @@ def main():
     ap.add_argument("--wrong", help="write the sites that disagree with the index to this file")
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--save", action="store_true")
+    benchlib.add_macros_arg(ap)
     args = ap.parse_args()
+    flags, baseline = benchlib.mode(args, BASELINE)
     repo = os.path.abspath(args.repo)
     truth = Truth(repo, args.scip)
     with benchlib.private_store() as store:
         env = dict(os.environ, NANOANALYZER_STORE=store)
-        p = benchlib.run([os.path.abspath(args.bin), "-C", repo, "edges", "HEAD"], env=env)
+        p = benchlib.run([os.path.abspath(args.bin), *flags, "-C", repo, "edges", "HEAD"], env=env)
         if p.returncode != 0:
             sys.exit(f"nanoanalyzer edges failed in {repo}:\n{p.stderr.decode(errors='replace')}")
     rows = [line.split("\t") for line in p.stdout.decode().splitlines()]
@@ -187,13 +189,13 @@ def main():
         return
     if not args.name:
         sys.exit("--check and --save need --name")
-    base = benchlib.load_baseline(BASELINE) or {}
+    base = benchlib.load_baseline(baseline) or {}
     kept = {k: out[k] for k in ("precision", "recall", "fn_recall", "unknown_rate", "resolved")}
     kept["wrong"] = out["resolved"] - out["right"]
     kept["external_item"] = out["external_item"]
     if args.save:
         base[args.name] = kept
-        benchlib.save_baseline(BASELINE, base)
+        benchlib.save_baseline(baseline, base)
         return
     want = base.get(args.name)
     if want is None:

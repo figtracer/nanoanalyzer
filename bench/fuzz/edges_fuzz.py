@@ -363,7 +363,8 @@ def case(args, seed):
         subprocess.run(g + ["add", "-A"], check=True)
         subprocess.run(g + ["commit", "-q", "-m", "c"], check=True)
         env = dict(os.environ, NANOANALYZER_STORE=f"{d}/store")
-        na = run([args.bin, "-C", f"{d}/r", "edges", "HEAD"], args.timeout, env=env)
+        na = run([args.bin, *(["--macros"] if args.macros else []), "-C", f"{d}/r", "edges", "HEAD"],
+                 args.timeout, env=env)
         if na.returncode:
             return {"seed": seed, "valid": True, "error": na.stderr[-500:]}
         fn_lines = set(c.ids) | set(c.impl_of)
@@ -407,6 +408,7 @@ def main():
     ap.add_argument("--timeout", type=int, default=30)
     ap.add_argument("--out", default="")
     ap.add_argument("--tmp", default=None)
+    ap.add_argument("--macros", action="store_true", help="run the binary with --macros")
     args = ap.parse_args()
     args.bin = os.path.abspath(args.bin)
     if args.out:

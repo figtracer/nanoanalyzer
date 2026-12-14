@@ -12,8 +12,8 @@ permissions:
 
 env:
   SEMVER_CHECKS: v0.52.0
-  # origin/main when the branch started (na-api, or na-macros): the latency and scores before it.
-  BEFORE: ${{ startsWith(github.ref_name, 'proof/na-macros-') && '7b7b1f108b09c20927bb75abee33b49edc7e3c3a' || 'e938e2cf68037510e021c6aabb4308568c55cea2' }}
+  # origin/main when na-api started: the latency before it.
+  BEFORE: e938e2cf68037510e021c6aabb4308568c55cea2
 
 jobs:
   suite:
@@ -113,12 +113,6 @@ jobs:
         run: |
           uptime
           python3 bench/mcp/score.py --repo "$RUNNER_TEMP/r" --scip "$RUNNER_TEMP/${{ matrix.name }}.scip" --name "${{ matrix.name }}" --check
-      - name: context against SCIP and mutants, before this branch
-        if: startsWith(github.ref_name, 'proof/na-macros-') && (matrix.name == 'axum' || matrix.name == 'tokio' || matrix.name == 'ripgrep')
-        run: |
-          git fetch --quiet --depth 1 origin "$BEFORE" && git worktree add --quiet "$RUNNER_TEMP/before-mcp" "$BEFORE"
-          cargo build --release --locked --manifest-path "$RUNNER_TEMP/before-mcp/Cargo.toml" --target-dir "$RUNNER_TEMP/before-target"
-          python3 bench/mcp/score.py --repo "$RUNNER_TEMP/r" --scip "$RUNNER_TEMP/${{ matrix.name }}.scip" --name "${{ matrix.name }}" --bin "$RUNNER_TEMP/before-target/release/nanoanalyzer"
       - name: MCP latency, warm store
         if: matrix.name == 'axum' || matrix.name == 'tokio' || matrix.name == 'ripgrep'
         run: |
@@ -168,11 +162,8 @@ jobs:
           uptime
           python3 bench/api/score.py --rel "$RUNNER_TEMP/rel" --check -q
           uptime
-      - name: api before this branch
-        run: |
-          git fetch --quiet --depth 1 origin "$BEFORE" && git worktree add --quiet "$RUNNER_TEMP/before" "$BEFORE"
-          cargo build --release --locked --manifest-path "$RUNNER_TEMP/before/Cargo.toml" --target-dir "$RUNNER_TEMP/before-target"
-          python3 bench/api/score.py --rel "$RUNNER_TEMP/rel" --bin "$RUNNER_TEMP/before-target/release/nanoanalyzer" -q
+      - name: api against the truth, --macros
+        run: python3 bench/api/score.py --rel "$RUNNER_TEMP/rel" --check -q --macros
 
   coverage:
     runs-on: ubuntu-latest

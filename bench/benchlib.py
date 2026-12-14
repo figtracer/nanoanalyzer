@@ -22,6 +22,21 @@ def run(cmd, cwd=None, env=None, deadline=DEADLINE):
                           cwd=cwd, env=env)
 
 
+def add_macros_arg(ap):
+    """The `--macros` option of a scorer: runs the binary with `--macros`, against the
+    baseline of that mode."""
+    ap.add_argument("--macros", action="store_true",
+                    help="run with --macros and check against the macros-mode baseline")
+
+
+def mode(args, baseline):
+    """The binary's flags for the scorer's mode, and the baseline file of that mode:
+    `x.json`, or `x-macros.json` with `--macros`."""
+    if not args.macros:
+        return [], baseline
+    return ["--macros"], baseline.removesuffix(".json") + "-macros.json"
+
+
 def run_json(binary, repo, args, store):
     """Runs `nanoanalyzer -C repo --format json args` with a private store and returns the
     parsed JSON object."""

@@ -6,7 +6,7 @@
    "counters": {
     "edges": 590,
     "names": 419,
-    "sites": 988,
+    "sites": 1106,
     "tokens": 1416
    },
    "reached_certain": 13,
@@ -37,7 +37,7 @@
    "counters": {
     "edges": 638,
     "names": 625,
-    "sites": 1973,
+    "sites": 2091,
     "tokens": 2479
    },
    "reached_certain": 22,
@@ -51,7 +51,7 @@
    "counters": {
     "edges": 702,
     "names": 538,
-    "sites": 1390,
+    "sites": 1508,
     "tokens": 1888
    },
    "reached_certain": 14,
@@ -76,7 +76,7 @@
    "counters": {
     "edges": 296,
     "names": 346,
-    "sites": 752,
+    "sites": 870,
     "tokens": 1068
    },
    "reached_certain": 7,
@@ -93,7 +93,7 @@
    "counters": {
     "edges": 702,
     "names": 538,
-    "sites": 1390,
+    "sites": 1508,
     "tokens": 1892
    },
    "reached_certain": 0,
@@ -118,7 +118,7 @@
    "counters": {
     "edges": 590,
     "names": 421,
-    "sites": 1018,
+    "sites": 1136,
     "tokens": 1446
    },
    "reached_certain": 13,
@@ -135,7 +135,7 @@
    "counters": {
     "edges": 294,
     "names": 347,
-    "sites": 753,
+    "sites": 871,
     "tokens": 1069
    },
    "reached_certain": 6,
@@ -152,7 +152,7 @@
    "counters": {
     "edges": 486,
     "names": 422,
-    "sites": 1018,
+    "sites": 1136,
     "tokens": 1444
    },
    "reached_certain": 13,
@@ -170,7 +170,7 @@
    "counters": {
     "edges": 296,
     "names": 347,
-    "sites": 753,
+    "sites": 871,
     "tokens": 1069
    },
    "reached_certain": 7,
@@ -187,7 +187,7 @@
    "counters": {
     "edges": 296,
     "names": 346,
-    "sites": 752,
+    "sites": 870,
     "tokens": 1068
    },
    "reached_certain": 7,
@@ -204,7 +204,7 @@
    "counters": {
     "edges": 1340,
     "names": 642,
-    "sites": 3607,
+    "sites": 3725,
     "tokens": 4199
    },
    "reached_certain": 16,
@@ -248,7 +248,7 @@
    "counters": {
     "edges": 290,
     "names": 347,
-    "sites": 751,
+    "sites": 869,
     "tokens": 1067
    },
    "reached_certain": 4,
@@ -265,7 +265,7 @@
    "counters": {
     "edges": 1771,
     "names": 802,
-    "sites": 4250,
+    "sites": 4368,
     "tokens": 4997
    },
    "reached_certain": 43,
@@ -323,7 +323,7 @@
    "counters": {
     "edges": 426,
     "names": 409,
-    "sites": 1019,
+    "sites": 1137,
     "tokens": 1377
    },
    "reached_certain": 0,
@@ -345,7 +345,7 @@
    "counters": {
     "edges": 734,
     "names": 569,
-    "sites": 1556,
+    "sites": 1674,
     "tokens": 2096
    },
    "reached_certain": 19,
@@ -376,7 +376,7 @@
    "counters": {
     "edges": 513,
     "names": 425,
-    "sites": 1032,
+    "sites": 1150,
     "tokens": 1461
    },
    "reached_certain": 11,
@@ -393,7 +393,7 @@
    "counters": {
     "edges": 298,
     "names": 348,
-    "sites": 754,
+    "sites": 872,
     "tokens": 1070
    },
    "reached_certain": 8,
@@ -410,7 +410,7 @@
    "counters": {
     "edges": 514,
     "names": 422,
-    "sites": 1019,
+    "sites": 1137,
     "tokens": 1446
    },
    "reached_certain": 0,
@@ -427,14 +427,13 @@
    "counters": {
     "edges": 208,
     "names": 291,
-    "sites": 535,
+    "sites": 653,
     "tokens": 829
    },
-   "reached_certain": 3,
-   "reached_possible": 105,
+   "reached_certain": 2,
+   "reached_possible": 106,
    "tests": [
     "ef-tests lib test models::tests::header_deserialize",
-    "ef-tests test tests test eest_fixtures",
     "ef-tests test tests under "
    ],
    "whole": []
@@ -445,7 +444,7 @@
    "counters": {
     "edges": 484,
     "names": 420,
-    "sites": 988,
+    "sites": 1106,
     "tokens": 1416
    },
    "reached_certain": 10,
@@ -459,7 +458,7 @@
    "counters": {
     "edges": 549,
     "names": 634,
-    "sites": 1785,
+    "sites": 1903,
     "tokens": 2362
    },
    "reached_certain": 8,
@@ -471,13 +470,13 @@
    "all": false,
    "changed": 53,
    "counters": {
-    "edges": 606,
-    "names": 555,
-    "sites": 1660,
-    "tokens": 2235
+    "edges": 642,
+    "names": 583,
+    "sites": 1862,
+    "tokens": 2311
    },
    "reached_certain": 13,
-   "reached_possible": 170,
+   "reached_possible": 185,
    "tests": [
     "ef-tests lib test models::tests::header_deserialize",
     "ef-tests test tests under ",
@@ -499,7 +498,7 @@
    "counters": {
     "edges": 294,
     "names": 346,
-    "sites": 752,
+    "sites": 870,
     "tokens": 1068
    },
    "reached_certain": 6,
@@ -516,7 +515,7 @@
    "counters": {
     "edges": 294,
     "names": 346,
-    "sites": 746,
+    "sites": 864,
     "tokens": 1062
    },
    "reached_certain": 6,
@@ -533,13 +532,13 @@
    "all": false,
    "changed": 28,
    "counters": {
-    "edges": 2203,
-    "names": 921,
-    "sites": 4913,
-    "tokens": 5887
+    "edges": 2239,
+    "names": 949,
+    "sites": 5115,
+    "tokens": 5963
    },
    "reached_certain": 53,
-   "reached_possible": 435,
+   "reached_possible": 450,
    "tests": [
     "ef-tests lib test models::tests::header_deserialize",
     "ef-tests test tests under ",
@@ -590,13 +589,13 @@
    "all": false,
    "changed": 5,
    "counters": {
-    "edges": 158,
-    "names": 89,
-    "sites": 498,
-    "tokens": 642
+    "edges": 146,
+    "names": 103,
+    "sites": 540,
+    "tokens": 680
    },
-   "reached_certain": 45,
-   "reached_possible": 32,
+   "reached_certain": 0,
+   "reached_possible": 92,
    "tests": [],
    "whole": [
     "stateless-validator-common",
@@ -610,7 +609,7 @@
    "counters": {
     "edges": 513,
     "names": 425,
-    "sites": 1032,
+    "sites": 1150,
     "tokens": 1461
    },
    "reached_certain": 11,
@@ -627,7 +626,7 @@
    "counters": {
     "edges": 296,
     "names": 346,
-    "sites": 752,
+    "sites": 870,
     "tokens": 1068
    },
    "reached_certain": 7,

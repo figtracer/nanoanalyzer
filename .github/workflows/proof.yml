@@ -4,6 +4,9 @@ on:
     branches: ['proof/na-sound-*', 'proof/na-macros-*']
 permissions:
   contents: read
+env:
+  # origin/main that na-macros is based on: the speed it must keep without --macros.
+  MAIN: 0c71c4d45632f563c4b2e8056e1a34de6ff43218
 jobs:
   suite:
     runs-on: ubuntu-latest
@@ -22,6 +25,7 @@ jobs:
       fail-fast: false
       matrix:
         shard: [0, 1, 2, 3, 4, 5, 6, 7]
+        mode: ['', '--macros']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install stable --profile minimal && rustup default stable && rustc -vV && nproc
@@ -31,7 +35,7 @@ jobs:
           from=$(( ${{ matrix.shard }} * 5000 + 10000 ))
           mkdir -p "$RUNNER_TEMP/tmp"
           python3 bench/fuzz/edges_fuzz.py --bin target/release/nanoanalyzer --seeds "$from:$(( from + 5000 ))" \
-            --jobs "$(nproc)" --out "$RUNNER_TEMP/wrong" --tmp "$RUNNER_TEMP/tmp"
+            --jobs "$(nproc)" --out "$RUNNER_TEMP/wrong" --tmp "$RUNNER_TEMP/tmp" ${{ matrix.mode }}
       - if: failure()
         run: for f in "$RUNNER_TEMP"/wrong/*.rs; do echo "== $f"; cat -n "$f"; done
   edges:
@@ -67,19 +71,27 @@ jobs:
           done
           wc -l < "$RUNNER_TEMP/callers.txt"
           du -sb "$RUNNER_TEMP"/store/*/*
-      - name: callers, cold and warm, at the base of na-macros
+      - name: speed of main, this branch, and this branch with --macros, cold
         if: startsWith(github.ref_name, 'proof/na-macros-')
-        env:
-          NANOANALYZER_STORE: ${{ runner.temp }}/store-before
         run: |
-          git fetch --quiet --depth 1 origin 7b7b1f108b09c20927bb75abee33b49edc7e3c3a
-          git worktree add --quiet "$RUNNER_TEMP/before" FETCH_HEAD
-          cargo build --release --locked --manifest-path "$RUNNER_TEMP/before/Cargo.toml" --target-dir "$RUNNER_TEMP/before-target"
-          for run in cold warm warm; do
-            echo "== $run"
-            /usr/bin/time -f '%e s wall, %M KB peak' "$RUNNER_TEMP/before-target/release/nanoanalyzer" -C "$RUNNER_TEMP/r" --stats callers HEAD "${{ matrix.item }}" 2>&1 >/dev/null | grep -E 'facts:|wall'
+          git fetch --quiet --depth 1 origin "$MAIN" && git worktree add --quiet "$RUNNER_TEMP/main" FETCH_HEAD
+          cargo build --release --locked --manifest-path "$RUNNER_TEMP/main/Cargo.toml" --target-dir "$RUNNER_TEMP/main-target"
+          for i in 1 2 3 4 5; do
+            for m in main default macros; do
+              b=target/release/nanoanalyzer; f=
+              [ $m = main ] && b="$RUNNER_TEMP/main-target/release/nanoanalyzer"
+              [ $m = macros ] && f=--macros
+              rm -rf "$RUNNER_TEMP/st-$m"
+              NANOANALYZER_STORE="$RUNNER_TEMP/st-$m" /usr/bin/time -a -o "$RUNNER_TEMP/speed.txt" -f "$m %e %M" \
+                "$b" $f -C "$RUNNER_TEMP/r" callers HEAD "${{ matrix.item }}" >/dev/null 2>&1
+            done
           done
-          du -sb "$RUNNER_TEMP"/store-before/*/*
+          for m in main default macros; do
+            echo "$m store $(du -sb "$RUNNER_TEMP/st-$m" | cut -f1) B"
+          done
+          python3 -c "import sys,statistics as s; r={}
+          [r.setdefault(l.split()[0],[]).append((float(l.split()[1]),int(l.split()[2]))) for l in open(sys.argv[1])]
+          [print(m, 'cold best %.2f s, median %.2f s, peak RSS median %d KB' % (min(t for t,_ in v), s.median(t for t,_ in v), s.median(k for _,k in v))) for m,v in r.items()]" "$RUNNER_TEMP/speed.txt"
       - name: scip (all features)
         run: |
           cd "$RUNNER_TEMP/r"
@@ -93,21 +105,13 @@ jobs:
           python3 bench/compare/edges.py --repo "$RUNNER_TEMP/r" --scip "$RUNNER_TEMP/${{ matrix.name }}.scip" --name "${{ matrix.name }}" ${{ matrix.check }} --wrong "$RUNNER_TEMP/wrong.json" || rc=$?
           python3 -c "import json,sys; [print('WRONG', json.dumps(w)) for w in json.load(open(sys.argv[1]))[:400]]" "$RUNNER_TEMP/wrong.json"
           exit $rc
-      - name: edges against SCIP at the base of na-macros
-        if: startsWith(github.ref_name, 'proof/na-macros-')
-        run: |
-          mkdir -p "$RUNNER_TEMP/out"
-          cp "$RUNNER_TEMP/wrong.json" "$RUNNER_TEMP/out/wrong-tip.json"
-          python3 bench/compare/edges.py --repo "$RUNNER_TEMP/r" --scip "$RUNNER_TEMP/${{ matrix.name }}.scip" --out "$RUNNER_TEMP/out/edges-tip.json" >/dev/null
-          python3 bench/compare/edges.py --repo "$RUNNER_TEMP/r" --scip "$RUNNER_TEMP/${{ matrix.name }}.scip" --bin "$RUNNER_TEMP/before-target/release/nanoanalyzer" --out "$RUNNER_TEMP/out/edges-base.json" --wrong "$RUNNER_TEMP/out/wrong-base.json" >/dev/null
-          for f in tip base; do echo "== $f"; python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print(json.dumps(d.get('total', d)))" "$RUNNER_TEMP/out/edges-$f.json"; done
-          cp "$RUNNER_TEMP/${{ matrix.name }}.scip" "$RUNNER_TEMP/out/"
-      - if: startsWith(github.ref_name, 'proof/na-macros-') && matrix.name == 'stateless'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: edges-stateless
-          path: ${{ runner.temp }}/out
+      - name: edges against SCIP, --macros
+        if: startsWith(github.ref_name, 'proof/na-macros-') && matrix.check != ''
+        run: python3 bench/compare/edges.py --repo "$RUNNER_TEMP/r" --scip "$RUNNER_TEMP/${{ matrix.name }}.scip" --name "${{ matrix.name }}" --check --macros
       - name: callers against SCIP
         if: matrix.check != ''
         run: |
           python3 bench/compare/callers.py --repo "$RUNNER_TEMP/r" --scip "$RUNNER_TEMP/${{ matrix.name }}.scip" --name ${{ matrix.name }} --check
+      - name: callers against SCIP, --macros
+        if: startsWith(github.ref_name, 'proof/na-macros-') && matrix.check != ''
+        run: python3 bench/compare/callers.py --repo "$RUNNER_TEMP/r" --scip "$RUNNER_TEMP/${{ matrix.name }}.scip" --name ${{ matrix.name }} --check --macros
