@@ -1,16 +1,22 @@
 #!/usr/bin/env python3
 """Scores the agent runs of harness.py: with nanoanalyzer's MCP against without.
 
-Localization: an answered item matches a truth item when the file is the same and the last
-segment of the name is the same; among several, the one whose container the answer names wins.
-Each item matches at most once. Fix tasks: success as harness.py measured it.
+Localization (v1 `loc`, v2 `issue`): an answered item matches a truth item when the file is
+the same and the last segment of the name is the same; among several, the one whose container
+the answer names wins. Each item matches at most once. Fix tasks (v1 `fix`): success as
+harness.py measured it. Signature changes (v2 `sig`): success is `cargo check` passing with
+every truth item changed; `updated` is the share of truth items changed. Tests (v2 `tests`):
+recall of the failing tests (see harness.score_tests) and the number of tests named.
 
 Means per arm with 95% bootstrap intervals over tasks (10000 resamples, seed 7), and the mean
-paired difference (with minus without) per task, resampled the same way.
+paired difference per task, resampled the same way: with minus without (v1); old, new minus
+without and new minus old (v2).
 
 usage:
-  score.py --results DIR [--save]   reads DIR/*.json, writes results.jsonl, prints tables
-  score.py --check                  rescores the committed results.jsonl against baseline.json
+  score.py --results DIR [--save] [--v2]   reads DIR/*.json, writes results(-v2).jsonl, prints
+                                           tables, with --save the baseline
+  score.py --check                         rescores the committed results.jsonl and
+                                           results-v2.jsonl against their baselines
 """
 
 import argparse
@@ -23,16 +29,23 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 RESULTS = os.path.join(HERE, "results.jsonl")
 BASELINE = os.path.join(HERE, "baseline.json")
+RESULTS2 = os.path.join(HERE, "results-v2.jsonl")
+BASELINE2 = os.path.join(HERE, "baseline-v2.json")
+# Arms, and the paired differences reported, per version.
+V1 = (("with", "without"), (("with", "without"),))
+V2 = (("without", "old", "new"), (("old", "without"), ("new", "without"), ("new", "old")))
 KEEP = ("id", "task", "kind", "arm", "rep", "slot", "agent", "model", "effort", "na_commit", "wall_s", "lock_wait_s",
         "work_s", "rc", "timed_out", "input_tokens", "cached_input_tokens", "output_tokens",
         "reasoning_tokens", "turns", "commands", "mcp_calls", "mcp_errors", "mcp_bytes", "mcp_tools",
         "test_runs", "tests_run", "outside_reads", "spawns", "patches", "answer", "success",
-        "truth_failed", "n_regressions", "diff_lines", "load", "cargo")
+        "truth_failed", "n_regressions", "diff_lines", "load", "cargo", "bypass", "mcp_parts",
+        "check_rc", "check_errors", "missing", "updated", "n_truth")
 
 
 def tasks():
     out = {}
-    for f in ("loc-tasks.json", "fix-tasks.json"):
+    for f in ("loc-tasks.json", "fix-tasks.json", "issue-tasks.json", "sig-tasks.json",
+              "tests-tasks.json"):
         p = os.path.join(HERE, f)
         if os.path.exists(p):
             out.update({t["id"]: t for t in json.load(open(p))["tasks"]})
@@ -87,12 +100,22 @@ def metrics(rec, task):
              uncached=rec["input_tokens"] - rec["cached_input_tokens"] + rec["output_tokens"],
              output=rec["output_tokens"], time=rec["work_s"],
              calls=rec["commands"] + rec["mcp_calls"], mcp=rec["mcp_calls"])
-    if rec["kind"] == "loc":
+    if rec["kind"] in ("loc", "issue"):
         p, r, f1, n, _ = score_loc(rec.get("answer"), task["truth"])
         m.update(precision=p, recall=r, f1=f1, answered=n)
-    else:
+    elif rec["kind"] == "fix":
         m.update(success=1.0 if rec.get("success") else 0.0, test_runs=rec["test_runs"],
                  tests_run=rec["tests_run"])
+    elif rec["kind"] == "sig":
+        m.update(success=1.0 if rec.get("success") else 0.0,
+                 check_ok=1.0 if rec.get("check_rc") == 0 else 0.0,
+                 updated=rec["updated"] / rec["n_truth"])
+    else:
+        from harness import score_tests
+        r, named, _ = score_tests(rec.get("answer"), task["truth_tests"])
+        m.update(recall=r, named=named)
+    if rec["kind"] in ("issue", "sig", "tests"):
+        m["mcp_tokens"] = (rec.get("mcp_bytes") or 0) / 4
     return m
 
 
@@ -108,9 +131,10 @@ def boot(by_task, stat, n=10000, seed=7):
     return vals[int(0.025 * n)], vals[int(0.975 * n) - 1]
 
 
-def summarize(recs, all_tasks):
+def summarize(recs, all_tasks, version=V1):
+    arms, pairs = version
     out = {}
-    for kind in ("loc", "fix"):
+    for kind in ("loc", "fix", "issue", "sig", "tests"):
         rs = [r for r in recs if r["kind"] == kind]
         if not rs:
             continue
@@ -121,34 +145,40 @@ def summarize(recs, all_tasks):
             d = per.setdefault(r["task"], {}).setdefault(r["arm"], {})
             for k, v in m.items():
                 d.setdefault(k, []).append(v)
-        both = {t: a for t, a in per.items() if "with" in a and "without" in a}
+        every = {t: a for t, a in per.items() if all(arm in a for arm in arms)}
         rows = {}
         for k in names:
             row = {}
-            for arm in ("with", "without"):
-                tm = {t: mean(a[arm][k]) for t, a in both.items()}
+            for arm in arms:
+                tm = {t: mean(a[arm][k]) for t, a in every.items()}
                 row[arm] = mean(list(tm.values()))
                 row[arm + "_ci"] = boot(tm, lambda v: mean(v))
-            dm = {t: mean(a["with"][k]) - mean(a["without"][k]) for t, a in both.items()}
-            row["diff"] = mean(list(dm.values()))
-            row["diff_ci"] = boot(dm, lambda v: mean(v))
+            for x, y in pairs:
+                key = "diff" if version is V1 else f"{x}-{y}"
+                dm = {t: mean(a[x][k]) - mean(a[y][k]) for t, a in every.items()}
+                row[key] = mean(list(dm.values()))
+                row[key + "_ci"] = boot(dm, lambda v: mean(v))
             rows[k] = {x: (round(y, 4) if isinstance(y, float) else [round(z, 4) for z in y])
                        for x, y in row.items()}
-        out[kind] = dict(tasks=len(both), runs=len(rs), metrics=rows)
+        out[kind] = dict(tasks=len(every), runs=len(rs), metrics=rows)
     return out
 
 
-def table(summary):
+def table(summary, version=V1):
+    arms, pairs = version
+    keys = list(arms) + ["diff" if version is V1 else f"{x}-{y}" for x, y in pairs]
+    heads = [a.capitalize() for a in arms] + [
+        f"{x.capitalize()} − {y}" for x, y in pairs]
     lines = []
     for kind, s in summary.items():
         lines.append(f"## {kind}: {s['tasks']} tasks, {s['runs']} runs")
-        lines.append("| Metric | With | Without | With − without |")
-        lines.append("| --- | --- | --- | --- |")
+        lines.append("| Metric | " + " | ".join(heads) + " |")
+        lines.append("| --- " * (len(heads) + 1) + "|")
         for k, r in s["metrics"].items():
-            f = (lambda v: f"{v:.3f}") if max(abs(r["with"]), abs(r["without"])) < 10 else (lambda v: f"{v:,.0f}")
-            lines.append(f"| {k} | {f(r['with'])} [{f(r['with_ci'][0])}, {f(r['with_ci'][1])}] "
-                         f"| {f(r['without'])} [{f(r['without_ci'][0])}, {f(r['without_ci'][1])}] "
-                         f"| {f(r['diff'])} [{f(r['diff_ci'][0])}, {f(r['diff_ci'][1])}] |")
+            big = max(abs(r[a]) for a in arms) >= 10
+            f = (lambda v: f"{v:,.0f}") if big else (lambda v: f"{v:.3f}")
+            cells = [f"{f(r[c])} [{f(r[c + '_ci'][0])}, {f(r[c + '_ci'][1])}]" for c in keys]
+            lines.append(f"| {k} | " + " | ".join(cells) + " |")
         lines.append("")
     return "\n".join(lines)
 
@@ -158,31 +188,44 @@ def main():
     ap.add_argument("--results")
     ap.add_argument("--save", action="store_true")
     ap.add_argument("--check", action="store_true")
+    ap.add_argument("--v2", action="store_true")
     args = ap.parse_args()
     all_tasks = tasks()
+    sets = [(RESULTS, BASELINE, V1), (RESULTS2, BASELINE2, V2)]
     if args.results:
-        recs = []
-        for f in sorted(os.listdir(args.results)):
-            if f.endswith(".json"):
-                r = json.load(open(os.path.join(args.results, f)))
-                recs.append({k: r.get(k) for k in KEEP})
-        if args.save:
-            with open(RESULTS, "w") as f:
-                for r in recs:
-                    f.write(json.dumps(r, sort_keys=True).replace(os.path.expanduser("~"), "~") + "\n")
-    else:
-        recs = [json.loads(line) for line in open(RESULTS)]
-    summary = summarize(recs, all_tasks)
-    print(table(summary))
-    if args.check:
-        base = json.load(open(BASELINE))
-        if base != json.loads(json.dumps(summary)):
-            sys.exit("score.py --check: the scores differ from baseline.json")
-        print("check: matches baseline.json")
-    elif args.save:
-        with open(BASELINE, "w") as f:
-            json.dump(summary, f, indent=1, sort_keys=True)
-            f.write("\n")
+        sets = [sets[1] if args.v2 else sets[0]]
+    failed = False
+    for results, baseline, version in sets:
+        if args.results:
+            recs = []
+            for f in sorted(os.listdir(args.results)):
+                if f.endswith(".json"):
+                    r = json.load(open(os.path.join(args.results, f)))
+                    recs.append({k: r.get(k) for k in KEEP if k in r or version is V1})
+            if args.save:
+                with open(results, "w") as f:
+                    for r in recs:
+                        f.write(json.dumps(r, sort_keys=True).replace(os.path.expanduser("~"), "~") + "\n")
+        elif os.path.exists(results):
+            recs = [json.loads(line) for line in open(results)]
+        else:
+            continue
+        summary = summarize(recs, all_tasks, version)
+        print(table(summary, version))
+        name = os.path.basename(baseline)
+        if args.check:
+            base = json.load(open(baseline))
+            if base != json.loads(json.dumps(summary)):
+                print(f"score.py --check: the scores differ from {name}", file=sys.stderr)
+                failed = True
+            else:
+                print(f"check: matches {name}")
+        elif args.save:
+            with open(baseline, "w") as f:
+                json.dump(summary, f, indent=1, sort_keys=True)
+                f.write("\n")
+    if failed:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

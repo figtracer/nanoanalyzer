@@ -122,7 +122,8 @@ def pair(old, new, keyf):
 
 def entry(op, file, it, changes, cfg):
     return dict(op=op, file=file, kind=it["kind"], name=qname(it), changes=changes,
-                line=it["line"], cfg=cfg, sig=it["sig"], body=it["body"], attrs=it["attrs"])
+                line=it["line"], cfg=cfg, sig=it["sig"], body=it["body"], attrs=it["attrs"],
+                raw=it["raw"])
 
 
 def diff_items(old, new, file, out, cosmetic):
@@ -175,7 +176,10 @@ def find_moves(items):
             items.append(dict(a, op=">", changes=ch, from_file=r["file"]))
 
 
-def oracle_commit(oracle, repo, sha):
+def oracle_commit(oracle, repo, sha, keep_text=False):
+    """The changed items of a commit against its first parent; with `keep_text`, each keeps
+    its normalized `sig`, the hashes of its `body` and `attrs`, and its `raw` text (of the new
+    side)."""
     rows = changed(repo, sha)
     recs = parse_blobs(oracle, repo, [b for r in rows for b in r[3:]])
     items, top, cosmetic, errors, renames = [], [], [], [], []
@@ -199,8 +203,8 @@ def oracle_commit(oracle, repo, sha):
             top += [dict(op="+" if new else "-", file=file, label=nospace(t["label"]), line=t["line"])
                     for t in (rn if new else ro)["toplevel"]]
     find_moves(items)
-    for e in items:
-        for f in ("body", "attrs", "sig"):
+    for e in items if not keep_text else []:
+        for f in ("body", "attrs", "sig", "raw"):
             e.pop(f, None)
     fns.pop(None, None)
     return dict(sha=sha, items=items, toplevel=top, cosmetic=cosmetic, errors=errors,

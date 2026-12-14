@@ -1,27 +1,39 @@
 #!/usr/bin/env python3
-"""Runs a coding agent on real tasks with and without the nanoanalyzer MCP server.
+"""Runs a coding agent on real tasks without the nanoanalyzer MCP server and with it.
 
-Both arms run the same agent, model, prompt and tools. The only differences are the MCP server
-and one line of the prompt that says it is there. Each run gets a fresh checkout of the task's
-base commit (objects borrowed from a mirror through git alternates), its own copy of a store
-warmed for that commit, and for fix tasks its own copy of a prebuilt target directory. The two
-arms of one task and repetition run at the same time, one in each of the 2 slots, in a random
-slot order.
+Every arm runs the same agent, model, prompt and tools. The only differences are the MCP server
+(its binary per arm) and one line of the prompt that says it is there. Arms: `without`; `with`
+(v1, bin/nanoanalyzer); `old` and `new` (v2, bin/nanoanalyzer-old and bin/nanoanalyzer-new).
+Each run gets a fresh checkout of the task's base commit (objects borrowed from a mirror
+through git alternates), its own copy of a store warmed for that commit, its own CARGO_HOME
+copy, and for tasks that build its own copy of a prebuilt target directory. Runs of one task
+and repetition are queued together, arms in a random order; at most 2 run at a time.
+
+The agent's cargo is a shim (shim/cargo, written by this script) that always takes the
+machine cargo lock with 6 jobs. The agent sees no ~/.cargo/bin on PATH and an empty
+RUSTUP_HOME, so the rustup proxies fail when called past the shim; the shim sets the real one.
+A command that names `.cargo/bin`, `rustup` or `RUSTUP_HOME` is recorded in `bypass`.
+
+Kinds: `loc` (v1, reth PRs), `fix` (v1), `issue` (v2 b, localization from an issue), `sig`
+(v2 a, a signature change and its callers), `tests` (v2 c, the tests a diff can fail).
 
 usage:
-  harness.py warm   --tasks loc-tasks.json                       warm the store for each base
+  harness.py warm   --tasks T.json                               warm the store for each base
   harness.py verify --cands fixcand-R.jsonl --repo R --take N    keep fixes whose tests fail at
                                                                  the parent; print fix tasks
-  harness.py selfcheck --tasks fix-tasks.json                    the evaluator on parent and fix
-  harness.py run    --tasks T.json --reps N [--only id,..] [--arms with,without] [--seed S]
+  harness.py prebuild --tasks sig-tasks.json                     fetch and build each repo once
+  harness.py selfcheck --tasks T.json                            the evaluator on parent and fix
+  harness.py run    --tasks T.json --reps N [--only id,..] [--arms A,B] [--seed S]
 
-Scratch layout (under $EVAL_SCRATCH, default ~/.cache/claude-swarm/na-eval):
+Scratch layout (under $EVAL_SCRATCH, default ~/.cache/claude-swarm/na-eval2):
   mirror/<repo>.git   bare mirrors      stores/<repo>   warmed stores
-  targets/<repo>      prebuilt targets  runs/<run id>/  one run: repo/, store/, log/
+  targets/<repo>      prebuilt targets  runs/<run id>/  one run: repo/, store/, home/, log/
+  cargo-home          the fetched registry, copied per run
   results/<run id>.json                 one record per run, read by score.py
 """
 
 import argparse
+import concurrent.futures
 import json
 import os
 import random
@@ -33,21 +45,34 @@ import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-S = os.environ.get("EVAL_SCRATCH", os.path.expanduser("~/.cache/claude-swarm/na-eval"))
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "compare"))
+sys.path.insert(0, os.path.dirname(HERE))
+S = os.environ.get("EVAL_SCRATCH", os.path.expanduser("~/.cache/claude-swarm/na-eval2"))
 NA = os.path.join(S, "bin", "nanoanalyzer")
+BINS = {"with": NA, "old": NA + "-old", "new": NA + "-new"}
+ORACLE = os.path.join(S, "bin", "compare-oracle")
 SHIM = os.path.join(S, "shim")
+NO_RUSTUP = os.path.join(S, "no-rustup")
 LOCKS = os.path.expanduser("~/.cache/claude-locks")
 LOCK = os.path.join(LOCKS, "cargo-a.lock")
 REAL_CARGO = os.path.expanduser("~/.cargo/bin/cargo")
+RUSTUP_HOME = os.environ.get("RUSTUP_HOME", os.path.expanduser("~/.rustup"))
 MODEL = os.environ.get("EVAL_MODEL", "gpt-6-sol")
 EFFORT = os.environ.get("EVAL_EFFORT", "medium")
-DEADLINE = {"loc": 20 * 60, "fix": 45 * 60}
+DEADLINE = {"loc": 20 * 60, "fix": 45 * 60, "issue": 20 * 60, "sig": 30 * 60, "tests": 20 * 60}
 TEST_DEADLINE = 1800
+# What `sig` tasks must pass after the agent ends.
+CHECK = ["check", "--workspace", "--all-targets", "--all-features", "--locked", "--offline"]
 
 # Codex features that add tools beyond files, shell and MCP. Off in both arms.
 OFF = ["apps", "plugins", "remote_plugin", "image_generation", "browser_use", "browser_use_external",
        "in_app_browser", "computer_use", "multi_agent", "goals", "hooks",
        "skill_mcp_dependency_install"]
+
+TESTS_SCHEMA = {
+    "type": "object", "additionalProperties": False, "required": ["tests"],
+    "properties": {"tests": {"type": "array", "items": {"type": "string"}}},
+}
 
 LOC_SCHEMA = {
     "type": "object", "additionalProperties": False,
@@ -77,6 +102,34 @@ the repository root) and `item` (for example `Type::method`, `function` or `Type
 `new_items` are items you expect to be added; `tests` are the tests or test commands to run.
 
 --- pull request ---
+{text}"""
+ISSUE = """A user reported the issue below against this commit. Find the existing functions,
+methods and types in this checkout that a fix must change, not counting test code, and the tests
+that should be run to check the fix. Do not edit files and do not build. List the items that
+must change; do not pad the list.
+
+Answer with JSON: `items` are the existing items that must change, each with `file` (path from
+the repository root) and `item` (for example `Type::method`, `function` or `Type`);
+`new_items` are items you expect to be added; `tests` are the tests or test commands to run.
+
+--- issue ---
+{text}"""
+SIG = """cargo works offline with the dependencies already fetched; build output goes to target/
+in this directory. Make the change that the pull request below describes, with every update
+that it needs elsewhere, so that `cargo check --workspace --all-targets --all-features`
+passes. Do not commit.
+
+--- pull request ---
+{text}"""
+TESTS = """The change below is applied to the working tree of this checkout (`git diff` shows it).
+List the tests of this workspace that could fail because of it. Do not edit files, do not build
+and do not run tests. Do not pad the list.
+
+Answer with JSON: `tests` lists each test by its package and full path, such as
+`globset::glob::tests::parse_class`, or for an integration test the package, the test target
+and the path, such as `ripgrep::integration::feature::f1155`.
+
+--- diff ---
 {text}"""
 FIX = """cargo works offline with the dependencies already fetched; build output goes to target/
 in this directory. Fix the bug that the report below describes: change the code so that the bug
@@ -120,12 +173,12 @@ def clone_dir(src, dst):
             raise RuntimeError(p.stderr)
 
 
-def cargo(args, cwd, env_extra=None, deadline=TEST_DEADLINE):
+def cargo(args, cwd, env_extra=None, deadline=TEST_DEADLINE, home=None):
     """cargo under the machine lock, one heavy job, offline, with a private CARGO_HOME."""
     while os.getloadavg()[0] > 18:
         time.sleep(30)
-    env = dict(os.environ, CARGO_HOME=os.path.join(S, "cargo-home"), CARGO_BUILD_JOBS="6",
-               CARGO_NET_OFFLINE="true")
+    env = dict(os.environ, CARGO_HOME=home or os.path.join(S, "cargo-home"), CARGO_BUILD_JOBS="6",
+               CARGO_NET_OFFLINE="true", RUSTUP_HOME=RUSTUP_HOME)
     env.update(env_extra or {})
     return subprocess.run(["timeout", "-s", "KILL", str(deadline), "nice", "-n", "10", "lockf", "-k",
                            LOCK, REAL_CARGO, *args], cwd=cwd, env=env, capture_output=True,
@@ -170,8 +223,9 @@ def warm(args):
         checkout(t["repo"], t["base"], tmp)
         env = dict(os.environ, NANOANALYZER_STORE=store)
         t0 = time.time()
+        na = NA if os.path.exists(NA) else BINS["new"]
         for cmd in (["index", "HEAD"], ["tests", "HEAD~1..HEAD"]):
-            p = sh([NA, "-C", tmp, *cmd], 900, env=env)
+            p = sh([na, "-C", tmp, *cmd], 900, env=env)
             if p.returncode:
                 print(f"{t['id']}: {' '.join(cmd)} failed: {p.stderr.strip()}", file=sys.stderr)
         print(f"{t['id']}: warm in {time.time() - t0:.1f} s", file=sys.stderr)
@@ -245,12 +299,27 @@ def loc_text(t):
     return text
 
 
+def kind_of(t):
+    return t.get("kind") or ("loc" if t["id"].startswith("reth") else "fix")
+
+
 def prompt(t, kind, arm, path):
     parts = [COMMON.format(repo=t["repo"], path=path)]
-    if arm == "with":
+    if arm != "without":
         parts.append(MCP_LINE)
-    parts.append(LOC.format(text=loc_text(t)) if kind == "loc" else FIX.format(text=t["text"]))
+    parts.append({
+        "loc": lambda: LOC.format(text=loc_text(t)),
+        "fix": lambda: FIX.format(text=t["text"]),
+        "issue": lambda: ISSUE.format(text=t["text"]),
+        "sig": lambda: SIG.format(text=f"# {t['title']}\n\n{t['body'].strip()}"),
+        "tests": lambda: TESTS.format(text=t["diff"]),
+    }[kind]())
     return "\n\n".join(parts)
+
+
+SCHEMA = {"loc": LOC_SCHEMA, "issue": LOC_SCHEMA, "tests": TESTS_SCHEMA}
+# Kinds whose agent edits and builds; the others answer read-only.
+WRITES = ("fix", "sig")
 
 
 def codex_cmd(kind, arm, rd, repo, store):
@@ -260,12 +329,12 @@ def codex_cmd(kind, arm, rd, repo, store):
            "-c", "web_search=disabled", "-C", repo, "-o", os.path.join(rd, "log", "last.txt")]
     for f in OFF:
         cmd += ["--disable", f]
-    if kind == "loc":
-        cmd += ["-s", "read-only", "--output-schema", os.path.join(S, "loc-schema.json")]
+    if kind in SCHEMA:
+        cmd += ["-s", "read-only", "--output-schema", os.path.join(S, f"{kind}-schema.json")]
     else:
         cmd += ["-s", "workspace-write", "--add-dir", os.path.join(rd, "log"), "--add-dir", LOCKS]
-    if arm == "with":
-        cmd += ["-c", f'mcp_servers.nanoanalyzer.command="{NA}"',
+    if arm != "without":
+        cmd += ["-c", f'mcp_servers.nanoanalyzer.command="{BINS[arm]}"',
                 "-c", f'mcp_servers.nanoanalyzer.args=["-C","{repo}","mcp"]',
                 "-c", f'mcp_servers.nanoanalyzer.env={{NANOANALYZER_STORE="{store}"}}',
                 "-c", "mcp_servers.nanoanalyzer.tool_timeout_sec=300",
@@ -276,8 +345,8 @@ def codex_cmd(kind, arm, rd, repo, store):
 def events_summary(path, repo):
     """Tokens, tool calls, MCP use, cargo test runs and test counts from codex's JSONL events."""
     s = dict(input_tokens=0, cached_input_tokens=0, output_tokens=0, reasoning_tokens=0, turns=0,
-             commands=0, mcp_calls=0, mcp_errors=0, mcp_bytes=0, mcp_tools={}, test_runs=0,
-             tests_run=0, outside_reads=[], spawns=0, patches=0)
+             commands=0, mcp_calls=0, mcp_errors=0, mcp_bytes=0, mcp_tools={}, mcp_parts={},
+             test_runs=0, tests_run=0, outside_reads=[], spawns=0, patches=0, bypass=[])
     for line in open(path, errors="replace"):
         try:
             d = json.loads(line)
@@ -304,10 +373,15 @@ def events_summary(path, repo):
             for p in re.findall(r"(/Users/\S+|~/\S+)", c):
                 if not p.startswith(repo) and "/claude-locks" not in p:
                     s["outside_reads"].append(p[:120])
+            if re.search(r"\.cargo/bin|\brustup\b|RUSTUP_HOME", c):
+                s["bypass"].append(c[:200])
         elif ty == "mcp_tool_call":
             s["mcp_calls"] += 1
             tool = it.get("tool", "?")
             s["mcp_tools"][tool] = s["mcp_tools"].get(tool, 0) + 1
+            if tool == "context":
+                part = (it.get("arguments") or {}).get("part") or "brief"
+                s["mcp_parts"][part] = s["mcp_parts"].get(part, 0) + 1
             res = it.get("result") or {}
             s["mcp_bytes"] += sum(len(c.get("text", "")) for c in res.get("content", []) or [])
             if it.get("error") or res.get("isError") or it.get("status") == "failed":
@@ -344,24 +418,153 @@ def evaluate_fix(t, repo):
                 diff_lines=len(diff.splitlines()), untracked=untracked.split())
 
 
+def changed_items(repo):
+    """The non-test items that the working tree changed against HEAD, from the syn oracle, as
+    `(file, leaf, container)`. Commits the tree first."""
+    import oracle  # noqa: E402
+    from tasks import is_test  # noqa: E402
+    from score import leaf_and_container  # noqa: E402
+    git(repo, "add", "-A")
+    p = sh(["git", "-C", repo, "commit", "-q", "--no-verify", "-m", "agent"], 120)
+    if p.returncode:
+        return []
+    rec = oracle.oracle_commit(ORACLE, repo, "HEAD")
+    out = []
+    for e in rec["items"]:
+        if e["op"] in "~->" and not is_test(e):
+            out.append((e.get("from_file", e["file"]) if e["op"] == ">" else e["file"],
+                        *leaf_and_container(e["name"])))
+    return out
+
+
+def evaluate_sig(t, repo, home=None):
+    """`cargo check` of the workspace, and whether the tree changed every truth item: the
+    function and the callers that the commit updated."""
+    from score import leaf_and_container  # noqa: E402
+    diff = git(repo, "diff", "HEAD")
+    p = cargo(CHECK, repo, home=home)
+    errors = len(re.findall(r"^error(\[E\d+\])?:", p.stderr, re.M))
+    changed = changed_items(repo)
+    missing = []
+    for want in t["truth"]:
+        leaf, cont = leaf_and_container(want["name"])
+        if not any(f == want["file"] and l == leaf for f, l, _ in changed):
+            missing.append(f"{want['file']}::{want['name']}")
+    return dict(success=p.returncode == 0 and not missing, check_rc=p.returncode,
+                check_errors=errors, missing=missing, updated=len(t["truth"]) - len(missing),
+                n_truth=len(t["truth"]), diff_lines=len(diff.splitlines()))
+
+
 def selfcheck(args):
-    """The evaluator on the untouched parent must fail with no regressions, and on the fix
+    """The evaluator on the untouched parent must fail (with no regressions), and on the fix
     itself must succeed."""
     bad = 0
     for t in json.load(open(args.tasks))["tasks"]:
+        kind = kind_of(t)
         for name, rev, want in (("parent", t["base"], False), ("fix", t["commit"], True)):
             d = os.path.join(S, "selfcheck", f"{t['id']}.{name}")
             shutil.rmtree(d, ignore_errors=True)
-            checkout(t["repo"], rev, d)
+            checkout(t["repo"], t["base"], d)
+            put_lock(t, d)
             clone_dir(os.path.join(S, "targets", t["repo"]), os.path.join(d, "target"))
-            r = evaluate_fix(t, d)
-            ok = r["success"] == want and r["n_regressions"] == 0
+            if kind == "sig":
+                if name == "fix":
+                    # The fix's tree, uncommitted on the parent, as an agent leaves it.
+                    git(d, "read-tree", "-u", "--reset", t["commit"])
+                r = evaluate_sig(t, d)
+                ok = r["success"] == want
+                print(f"{t['id']} {name}: success {r['success']}, check {r['check_rc']}, "
+                      f"missing {len(r['missing'])}  {'ok' if ok else 'WRONG'}", flush=True)
+            else:
+                if name == "fix":
+                    git(d, "checkout", "-q", "-f", rev)
+                r = evaluate_fix(t, d)
+                ok = r["success"] == want and r["n_regressions"] == 0
+                print(f"{t['id']} {name}: success {r['success']}, truth failed {len(r['truth_failed'])}, "
+                      f"regressions {r['n_regressions']} {r['regressions'][:3]}  {'ok' if ok else 'WRONG'}",
+                      flush=True)
             bad += not ok
-            print(f"{t['id']} {name}: success {r['success']}, truth failed {len(r['truth_failed'])}, "
-                  f"regressions {r['n_regressions']} {r['regressions'][:3]}  {'ok' if ok else 'WRONG'}",
-                  flush=True)
             shutil.rmtree(d)
     sys.exit(1 if bad else 0)
+
+
+def put_lock(t, repo):
+    """A base without a Cargo.lock (tokio does not commit one) gets the one that prebuild
+    resolved for it, so that every run builds the same dependencies offline."""
+    lock = os.path.join(S, "locks", f"{t['id']}.lock")
+    if not os.path.exists(os.path.join(repo, "Cargo.lock")) and os.path.exists(lock):
+        shutil.copy(lock, os.path.join(repo, "Cargo.lock"))
+
+
+def prebuild(args):
+    """Per repository: fetch the dependencies of every task's base into cargo-home (resolving
+    a Cargo.lock for a base that has none), and build the first base's workspace into
+    targets/<repo>."""
+    tasks = json.load(open(args.tasks))["tasks"]
+    built = set()
+    os.makedirs(os.path.join(S, "locks"), exist_ok=True)
+    for t in tasks:
+        d = os.path.join(S, "prebuild", t["id"])
+        shutil.rmtree(d, ignore_errors=True)
+        checkout(t["repo"], t["base"], d)
+        if not os.path.exists(os.path.join(d, "Cargo.lock")):
+            p = cargo(["generate-lockfile"], d, dict(CARGO_NET_OFFLINE="false"))
+            print(f"{t['id']}: lock {p.returncode} {p.stderr.strip()[-200:]}", file=sys.stderr)
+            shutil.copy(os.path.join(d, "Cargo.lock"), os.path.join(S, "locks", f"{t['id']}.lock"))
+        p = cargo(["fetch", "--locked"], d, dict(CARGO_NET_OFFLINE="false"))
+        print(f"{t['id']}: fetch {p.returncode} {p.stderr.strip()[-200:]}", file=sys.stderr)
+        if t["repo"] not in built:
+            built.add(t["repo"])
+            target = os.path.join(S, "targets", t["repo"])
+            p = cargo(CHECK, d, dict(CARGO_TARGET_DIR=target))
+            print(f"{t['repo']}: check {p.returncode} {p.stderr.strip()[-300:]}", file=sys.stderr)
+        shutil.rmtree(d)
+
+
+SHIM_TEXT = """#!/bin/sh
+# cargo for the eval agents: always under the machine cargo lock with 6 jobs, offline, with
+# the real RUSTUP_HOME; logs each call with the time it waited for the lock.
+now() { perl -MTime::HiRes=time -e 'printf "%.3f", time'; }
+t0=$(now)
+log=${EVAL_CARGO_LOG:-/dev/null}
+export CARGO_BUILD_JOBS=6 CARGO_NET_OFFLINE=true RUSTUP_HOME=@RUSTUP@ PATH=@CARGOBIN@:$PATH
+exec lockf -k @LOCK@ sh -c '
+  t1=$(perl -MTime::HiRes=time -e "printf \\"%.3f\\", time")
+  @CARGO@ "$@"; rc=$?
+  t2=$(perl -MTime::HiRes=time -e "printf \\"%.3f\\", time")
+  printf "%s\\t%s\\t%s\\t%s\\t%s\\n" "$0" "$t1" "$t2" "$rc" "$*" >> "'"$log"'"
+  exit $rc' "$t0" "$@"
+"""
+
+
+def write_shim():
+    os.makedirs(SHIM, exist_ok=True)
+    os.makedirs(NO_RUSTUP, exist_ok=True)
+    path = os.path.join(SHIM, "cargo")
+    with open(path, "w") as f:
+        f.write(SHIM_TEXT.replace("@RUSTUP@", RUSTUP_HOME).replace("@LOCK@", LOCK)
+                .replace("@CARGO@", REAL_CARGO).replace("@CARGOBIN@", os.path.dirname(REAL_CARGO)))
+    os.chmod(path, 0o755)
+
+
+def agent_path():
+    """PATH without the rustup proxies: cargo is the shim's."""
+    cargo_bin = os.path.dirname(REAL_CARGO)
+    keep = [p for p in os.environ["PATH"].split(":") if p and os.path.realpath(p) != os.path.realpath(cargo_bin)]
+    return ":".join([SHIM, *keep])
+
+
+def score_tests(answer, truth):
+    """`(recall, named, matched)`: a truth test `package::target$path` is named when an answer,
+    split on `::`, `/` and `$` and without `.rs`, ends with the path's segments."""
+    segs = lambda a: [x for x in re.split(r"::|/|\$|\s+", re.sub(r"\.rs\b", "", a)) if x]  # noqa: E731
+    answers = [segs(a) for a in dict.fromkeys((answer or {}).get("tests", []))]
+    matched = 0
+    for t in truth:
+        path = segs(t.split("$", 1)[1])
+        if any(a[-len(path):] == path for a in answers if len(a) >= len(path)):
+            matched += 1
+    return matched / len(truth), len(answers), matched
 
 
 def one_run(t, kind, arm, rep, slot, out_dir):
@@ -372,18 +575,27 @@ def one_run(t, kind, arm, rep, slot, out_dir):
     rd = os.path.join(S, "runs", rid)
     shutil.rmtree(rd, ignore_errors=True)
     os.makedirs(os.path.join(rd, "log"))
-    repo, store = os.path.join(rd, "repo"), os.path.join(rd, "store")
+    repo, store, home = (os.path.join(rd, x) for x in ("repo", "store", "cargo-home"))
     checkout(t["repo"], t["base"], repo)
+    put_lock(t, repo)
     clone_dir(os.path.join(S, "stores", t["repo"]), store)
-    if kind == "fix":
+    clone_dir(os.path.join(S, "cargo-home"), home)
+    if kind in WRITES:
         clone_dir(os.path.join(S, "targets", t["repo"]), os.path.join(repo, "target"))
+    if kind == "tests":
+        p = subprocess.run(["git", "-C", repo, "apply"], input=t["diff"], text=True,
+                           capture_output=True)
+        if p.returncode:
+            raise RuntimeError(f"git apply: {p.stderr}")
     p = prompt(t, kind, arm, repo)
-    na_commit = open(NA + ".commit").read().strip() if os.path.exists(NA + ".commit") else None
+    binary = BINS.get(arm)
+    na_commit = (open(binary + ".commit").read().strip()
+                 if binary and os.path.exists(binary + ".commit") else None)
     with open(os.path.join(rd, "log", "prompt.txt"), "w") as f:
         f.write(p)
-    # CARGO_BUILD_JOBS also bounds an agent that calls the real cargo past the shim.
-    env = dict(os.environ, PATH=f"{SHIM}:{os.environ['PATH']}", CARGO_HOME=os.path.join(S, "cargo-home"),
-               CARGO_NET_OFFLINE="true", CARGO_BUILD_JOBS="6", EVAL_CARGO_LOG=os.path.join(rd, "log", "cargo.tsv"))
+    env = dict(os.environ, PATH=agent_path(), CARGO_HOME=home, RUSTUP_HOME=NO_RUSTUP,
+               CARGO_NET_OFFLINE="true", CARGO_BUILD_JOBS="6",
+               EVAL_CARGO_LOG=os.path.join(rd, "log", "cargo.tsv"))
     env.pop("CARGO_TARGET_DIR", None)
     events = os.path.join(rd, "log", "events.jsonl")
     t0 = time.time()
@@ -399,45 +611,56 @@ def one_run(t, kind, arm, rep, slot, out_dir):
                lock_wait_s=round(wait, 1), work_s=round(wall - wait, 1), rc=rc,
                timed_out=rc in (124, 137) or wall >= DEADLINE[kind] - 1, cargo=calls,
                load=os.getloadavg()[0], **events_summary(events, repo))
-    if kind == "loc":
+    if kind in SCHEMA:
         try:
             rec["answer"] = json.loads(last)
         except ValueError:
             rec["answer"], rec["answer_raw"] = None, last[-4000:]
-    else:
+    elif kind == "fix":
         rec["final"] = last[-4000:]
         rec.update(evaluate_fix(t, repo))
+    else:
+        rec["final"] = last[-4000:]
+        rec.update(evaluate_sig(t, repo, home))
     with open(res_path, "w") as f:
         json.dump(rec, f, indent=1, sort_keys=True)
-    shutil.rmtree(repo)
-    shutil.rmtree(store, ignore_errors=True)
+    for d in (repo, store, home):
+        shutil.rmtree(d, ignore_errors=True)
     print(f"{rid}: {rec['wall_s']} s, tokens {rec['input_tokens']}+{rec['output_tokens']}, "
-          f"mcp {rec['mcp_calls']}" + (f", success {rec['success']}" if kind == "fix" else ""),
+          f"mcp {rec['mcp_calls']}" + (f", success {rec['success']}" if kind in WRITES else ""),
           file=sys.stderr, flush=True)
 
 
 def run(args):
     tasks = json.load(open(args.tasks))["tasks"]
-    kind = "loc" if tasks[0]["id"].startswith("reth") else "fix"
     if args.only:
         tasks = [t for t in tasks if t["id"] in args.only.split(",")]
-    with open(os.path.join(S, "loc-schema.json"), "w") as f:
-        json.dump(LOC_SCHEMA, f)
+    for kind, schema in SCHEMA.items():
+        with open(os.path.join(S, f"{kind}-schema.json"), "w") as f:
+            json.dump(schema, f)
+    write_shim()
     os.makedirs(args.out, exist_ok=True)
     rng = random.Random(args.seed)
     arms = args.arms.split(",")
     pairs = [(t, rep) for rep in range(args.reps) for t in tasks]
     rng.shuffle(pairs)
-    # The arms of one pair start together, in a random slot order; the next pair starts when
-    # both end, so both arms of a pair see the same machine.
-    for t, rep in pairs:
-        order = rng.sample(arms, len(arms))
-        th = [threading.Thread(target=guarded, args=(t, kind, arm, rep, i, args.out))
-              for i, arm in enumerate(order)]
-        for x in th:
-            x.start()
-        for x in th:
-            x.join()
+    if len(arms) == 2:
+        # The arms of one pair start together, in a random slot order; the next pair starts
+        # when both end, so both arms of a pair see the same machine.
+        for t, rep in pairs:
+            order = rng.sample(arms, len(arms))
+            th = [threading.Thread(target=guarded, args=(t, kind_of(t), arm, rep, i, args.out))
+                  for i, arm in enumerate(order)]
+            for x in th:
+                x.start()
+            for x in th:
+                x.join()
+        return
+    # More arms: the runs of one pair are queued together, arms in a random order, 2 at a time.
+    jobs = [(t, arm, rep) for t, rep in pairs for arm in rng.sample(arms, len(arms))]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        for i, (t, arm, rep) in enumerate(jobs):
+            pool.submit(guarded, t, kind_of(t), arm, rep, i % 2, args.out)
 
 
 def guarded(t, kind, arm, rep, slot, out):
@@ -459,6 +682,8 @@ def main():
     p.add_argument("--only")
     p = sub.add_parser("selfcheck")
     p.add_argument("--tasks", required=True)
+    p = sub.add_parser("prebuild")
+    p.add_argument("--tasks", required=True)
     p = sub.add_parser("run")
     p.add_argument("--tasks", required=True)
     p.add_argument("--reps", type=int, default=2)
@@ -467,7 +692,8 @@ def main():
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--out", default=os.path.join(S, "results"))
     args = ap.parse_args()
-    {"warm": warm, "verify": verify, "selfcheck": selfcheck, "run": run}[args.cmd](args)
+    {"warm": warm, "verify": verify, "selfcheck": selfcheck, "prebuild": prebuild,
+     "run": run}[args.cmd](args)
 
 
 if __name__ == "__main__":
