@@ -3170,18 +3170,23 @@ impl Selection {
             .collect();
         for (i, p) in self.picks.iter().enumerate() {
             let Some(bin) = p.bin.nextest() else { continue };
+            let d = dropped.get(i).map_or(&[][..], |d| &d[..]);
             let test = match &p.what {
                 What::All => String::new(),
                 What::Under(m) if m.is_empty() => String::new(),
                 What::Under(m) => format!(" & test(/^{m}::/)"),
+                // Without the test itself the filter shrinks, so it never outgrows the
+                // selection's: one argument holds at most 128 KiB on Linux.
+                What::Test(n) if d.contains(n) => format!(" & test(/^{n}::/)"),
                 What::Test(n) => format!(" & (test(={n}) | test(/^{n}::/))"),
             };
-            let skip = match dropped.get(i) {
-                Some(d) if !d.is_empty() => {
-                    let names: Vec<String> = d.iter().map(|n| format!("test(={n})")).collect();
-                    format!(" & !({})", names.join(" | "))
-                }
-                _ => String::new(),
+            let names: Vec<String> = (d.iter())
+                .filter(|n| !matches!(&p.what, What::Test(t) if t == *n))
+                .map(|n| format!("test(={n})"))
+                .collect();
+            let skip = match names.is_empty() {
+                true => String::new(),
+                false => format!(" & !({})", names.join(" | ")),
             };
             terms.push(format!("(package(={}) & {bin}{test}{skip})", p.package));
         }

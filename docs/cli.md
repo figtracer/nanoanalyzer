@@ -246,12 +246,13 @@ coverage at HEAD~1: 1 of 2 tests that picks select dropped; the suite has 2
   kept     k$tests::calls_s: ran src/lib.rs: S::a
   dropped  k$tests::calls_t: ran none of the changed functions
 run:
-  cargo nextest run -E '... | (package(=k) & (kind(=lib) | kind(=proc-macro)) & (test(=tests::calls_t) | test(/^tests::calls_t::/)) & !(test(=tests::calls_t)))'
+  cargo nextest run -E '... | (package(=k) & (kind(=lib) | kind(=proc-macro)) & test(/^tests::calls_t::/))'
   cargo test -p k --lib -- 'tests::calls_s'
 ```
 
-The nextest filter leaves the dropped tests out of each pick, so a test the suite does not
-have still runs. A `cargo test` name filter cannot leave a test out of a module, so only a
+The nextest filter leaves the dropped tests out of each pick (a pick of one dropped test
+keeps only the tests under its name), so a test the suite does not have still runs, and the
+filter is never longer than without `--coverage`. A `cargo test` name filter cannot leave a test out of a module, so only a
 pick of one dropped test leaves the `cargo` commands. The rule assumes what the suite run
 had: one process per test (nextest), the same features and build, tests whose path does
 not depend on the run, and child processes that keep `LLVM_PROFILE_FILE`.
