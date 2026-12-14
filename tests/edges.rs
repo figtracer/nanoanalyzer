@@ -117,6 +117,26 @@ fn one(world: &World, path: &str, name: &str) -> String {
 }
 
 #[test]
+fn a_module_with_a_cfg_attr_path_is_where_its_one_file_is() {
+    // serde_core: `#[cfg_attr(docsrs, path = "core/de.rs")] pub mod de;`, where only
+    // `de.rs` exists: rustc reads it in either build. With two `cfg_attr` paths, the file
+    // depends on the build.
+    let w = Repo::krate(&[
+        (
+            "lib.rs",
+            "#[cfg_attr(docsrs, path = \"core/de.rs\")]\npub mod de;\n\
+             #[cfg_attr(a, path = \"x.rs\")]\n#[cfg_attr(not(a), path = \"y.rs\")]\nmod two;\n\
+             fn f() { de::in_de(); two::y(); }\n",
+        ),
+        ("de.rs", "pub fn in_de() {}\n"),
+        ("y.rs", "pub fn y() {}\n"),
+    ])
+    .world();
+    assert_eq!(one(&w, "src/lib.rs", "in_de"), "k::de::in_de");
+    assert_ne!(one(&w, "src/lib.rs", "y"), "k::two::y");
+}
+
+#[test]
 fn module_tree_from_mod_declarations() {
     let w = Repo::krate(&[
         (
