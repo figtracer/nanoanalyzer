@@ -1,0 +1,1548 @@
+{
+ "tasks": [
+  {
+   "added": [],
+   "base": "bf41f744783ef43ff1e1130a10ef4bce63e619f7",
+   "body": "## Why\n\nBefore: `mev_simBundle` decoded every transaction of the bundle and recovered its sender while it flattened the request. This happened before the blocking IO permit and before the simulation, so the gas limit and the timeout did not bound the recovery work. A nested bundle with many transactions recovered all of them even when the first transaction exceeded the gas limit.\n\nAfter: the simulation loop decodes and recovers a transaction only when it reaches it, inside the blocking task and after the cancellation check. The gas limit and the timeout now bound the recovery work. This matches the `eth_callBundle` change in #29071.\n\n## Change\n\n- `parse_and_flatten_bundle` keeps the structural checks (depth, body size, inclusion, validity) and stores the raw transaction bytes in `FlattenedBundleItem`.\n- The simulation loop in the blocking task decodes and recovers each transaction, then checks the gas limit and executes it.\n- A test shows that the gas limit rejects a bundle before the loop reaches a transaction that does not decode.\n\n### Results\n\nMeasured on an 8 vCPU / 16 GiB Linux VM running `reth node --dev`, alternating base (8cffcfb68d) and this branch three times. Both builds use the default features without `jit`. #29123 caps a bundle at 50 items before decode, so the test sends the largest accepted bundle: 50 transactions, each using 21000 gas against a 20999 gas limit override. Base recovers all 50 senders before rejecting it; this branch recovers one.\n\n| Run | Base median reject (ms) | This branch (ms) |\n|---|---|---|\n| 1 | 1.035 | 0.960 |\n| 2 | 1.006 | 0.950 |\n| 3 | 0.915 | 0.871 |\n\nEach median covers 300 sequential requests, after 20 warm-up requests. With 16 concurrent clients sending the same bundle for 20 s, throughput was 1632 / 1718 / 1592 rejects/s on base and 1591 / 1807 / 1757 on this branch, within run-to-run noise. The change saves about 0.05 ms per rejected bundle at the 50-item cap; the cap from #29123 already bounds most of the eager work.\n\n## Downstream\n\nA malformed or unrecoverable transaction still fails with the same error, but only when the loop reaches it. A bundle that fails earlier, for example on the gas limit or a reverted transaction, now returns that error instead. `FlattenedBundleItem` is public but only built inside this module; it loses its type parameter and `tx` is now `Bytes`. No external users of the type were found.\n\n",
+   "commit": "633973fb042a014b3d75becace141b027a930046",
+   "id": "reth-29178",
+   "issues": [],
+   "pr": 29178,
+   "repo": "reth",
+   "title": "perf(rpc): recover mev_simBundle txs as the loop reaches them",
+   "truth": [
+    {
+     "file": "crates/rpc/rpc/src/eth/sim_bundle.rs",
+     "kind": "fn",
+     "name": "EthSimBundle::parse_and_flatten_bundle",
+     "op": "~"
+    },
+    {
+     "file": "crates/rpc/rpc/src/eth/sim_bundle.rs",
+     "kind": "fn",
+     "name": "EthSimBundle::sim_bundle_inner",
+     "op": "~"
+    },
+    {
+     "file": "crates/rpc/rpc/src/eth/sim_bundle.rs",
+     "kind": "struct",
+     "name": "FlattenedBundleItem",
+     "op": "~"
+    }
+   ]
+  },
+  {
+   "added": [
+    {
+     "file": "crates/net/downloaders/src/headers/reverse_headers.rs",
+     "kind": "fn",
+     "name": "<ReverseHeadersDownloaderasHeaderDownloader>::sync_progress"
+    },
+    {
+     "file": "crates/net/downloaders/src/headers/task.rs",
+     "kind": "const",
+     "name": "NO_PROGRESS"
+    },
+    {
+     "file": "crates/net/downloaders/src/headers/task.rs",
+     "kind": "fn",
+     "name": "<TaskDownloaderasHeaderDownloader>::sync_progress"
+    },
+    {
+     "file": "crates/net/downloaders/src/headers/task.rs",
+     "kind": "fn",
+     "name": "SpawnedDownloader::on_target_results"
+    },
+    {
+     "file": "crates/net/downloaders/src/headers/task.rs",
+     "kind": "fn",
+     "name": "TaskDownloader::replace_results"
+    },
+    {
+     "file": "crates/net/downloaders/src/headers/task.rs",
+     "kind": "struct",
+     "name": "TargetResults"
+    },
+    {
+     "file": "crates/net/downloaders/src/headers/task.rs",
+     "kind": "type",
+     "name": "HeadersResult"
+    },
+    {
+     "file": "crates/net/p2p/src/headers/downloader.rs",
+     "kind": "fn",
+     "name": "HeaderDownloader::sync_progress"
+    },
+    {
+     "file": "crates/stages/stages/src/stages/headers.rs",
+     "kind": "fn",
+     "name": "HeaderStage::set_sync_gap"
+    }
+   ],
+   "base": "c430065aca02468e5086478282a2bc9df390098a",
+   "body": "Follow-up to #28933. The headers stage now moves a stalled run only while its download makes no progress, so a slow but working download is no longer restarted. `TaskDownloader` drops every result for an earlier target, so a stale `DetachedHead` no longer unwinds the pipeline or gets a valid local head cached as invalid (#29130). This removes the stage's stale-batch filter. A download that collected headers keeps its target, as before. The `Gap` and `TipNum` handling in `TaskDownloader` only keeps those targets correct until #29182 removes them, since nothing in reth builds either.\n\n```\nBefore\n  target served, 10k batch takes > 30s\n    stage: no batch yet \u2500\u2500\u25ba \"stalled\" \u2500\u2500\u25ba move to new tip \u2500\u2500\u25ba download restarts\n  target moved while results were queued\n    queue: [DetachedHead(old)] \u2500\u2500\u25ba stage \u2500\u2500\u25ba unwind\n\nAfter\n  target served, 10k batch takes > 30s\n    stage: lowest validated block still falling \u2500\u2500\u25ba keep target \u2500\u2500\u25ba batch arrives\n  target moved while results were queued\n    old channel dropped with [DetachedHead(old)] \u2500\u2500\u25ba stage sees only new target results\n```\n\n",
+   "commit": "bf41f744783ef43ff1e1130a10ef4bce63e619f7",
+   "id": "reth-29025",
+   "issues": [],
+   "pr": 29025,
+   "repo": "reth",
+   "title": "fix(stages): only retarget unserved header targets",
+   "truth": [
+    {
+     "file": "crates/net/downloaders/src/headers/task.rs",
+     "kind": "enum",
+     "name": "DownloaderUpdates",
+     "op": "~"
+    },
+    {
+     "file": "crates/net/downloaders/src/headers/task.rs",
+     "kind": "fn",
+     "name": "<SpawnedDownloaderasFuture>::poll",
+     "op": "~"
+    },
+    {
+     "file": "crates/net/downloaders/src/headers/task.rs",
+     "kind": "fn",
+     "name": "<TaskDownloaderasHeaderDownloader>::update_sync_gap",
+     "op": "~"
+    },
+    {
+     "file": "crates/net/downloaders/src/headers/task.rs",
+     "kind": "fn",
+     "name": "<TaskDownloaderasHeaderDownloader>::update_sync_target",
+     "op": "~"
+    },
+    {
+     "file": "crates/net/downloaders/src/headers/task.rs",
+     "kind": "fn",
+     "name": "TaskDownloader::spawn_with",
+     "op": "~"
+    },
+    {
+     "file": "crates/net/downloaders/src/headers/task.rs",
+     "kind": "struct",
+     "name": "SpawnedDownloader",
+     "op": "~"
+    },
+    {
+     "file": "crates/net/downloaders/src/headers/task.rs",
+     "kind": "struct",
+     "name": "TaskDownloader",
+     "op": "~"
+    },
+    {
+     "file": "crates/net/downloaders/src/headers/task.rs",
+     "kind": "type",
+     "name": "<TaskDownloaderasStream>::Item",
+     "op": "~"
+    },
+    {
+     "file": "crates/stages/stages/src/stages/headers.rs",
+     "kind": "fn",
+     "name": "<HeaderStageasStage>::poll_execute_ready",
+     "op": "~"
+    },
+    {
+     "file": "crates/stages/stages/src/stages/headers.rs",
+     "kind": "fn",
+     "name": "HeaderStage::new",
+     "op": "~"
+    },
+    {
+     "file": "crates/stages/stages/src/stages/headers.rs",
+     "kind": "fn",
+     "name": "HeaderStage::poll_stall",
+     "op": "~"
+    },
+    {
+     "file": "crates/stages/stages/src/stages/headers.rs",
+     "kind": "fn",
+     "name": "HeaderStage::reset_stall",
+     "op": "~"
+    },
+    {
+     "file": "crates/stages/stages/src/stages/headers.rs",
+     "kind": "struct",
+     "name": "HeaderStage",
+     "op": "~"
+    }
+   ]
+  },
+  {
+   "added": [
+    {
+     "file": "crates/cli/commands/src/download/manifest.rs",
+     "kind": "fn",
+     "name": "ArchiveSet::for_distance"
+    },
+    {
+     "file": "crates/cli/commands/src/download/manifest.rs",
+     "kind": "fn",
+     "name": "transaction_jar"
+    }
+   ],
+   "base": "d05a498b9f2bf2a92e5577e922ff3d7fcf6e428b",
+   "body": "After #28714, a snapshot repackaged from a pruned node lists its retained transaction archives explicitly. On main, asking `reth download` for the last block fetches every archive in that list.\n\n- Honor `--with-txs-distance` and `--with-txs-since` by matching the requested blocks against the ranges in transaction jar filenames. Restore each overlapping jar in full, including its data, configuration and offsets.\n- For mixed archives, download each archive that contains a selected file and extract only the selected members. A tip jar split across two archives pulls in both, while older jar members bundled alongside it stay off disk. For a range request, skip files directly under `static_files/` whose names do not identify a transaction jar range. If those are the only files in an archive, skip the download.\n- Use the same selection for the download plan and its estimates. Count the full compressed size of each archive fetched and only the selected files toward the estimated output size.\n- Exercise both flags on a repackaged snapshot at height 24. Requesting blocks 21\u201324 or just block 24 restores the 20\u201329 jar and leaves the Bodies prune checkpoint at block 19.\n\n### Restore benchmark\n\nThe pruned fixture retains blocks 10\u2013194 in 19 transaction archives. With one jar per archive, either partial request transfers 97.3% fewer transaction bytes. The last two rows move an offsets file between archives to exercise mixed and split jars.\n\n| Restore scenario | Tx archives fetched | Tx jars restored | Tx data downloaded (MiB) | Total restore time (s) |\n| --- | ---: | ---: | ---: | ---: |\n| Pruned, last block | 19 \u2192 1 | 19 \u2192 1 | 11.59 \u2192 0.31 | 0.982 \u2192 0.702 |\n| Pruned, blocks 191\u2013194 | 19 \u2192 1 | 19 \u2192 1 | 11.59 \u2192 0.31 | 0.954 \u2192 0.751 |\n| Pruned, all transactions | 19 \u2192 19 | 19 \u2192 19 | 11.59 \u2192 11.59 | 0.957 \u2192 0.918 |\n| Chunked, last block | 1 \u2192 1 | 1 \u2192 1 | 0.31 \u2192 0.31 | 0.732 \u2192 0.701 |\n| Pruned, older `.off` in tip archive, last block | 19 \u2192 1 | 19 \u2192 1 | 11.59 \u2192 0.31 | 0.882 \u2192 0.762 |\n| Pruned, tip `.off` in older archive, last block | 19 \u2192 2 | 19 \u2192 1 | 11.59 \u2192 0.94 | 0.922 \u2192 0.778 |\n\nEach cell shows main (`5c8bdf2a08`) \u2192 this PR (`f34b8ad6ac`). Both release builds restored the same fixtures over loopback HTTP on an Apple M4, using a fresh data directory and one concurrent download. Times are whole-command medians from seven paired runs per scenario on a host with concurrent build activity.\n",
+   "commit": "c6ffbab835ba991a5c47ebab043c15045e20d844",
+   "id": "reth-29169",
+   "issues": [],
+   "pr": 29169,
+   "repo": "reth",
+   "title": "fix(download): honor transaction archive ranges",
+   "truth": [
+    {
+     "file": "crates/cli/commands/src/download/manifest.rs",
+     "kind": "fn",
+     "name": "SnapshotManifest::archive_urls_for_distance",
+     "op": "~"
+    },
+    {
+     "file": "crates/cli/commands/src/download/manifest.rs",
+     "kind": "fn",
+     "name": "SnapshotManifest::chunks_for_distance",
+     "op": "~"
+    },
+    {
+     "file": "crates/cli/commands/src/download/manifest.rs",
+     "kind": "fn",
+     "name": "SnapshotManifest::output_size_for_distance",
+     "op": "~"
+    },
+    {
+     "file": "crates/cli/commands/src/download/manifest.rs",
+     "kind": "fn",
+     "name": "SnapshotManifest::size_for_distance",
+     "op": "~"
+    },
+    {
+     "file": "crates/cli/commands/src/download/manifest.rs",
+     "kind": "fn",
+     "name": "SnapshotManifest::snapshot_archives_for_distance",
+     "op": "~"
+    },
+    {
+     "file": "crates/cli/commands/src/download/planning.rs",
+     "kind": "fn",
+     "name": "PlannedDownloads::transaction_jars",
+     "op": "~"
+    }
+   ]
+  },
+  {
+   "added": [
+    {
+     "file": "crates/net/ecies/src/codec.rs",
+     "kind": "fn",
+     "name": "ECIESCodec::set_max_frame_size"
+    },
+    {
+     "file": "crates/net/ecies/src/stream.rs",
+     "kind": "fn",
+     "name": "ECIESStream::set_max_frame_size"
+    },
+    {
+     "file": "crates/net/eth-wire/src/p2pstream.rs",
+     "kind": "fn",
+     "name": "max_frame_size_for_payload"
+    }
+   ],
+   "base": "3d9dbaec229181bfdab760b527f6ca59f7e2e19a",
+   "body": "## Summary\n\nAn ECIES stream buffers any incoming frame its 3-byte size field can describe, up to 16 MiB, whatever `p2p_max_payload_size` is set to. Sessions now cap frames at the worst-case snappy size of a payload of that limit and reject larger ones at the frame header, before buffering the body. The default limit is unchanged. Below about 13.7 MiB, an oversized frame now fails with ECIES `FrameTooLarge` instead of `MessageTooBig`; both back the peer off with `BackoffKind::Medium`. Split out of #28865.",
+   "commit": "d05a498b9f2bf2a92e5577e922ff3d7fcf6e428b",
+   "id": "reth-28940",
+   "issues": [],
+   "pr": 28940,
+   "repo": "reth",
+   "title": "feat(net): bound RLPx frames by p2p payload size",
+   "truth": [
+    {
+     "file": "crates/net/ecies/src/codec.rs",
+     "kind": "fn",
+     "name": "<ECIESCodecasDecoder>::decode",
+     "op": "~"
+    },
+    {
+     "file": "crates/net/ecies/src/codec.rs",
+     "kind": "fn",
+     "name": "<ECIESCodecasEncoder>::encode",
+     "op": "~"
+    },
+    {
+     "file": "crates/net/ecies/src/codec.rs",
+     "kind": "fn",
+     "name": "ECIESCodec::new_client",
+     "op": "~"
+    },
+    {
+     "file": "crates/net/ecies/src/codec.rs",
+     "kind": "fn",
+     "name": "ECIESCodec::new_server",
+     "op": "~"
+    },
+    {
+     "file": "crates/net/ecies/src/codec.rs",
+     "kind": "struct",
+     "name": "ECIESCodec",
+     "op": "~"
+    },
+    {
+     "file": "crates/net/network/src/session/mod.rs",
+     "kind": "fn",
+     "name": "SessionManager::try_disconnect_incoming_connection",
+     "op": "~"
+    },
+    {
+     "file": "crates/net/network/src/session/mod.rs",
+     "kind": "fn",
+     "name": "authenticate",
+     "op": "~"
+    },
+    {
+     "file": "crates/net/network/src/session/mod.rs",
+     "kind": "fn",
+     "name": "get_ecies_stream",
+     "op": "~"
+    }
+   ]
+  },
+  {
+   "added": [
+    {
+     "file": "crates/cli/commands/src/db/migrate_v2.rs",
+     "kind": "fn",
+     "name": "Command::sender_recovery_checkpoint"
+    }
+   ],
+   "base": "b3ba1ad332c93846704fbe9d970fae3b1d3a6d2a",
+   "body": "## Summary\n\n`reth db` migrate-v2 clears several MDBX tables in their own committed transactions, then reads `BlockBodyIndices` to rebuild the sender-recovery checkpoint. If that read fails (`no block body indices found`), the checkpoint reset rolls back and the deletes do not. The tables stay empty under the old checkpoint.\n\nThe body-index read now happens before any delete, same as the checkpoint reads added in #29168. `BlockBodyIndices` is not one of the cleared tables, so the success-path checkpoint is unchanged: genesis when the first index is genesis, otherwise one block before the first body.\n\n## Test\n\n```\ncargo +1.100.0 test -p reth-cli-commands --lib db::migrate_v2::tests::clear_reads_sender_checkpoint_before_clearing_tables -- --exact\n```\n\n```\ntest db::migrate_v2::tests::clear_reads_sender_checkpoint_before_clearing_tables ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 263 filtered out; finished in 1.71s\n```\n\nThe test deletes the body-index row, expects that error, and expects `TransactionSenders` to still have its one row and the previous sender checkpoint to stay in place. The crate's other migrate_v2 tests were included in a 264-test lib run that passed before this commit.\n\nMade with [Cursor](https://cursor.com)",
+   "commit": "3d9dbaec229181bfdab760b527f6ca59f7e2e19a",
+   "id": "reth-29175",
+   "issues": [],
+   "pr": 29175,
+   "repo": "reth",
+   "title": "fix(cli): read body indices before clearing migrated tables",
+   "truth": [
+    {
+     "file": "crates/cli/commands/src/db/migrate_v2.rs",
+     "kind": "fn",
+     "name": "Command::clear_migrated_and_recomputable_tables",
+     "op": "~"
+    },
+    {
+     "file": "crates/cli/commands/src/db/migrate_v2.rs",
+     "kind": "fn",
+     "name": "Command::execute",
+     "op": "~"
+    }
+   ]
+  },
+  {
+   "added": [
+    {
+     "file": "crates/net/eth-wire/src/ethstream.rs",
+     "kind": "const",
+     "name": "RESPONSE_MEMORY_BUDGET_MULTIPLIER"
+    },
+    {
+     "file": "crates/net/eth-wire/src/ethstream.rs",
+     "kind": "fn",
+     "name": "nested_items_exceed_budget"
+    }
+   ],
+   "base": "9ee68a54ed99d038371f9b4bb96165e9e6b9f445",
+   "body": "The response check before decoding only limited the number of bodies or receipt lists, not the transactions or receipts inside each one, so a 10 MiB `BlockBodies` or `Receipts` response could decode to hundreds of MiB. `EthStreamInner` now counts those nested items from their RLP headers and rejects the response when their inline size would exceed 5\u00d7 the max message size, which still admits full-size responses of the smallest valid transactions.\n\nCloses OSS-1755\n",
+   "commit": "b3ba1ad332c93846704fbe9d970fae3b1d3a6d2a",
+   "id": "reth-29177",
+   "issues": [],
+   "pr": 29177,
+   "repo": "reth",
+   "title": "fix(net): bound nested items in eth responses",
+   "truth": [
+    {
+     "file": "crates/net/eth-wire/src/errors/eth.rs",
+     "kind": "enum",
+     "name": "EthStreamError",
+     "op": "~"
+    },
+    {
+     "file": "crates/net/eth-wire/src/errors/eth.rs",
+     "kind": "fn",
+     "name": "EthStreamError::is_protocol_breach",
+     "op": "~"
+    },
+    {
+     "file": "crates/net/eth-wire/src/ethstream.rs",
+     "kind": "fn",
+     "name": "EthStreamInner::take_pending_response",
+     "op": "~"
+    },
+    {
+     "file": "crates/net/eth-wire/src/ethstream.rs",
+     "kind": "fn",
+     "name": "response_exceeds_items",
+     "op": "~"
+    }
+   ]
+  },
+  {
+   "added": [
+    {
+     "file": "crates/rpc/rpc/src/eth/pubsub.rs",
+     "kind": "const",
+     "name": "MAX_SUBSCRIPTION_TRANSACTION_HASHES"
+    }
+   ],
+   "base": "6a6585f47181d9b17d89cebe752c00069c0860cf",
+   "body": "A `transactionReceipts` subscription keeps its transaction hash filter for its lifetime and checks it against every transaction of each new block. This limits the filter to 1,000 hashes, matching the default limit on log filter values, and rejects larger filters with invalid params.\n\nCloses OSS-1753\n",
+   "commit": "9ee68a54ed99d038371f9b4bb96165e9e6b9f445",
+   "id": "reth-29149",
+   "issues": [],
+   "pr": 29149,
+   "repo": "reth",
+   "title": "fix(rpc): cap transactionReceipts filter hashes",
+   "truth": [
+    {
+     "file": "crates/rpc/rpc-eth-api/src/helpers/subscriptions.rs",
+     "kind": "fn",
+     "name": "EthSubscriptions::transaction_receipts_stream",
+     "op": "~"
+    },
+    {
+     "file": "crates/rpc/rpc/src/eth/pubsub.rs",
+     "kind": "fn",
+     "name": "Subscription::from_params",
+     "op": "~"
+    }
+   ]
+  },
+  {
+   "added": [],
+   "base": "8cffcfb68d2297386207b37ec500db3edca59639",
+   "body": "## Why\n\nBefore: `txpool_inspect` and `txpool_content` are async methods. Each one converts every transaction in the pending and queued subpools and serializes the result on an async RPC worker, so one call holds that worker for time that scales with the pool size, up to the pool limits.\n\nAfter: both methods run on the blocking pool, as `eth_pendingTransactions` does since #29129.\n\n## Change\n\n- `txpool_inspect` and `txpool_content` are `blocking` methods, so the trait methods are no longer `async`.\n- `txpool_contentFrom` and `txpool_status` stay async: the first reads only one sender's transactions and the second reads two counters.\n- A test checks that both methods are registered as blocking and that their responses equal the direct handler results.\n\n## Downstream\n\nImplementors of `TxPoolApiServer` change `txpool_inspect` and `txpool_content` from `async fn` to `fn`. The responses do not change.\n",
+   "commit": "6a6585f47181d9b17d89cebe752c00069c0860cf",
+   "id": "reth-29173",
+   "issues": [],
+   "pr": 29173,
+   "repo": "reth",
+   "title": "fix(rpc): run txpool_inspect and txpool_content blocking",
+   "truth": [
+    {
+     "file": "crates/rpc/rpc-api/src/txpool.rs",
+     "kind": "fn",
+     "name": "TxPoolApi::txpool_content",
+     "op": "~"
+    },
+    {
+     "file": "crates/rpc/rpc-api/src/txpool.rs",
+     "kind": "fn",
+     "name": "TxPoolApi::txpool_inspect",
+     "op": "~"
+    },
+    {
+     "file": "crates/rpc/rpc/src/txpool.rs",
+     "kind": "fn",
+     "name": "<TxPoolApiasTxPoolApiServer>::txpool_content",
+     "op": "~"
+    },
+    {
+     "file": "crates/rpc/rpc/src/txpool.rs",
+     "kind": "fn",
+     "name": "<TxPoolApiasTxPoolApiServer>::txpool_inspect",
+     "op": "~"
+    }
+   ]
+  },
+  {
+   "added": [
+    {
+     "file": "crates/concurrency/src/sync/thread.rs",
+     "kind": "fn",
+     "name": "current_simulated_id"
+    },
+    {
+     "file": "crates/storage/libmdbx-rs/mdbx-sys/src/lib.rs",
+     "kind": "fn",
+     "name": "reth_mdbx_thread_id"
+    },
+    {
+     "file": "crates/storage/libmdbx-rs/mdbx-sys/src/lib.rs",
+     "kind": "fn",
+     "name": "reth_mdbx_wait_for_mutex"
+    },
+    {
+     "file": "crates/storage/libmdbx-rs/src/txn_manager.rs",
+     "kind": "enum",
+     "name": "read_transactions::MonitorMessage"
+    },
+    {
+     "file": "crates/storage/libmdbx-rs/src/txn_manager.rs",
+     "kind": "fn",
+     "name": "read_transactions::ReadTransactions::notify_changed"
+    }
+   ],
+   "base": "f0079a7d2f8d5f95b2e1c77626d1eba2f7e0deca",
+   "body": "Use selected concurrency primitives throughout the MDBX wrapper and connect native thread identity and contended lock waits to the selected execution backend. Wake the read-transaction monitor on registry changes and shutdown, and expire readers at their deadline.",
+   "commit": "1dbe28b8d186a135b22d35b13dd6fab91553177a",
+   "id": "reth-28898",
+   "issues": [],
+   "pr": 28898,
+   "repo": "reth",
+   "title": "fix(db): use selected concurrency primitives in MDBX",
+   "truth": [
+    {
+     "file": "crates/concurrency/src/sync/deterministic.rs",
+     "kind": "fn",
+     "name": "is_running",
+     "op": "~"
+    },
+    {
+     "file": "crates/storage/db-api/src/database.rs",
+     "kind": "fn",
+     "name": "<DBasReaderTxnTracker>::wait_for_pre_commit_readers",
+     "op": "~"
+    },
+    {
+     "file": "crates/storage/libmdbx-rs/mdbx-sys/build.rs",
+     "kind": "fn",
+     "name": "generate_bindings",
+     "op": "~"
+    },
+    {
+     "file": "crates/storage/libmdbx-rs/mdbx-sys/build.rs",
+     "kind": "fn",
+     "name": "main",
+     "op": "~"
+    },
+    {
+     "file": "crates/storage/libmdbx-rs/src/txn_manager.rs",
+     "kind": "fn",
+     "name": "TxnManager::start_message_listener",
+     "op": "~"
+    },
+    {
+     "file": "crates/storage/libmdbx-rs/src/txn_manager.rs",
+     "kind": "fn",
+     "name": "read_transactions::<ReadTransactionMonitorasDrop>::drop",
+     "op": "~"
+    },
+    {
+     "file": "crates/storage/libmdbx-rs/src/txn_manager.rs",
+     "kind": "fn",
+     "name": "read_transactions::ReadTransactions::add_active",
+     "op": "~"
+    },
+    {
+     "file": "crates/storage/libmdbx-rs/src/txn_manager.rs",
+     "kind": "fn",
+     "name": "read_transactions::ReadTransactions::remove_active",
+     "op": "~"
+    },
+    {
+     "file": "crates/storage/libmdbx-rs/src/txn_manager.rs",
+     "kind": "fn",
+     "name": "read_transactions::ReadTransactions::start_monitor",
+     "op": "~"
+    },
+    {
+     "file": "crates/storage/libmdbx-rs/src/txn_manager.rs",
+     "kind": "fn",
+     "name": "read_transactions::TxnManager::new_with_max_read_transaction_duration",
+     "op": "~"
+    },
+    {
+     "file": "crates/storage/libmdbx-rs/src/txn_manager.rs",
+     "kind": "struct",
+     "name": "read_transactions::ReadTransactionMonitor",
+     "op": "~"
+    },
+    {
+     "file": "crates/storage/libmdbx-rs/src/txn_manager.rs",
+     "kind": "struct",
+     "name": "read_transactions::ReadTransactions",
+     "op": "~"
+    },
+    {
+     "file": "crates/storage/libmdbx-rs/src/txn_manager.rs",
+     "kind": "fn",
+     "name": "read_transactions::ReadTransactions::new",
+     "op": "-"
+    }
+   ]
+  },
+  {
+   "added": [],
+   "base": "8258f91555bf2fb1455bf05913a2a99096303547",
+   "body": "An interrupted static-file append can prevent operators from reading stage checkpoints, prune checkpoints, and storage settings stored in MDBX. Open the three `get` commands with read-only access that skips the static-file consistency check so operators can inspect these values before repair.\n\nThe CLI regression exercises all three queries on v1 and v2 with an extra byte beyond the last committed header offset. It verifies the execution checkpoint, a stored receipts prune checkpoint, the selected storage layout, and the header file length after the queries.\n\nSplit from #29137.\n",
+   "commit": "59bd823b3fa06daa596670e847e84982349e3413",
+   "id": "reth-29168",
+   "issues": [],
+   "pr": 29168,
+   "repo": "reth",
+   "title": "fix(cli): read checkpoints and settings before repair",
+   "truth": [
+    {
+     "file": "crates/cli/commands/src/db/prune_checkpoints.rs",
+     "kind": "fn",
+     "name": "Command::access_rights",
+     "op": "~"
+    },
+    {
+     "file": "crates/cli/commands/src/db/settings.rs",
+     "kind": "fn",
+     "name": "Command::access_rights",
+     "op": "~"
+    },
+    {
+     "file": "crates/cli/commands/src/db/stage_checkpoints.rs",
+     "kind": "fn",
+     "name": "Command::access_rights",
+     "op": "~"
+    }
+   ]
+  },
+  {
+   "added": [],
+   "base": "0d6ab04760d2f282f9b262d06582f852705d2af0",
+   "body": "On `eth` + `snap/2` sessions, snap frames were checked against `eth_max_message_size` only after `P2PStream` had decompressed them, while `eth` frames are already checked from their snappy header. `EthSnapStream::handshake` now registers the same ingress limit for `snap/2`, so both protocols are checked before decompressing. `poll_next` maps the resulting error back to `MessageTooBig`, so oversized snap frames are handled as before.\n\nCloses OSS-1757\n",
+   "commit": "8258f91555bf2fb1455bf05913a2a99096303547",
+   "id": "reth-29153",
+   "issues": [],
+   "pr": 29153,
+   "repo": "reth",
+   "title": "fix(eth-wire): check snap/2 frame size before decompressing",
+   "truth": [
+    {
+     "file": "crates/net/eth-wire/src/eth_snap.rs",
+     "kind": "fn",
+     "name": "<EthSnapStreamasStream>::poll_next",
+     "op": "~"
+    },
+    {
+     "file": "crates/net/eth-wire/src/eth_snap.rs",
+     "kind": "fn",
+     "name": "EthSnapStream::handshake",
+     "op": "~"
+    },
+    {
+     "file": "crates/net/eth-wire/src/eth_snap.rs",
+     "kind": "fn",
+     "name": "eth_snap_layout",
+     "op": "~"
+    }
+   ]
+  },
+  {
+   "added": [],
+   "base": "1522e791992b3e3d936a104fe1edbc59ac91e917",
+   "body": "The pending pool import byte limit charged each transaction its encoded length, but decoded access and authorization lists take 4 to 10 times more memory while they wait for validation. Imports are now charged `PoolTransaction::admission_size` and broadcasts are truncated by in-memory size to match. The `pending_pool_imports_bytes` gauge now reports in-memory bytes. Closes OSS-1748\n",
+   "commit": "755aafb91afeba659d0774b499a61d970844c34b",
+   "id": "reth-29140",
+   "issues": [],
+   "pr": 29140,
+   "repo": "reth",
+   "title": "fix(net): count pool imports by in-memory size",
+   "truth": [
+    {
+     "file": "crates/net/network/src/transactions/mod.rs",
+     "kind": "fn",
+     "name": "TransactionsManager::import_recovered_transactions",
+     "op": "~"
+    },
+    {
+     "file": "crates/net/network/src/transactions/mod.rs",
+     "kind": "fn",
+     "name": "TransactionsManager::import_transactions",
+     "op": "~"
+    }
+   ]
+  },
+  {
+   "added": [
+    {
+     "file": "crates/evm/evm/src/precompile_cache.rs",
+     "kind": "const",
+     "name": "<PrecompileCacheConfigasfixed_cache::CacheConfig>::STATS"
+    },
+    {
+     "file": "crates/evm/evm/src/precompile_cache.rs",
+     "kind": "const",
+     "name": "LARGE_CACHE_ENTRIES"
+    },
+    {
+     "file": "crates/evm/evm/src/precompile_cache.rs",
+     "kind": "const",
+     "name": "SMALL_CACHE_ENTRIES"
+    },
+    {
+     "file": "crates/evm/evm/src/precompile_cache.rs",
+     "kind": "const",
+     "name": "SMALL_INPUT_SIZE"
+    },
+    {
+     "file": "crates/evm/evm/src/precompile_cache.rs",
+     "kind": "fn",
+     "name": "PrecompileCache::table"
+    },
+    {
+     "file": "crates/evm/evm/src/precompile_cache.rs",
+     "kind": "struct",
+     "name": "PrecompileCacheConfig"
+    },
+    {
+     "file": "crates/evm/evm/src/precompile_cache.rs",
+     "kind": "type",
+     "name": "PrecompileCacheTable"
+    }
+   ],
+   "base": "847817daba9b413588a65c7feadde4e68df5f295",
+   "body": "moka's eviction bookkeeping was 2.5% of block execution's CPU in a profile. Each precompile's cache is now two fixed-size tables probed without locks, where a new entry replaces the one it collides with: 32,768 entries for inputs of up to 128 B (ecrecover, BN254 add and mul, short hashes) and 1,024 for inputs of up to 2 KiB. This removes the `moka` dependency and the cache size gauge.\n\nMicrobench (128 B inputs, one thread): a hit takes 27 ns instead of 112 ns and an insert into a full cache 33 ns instead of 670 ns. Under 8 threads doing get-then-insert, throughput is 101 M ops/s against moka's 14 M. A single 8,192-entry table lost hot entries to collisions under churn (75% hot hit rate against moka's 99.7% for a 4,000-key hot set); the 32,768-entry table for small inputs keeps 93%.\n\nMemory: the cache is bounded by entries instead of bytes. moka held up to 1 MiB of inputs and outputs per precompile. Full tables hold at most about 12 MiB for small inputs and 4 MiB for large ones, measured with outputs as large as their inputs. Untouched slots stay unbacked zeroed pages.\n",
+   "commit": "6c0cbf1a1a34620d0c0f0bf110f2c209780a759b",
+   "id": "reth-28339",
+   "issues": [],
+   "pr": 28339,
+   "repo": "reth",
+   "title": "perf(evm): replace moka in the precompile cache",
+   "truth": [
+    {
+     "file": "crates/evm/evm/src/precompile_cache.rs",
+     "kind": "fn",
+     "name": "<CachedPrecompileProviderasPrecompileProvider>::execute",
+     "op": "~"
+    },
+    {
+     "file": "crates/evm/evm/src/precompile_cache.rs",
+     "kind": "fn",
+     "name": "<PrecompileCacheasDefault>::default",
+     "op": "~"
+    },
+    {
+     "file": "crates/evm/evm/src/precompile_cache.rs",
+     "kind": "fn",
+     "name": "PrecompileCache::get",
+     "op": "~"
+    },
+    {
+     "file": "crates/evm/evm/src/precompile_cache.rs",
+     "kind": "fn",
+     "name": "PrecompileCache::insert",
+     "op": "~"
+    },
+    {
+     "file": "crates/evm/evm/src/precompile_cache.rs",
+     "kind": "struct",
+     "name": "CachedPrecompileMetrics",
+     "op": "~"
+    },
+    {
+     "file": "crates/evm/evm/src/precompile_cache.rs",
+     "kind": "struct",
+     "name": "PrecompileCache",
+     "op": "~"
+    },
+    {
+     "file": "crates/evm/evm/src/precompile_cache.rs",
+     "kind": "const",
+     "name": "MAX_CACHE_SIZE",
+     "op": "-"
+    }
+   ]
+  },
+  {
+   "added": [
+    {
+     "file": "crates/net/network-api/src/custody.rs",
+     "kind": "const",
+     "name": "CELL_CUSTODY_LATCHED"
+    },
+    {
+     "file": "crates/net/network-api/src/custody.rs",
+     "kind": "fn",
+     "name": "CellCustody::latch_full"
+    }
+   ],
+   "base": "ee5d99130a8b98ec941f5dddb3f3d983ee0a1c4c",
+   "body": "A node the CL asks to build a payload now fetches every eth/72 blob tx in full from then on, as EIP-8070's eager mode asks for builders. \r\n\r\nThe first `forkchoiceUpdated` with valid payload attributes sets the network's custody to every column, later CL custody updates don't undo it, and #29076 completes samples already in the pool.\r\n\r\nCloses OSS-1741\r\n",
+   "commit": "847817daba9b413588a65c7feadde4e68df5f295",
+   "id": "reth-29138",
+   "issues": [],
+   "pr": 29138,
+   "repo": "reth",
+   "title": "feat(engine): fetch blobs in full once asked to build",
+   "truth": [
+    {
+     "file": "crates/net/network-api/src/custody.rs",
+     "kind": "fn",
+     "name": "CellCustody::get",
+     "op": "~"
+    },
+    {
+     "file": "crates/net/network-api/src/custody.rs",
+     "kind": "fn",
+     "name": "CellCustody::set",
+     "op": "~"
+    },
+    {
+     "file": "crates/rpc/rpc-engine-api/src/engine_api.rs",
+     "kind": "fn",
+     "name": "EngineApi::validate_and_execute_forkchoice",
+     "op": "~"
+    }
+   ]
+  },
+  {
+   "added": [
+    {
+     "file": "crates/net/network/src/network.rs",
+     "kind": "fn",
+     "name": "NetworkHandle::ensure_subprotocols_allowed"
+    }
+   ],
+   "base": "8252e1fd7f22bd111d8af1391350c4b127b75e06",
+   "body": "Follows up #29116 as suggested in review: registering an RLPx subprotocol while built-in snap/2 is enabled now returns `NetworkError::SnapWithSubprotocols` instead of only logging. `NetworkProtocols::add_rlpx_sub_protocol` and `RethNetworkConfig::add_rlpx_sub_protocol` now return `Result`.",
+   "commit": "0f314d189cb0d3f6ca0f68e6085b13fe912697a3",
+   "id": "reth-29135",
+   "issues": [],
+   "pr": 29135,
+   "repo": "reth",
+   "title": "feat(net)!: return error from add_rlpx_sub_protocol",
+   "truth": [
+    {
+     "file": "crates/net/network/src/manager.rs",
+     "kind": "fn",
+     "name": "NetworkManager::add_rlpx_sub_protocol",
+     "op": "~"
+    },
+    {
+     "file": "crates/net/network/src/manager.rs",
+     "kind": "fn",
+     "name": "NetworkManager::new",
+     "op": "~"
+    },
+    {
+     "file": "crates/net/network/src/manager.rs",
+     "kind": "fn",
+     "name": "NetworkManager::on_handle_message",
+     "op": "~"
+    },
+    {
+     "file": "crates/net/network/src/network.rs",
+     "kind": "fn",
+     "name": "<NetworkHandleasNetworkProtocols>::add_rlpx_sub_protocol",
+     "op": "~"
+    },
+    {
+     "file": "crates/net/network/src/network.rs",
+     "kind": "fn",
+     "name": "NetworkHandle::new",
+     "op": "~"
+    },
+    {
+     "file": "crates/net/network/src/network.rs",
+     "kind": "fn",
+     "name": "NetworkProtocols::add_rlpx_sub_protocol",
+     "op": "~"
+    },
+    {
+     "file": "crates/net/network/src/network.rs",
+     "kind": "struct",
+     "name": "NetworkInner",
+     "op": "~"
+    },
+    {
+     "file": "crates/net/network/src/session/mod.rs",
+     "kind": "fn",
+     "name": "SessionManager::add_rlpx_sub_protocol",
+     "op": "~"
+    },
+    {
+     "file": "crates/node/core/src/cli/config.rs",
+     "kind": "fn",
+     "name": "<reth_network::NetworkManagerasRethNetworkConfig>::add_rlpx_sub_protocol",
+     "op": "~"
+    },
+    {
+     "file": "crates/node/core/src/cli/config.rs",
+     "kind": "fn",
+     "name": "RethNetworkConfig::add_rlpx_sub_protocol",
+     "op": "~"
+    }
+   ]
+  },
+  {
+   "added": [],
+   "base": "75d2cfdc9b03e054869a33e870c31df3bf9ca6c8",
+   "body": "`--rpc.evm-memory-limit` was only applied by `prepare_call_env`, so `mev_simBundle`, `eth_callBundle`, `eth_estimateGas`, `eth_simulateV1` and `trace_rawTransaction` used evm2's default limit instead of the configured one. Each now sets the configured limit on its EVM environment, matching `eth_call`. Replays of mined blocks and block building are unchanged. The new test checks all five methods with the default and a lowered limit.\n\nCloses OSS-1750\n",
+   "commit": "a3ed2a32ad6f535b15e429d41ef0db6ef327bd17",
+   "id": "reth-29124",
+   "issues": [],
+   "pr": 29124,
+   "repo": "reth",
+   "title": "fix(rpc): apply evm memory limit to all simulations",
+   "truth": [
+    {
+     "file": "crates/rpc/rpc-eth-api/src/helpers/call.rs",
+     "kind": "fn",
+     "name": "EthCall::simulate_v1",
+     "op": "~"
+    },
+    {
+     "file": "crates/rpc/rpc-eth-api/src/helpers/estimate.rs",
+     "kind": "fn",
+     "name": "EstimateCall::estimate_gas_with",
+     "op": "~"
+    },
+    {
+     "file": "crates/rpc/rpc/src/eth/bundle.rs",
+     "kind": "fn",
+     "name": "EthBundle::call_bundle",
+     "op": "~"
+    },
+    {
+     "file": "crates/rpc/rpc/src/eth/sim_bundle.rs",
+     "kind": "fn",
+     "name": "EthSimBundle::sim_bundle_inner",
+     "op": "~"
+    },
+    {
+     "file": "crates/rpc/rpc/src/trace.rs",
+     "kind": "fn",
+     "name": "TraceApi::trace_raw_transaction",
+     "op": "~"
+    }
+   ]
+  },
+  {
+   "added": [
+    {
+     "file": "crates/rpc/rpc-builder/src/cors.rs",
+     "kind": "enum",
+     "name": "OriginPolicy"
+    },
+    {
+     "file": "crates/rpc/rpc-builder/src/cors.rs",
+     "kind": "fn",
+     "name": "<OriginPolicyasValidateRequest>::validate"
+    },
+    {
+     "file": "crates/rpc/rpc-builder/src/cors.rs",
+     "kind": "fn",
+     "name": "OriginPolicy::into_cors_layer"
+    },
+    {
+     "file": "crates/rpc/rpc-builder/src/cors.rs",
+     "kind": "fn",
+     "name": "OriginPolicy::new"
+    },
+    {
+     "file": "crates/rpc/rpc-builder/src/cors.rs",
+     "kind": "type",
+     "name": "<OriginPolicyasValidateRequest>::ResponseBody"
+    }
+   ],
+   "base": "80484f6b0723a29bf34241a17800115422417e0f",
+   "body": "- When HTTP and WebSocket share a listener, Reth currently refuses to start if `--http.corsdomain` lists A, B and `--ws.origins` lists B, A. Both lists allow the same origins.\n- Parse each configured allowlist once, sort and deduplicate its origins, and compare the resulting policies at startup. HTTP CORS and WebSocket upgrades use those parsed policies directly. Different allowlists still produce a configuration error.\n- Extend the shared-listener tests to cover equivalent and conflicting lists, and verify HTTP response headers and WebSocket handshakes when both flags specify equivalent policies.",
+   "commit": "75d2cfdc9b03e054869a33e870c31df3bf9ca6c8",
+   "id": "reth-29133",
+   "issues": [],
+   "pr": 29133,
+   "repo": "reth",
+   "title": "fix(rpc): compare shared origins as sets",
+   "truth": [
+    {
+     "file": "crates/rpc/rpc-builder/src/cors.rs",
+     "kind": "enum",
+     "name": "WsOriginValidator",
+     "op": "-"
+    },
+    {
+     "file": "crates/rpc/rpc-builder/src/cors.rs",
+     "kind": "fn",
+     "name": "<WsOriginValidatorasValidateRequest>::validate",
+     "op": "-"
+    },
+    {
+     "file": "crates/rpc/rpc-builder/src/cors.rs",
+     "kind": "fn",
+     "name": "WsOriginValidator::new",
+     "op": "-"
+    },
+    {
+     "file": "crates/rpc/rpc-builder/src/cors.rs",
+     "kind": "fn",
+     "name": "create_cors_layer",
+     "op": "-"
+    },
+    {
+     "file": "crates/rpc/rpc-builder/src/cors.rs",
+     "kind": "fn",
+     "name": "parse_origins",
+     "op": "-"
+    },
+    {
+     "file": "crates/rpc/rpc-builder/src/cors.rs",
+     "kind": "type",
+     "name": "<WsOriginValidatorasValidateRequest>::ResponseBody",
+     "op": "-"
+    },
+    {
+     "file": "crates/rpc/rpc-builder/src/lib.rs",
+     "kind": "fn",
+     "name": "RpcServerConfig::start",
+     "op": "~"
+    },
+    {
+     "file": "crates/rpc/rpc-builder/src/lib.rs",
+     "kind": "fn",
+     "name": "RpcServerConfig::maybe_cors_layer",
+     "op": "-"
+    }
+   ]
+  },
+  {
+   "added": [
+    {
+     "file": "crates/transaction-pool/src/blobstore/disk.rs",
+     "kind": "fn",
+     "name": "DiskFileBlobStoreInner::index_versioned_hashes"
+    },
+    {
+     "file": "crates/transaction-pool/src/blobstore/disk.rs",
+     "kind": "fn",
+     "name": "DiskFileBlobStoreInner::unindex_deleted"
+    }
+   ],
+   "base": "c07eac81f05d87a0f2ba850483537754fbd2dd5c",
+   "body": "The blob store's versioned hash index kept only the newest transaction per blob, so deleting it hid a surviving transaction with the same blob from `engine_getBlobs` and `hasBlobs` once that sidecar left the cache.\n\nThe index now lists every transaction per blob, and `cleanup` drops the ones it deleted, so lookups still read one sidecar per blob.\n\nCloses OSS-1703\n",
+   "commit": "80484f6b0723a29bf34241a17800115422417e0f",
+   "id": "reth-29122",
+   "issues": [],
+   "pr": 29122,
+   "repo": "reth",
+   "title": "fix(txpool): keep shared blobs reachable after delete",
+   "truth": [
+    {
+     "file": "crates/transaction-pool/src/blobstore/disk.rs",
+     "kind": "fn",
+     "name": "<DiskFileBlobStoreasBlobStore>::cleanup",
+     "op": "~"
+    },
+    {
+     "file": "crates/transaction-pool/src/blobstore/disk.rs",
+     "kind": "fn",
+     "name": "<DiskFileBlobStoreasBlobStore>::get_by_versioned_hashes_v1",
+     "op": "~"
+    },
+    {
+     "file": "crates/transaction-pool/src/blobstore/disk.rs",
+     "kind": "fn",
+     "name": "<DiskFileBlobStoreasBlobStore>::has_versioned_hashes",
+     "op": "~"
+    },
+    {
+     "file": "crates/transaction-pool/src/blobstore/disk.rs",
+     "kind": "fn",
+     "name": "DiskFileBlobStore::get_by_versioned_hashes_cells_eip7594",
+     "op": "~"
+    },
+    {
+     "file": "crates/transaction-pool/src/blobstore/disk.rs",
+     "kind": "fn",
+     "name": "DiskFileBlobStore::get_by_versioned_hashes_eip7594",
+     "op": "~"
+    },
+    {
+     "file": "crates/transaction-pool/src/blobstore/disk.rs",
+     "kind": "fn",
+     "name": "DiskFileBlobStoreInner::insert_many",
+     "op": "~"
+    },
+    {
+     "file": "crates/transaction-pool/src/blobstore/disk.rs",
+     "kind": "fn",
+     "name": "DiskFileBlobStoreInner::insert_one",
+     "op": "~"
+    },
+    {
+     "file": "crates/transaction-pool/src/blobstore/disk.rs",
+     "kind": "fn",
+     "name": "DiskFileBlobStoreInner::write_one_encoded",
+     "op": "~"
+    },
+    {
+     "file": "crates/transaction-pool/src/blobstore/disk.rs",
+     "kind": "struct",
+     "name": "DiskFileBlobStoreInner",
+     "op": "~"
+    }
+   ]
+  },
+  {
+   "added": [],
+   "base": "300c795ae633a694cf4f51732f50c2da8924aee0",
+   "body": "Directory entries in a snapshot archive were unpacked by `tar`, which applies the entry's mode even to existing directories, so an archive host could make `db/` world-writable or unreadable. Directories are now created with `create_dir_all` and keep their permissions.\n\nFollow-up to #29049.",
+   "commit": "b0302d23720fd5a91cf8e795faafd08b264e6880",
+   "id": "reth-29114",
+   "issues": [],
+   "pr": 29114,
+   "repo": "reth",
+   "title": "fix(download): keep existing directory permissions",
+   "truth": [
+    {
+     "file": "crates/cli/commands/src/download/extract.rs",
+     "kind": "fn",
+     "name": "unpack_entry",
+     "op": "~"
+    },
+    {
+     "file": "crates/cli/commands/src/download/extract.rs",
+     "kind": "fn",
+     "name": "unpack_static_file",
+     "op": "~"
+    }
+   ]
+  },
+  {
+   "added": [
+    {
+     "file": "crates/net/network/src/protocol.rs",
+     "kind": "fn",
+     "name": "RlpxSubProtocols::is_empty"
+    }
+   ],
+   "base": "94cda3c9c353696cee0f924874681818088a494b",
+   "body": "Only the dedicated `eth` + `snap/2` stream serves `snap/2`. A session that also shares a custom RLPx subprotocol runs on the satellite multiplexer, which deliberately does not route `snap/2` (see #25752), so `snap/2` was negotiated there without being served and `supports_snap` stayed false.\n\nBuilt-in `snap/2` and other subprotocols are now mutually exclusive. `NetworkManager::new` fails with `NetworkError::SnapWithSubprotocols` when `--snap.v2` is combined with registered subprotocols or another advertised capability. A subprotocol registered at runtime while built-in `snap/2` is on is rejected with an error log, and `snap/2` keeps working. The satellite module, `EthSnapStream` and `authenticate_stream` document why `snap/2` stays off the satellite path.\n\nCloses OSS-1743\n",
+   "commit": "4eecfe26b8f5c5cd6b5f64f1d1d553fdfa6134df",
+   "id": "reth-29116",
+   "issues": [],
+   "pr": 29116,
+   "repo": "reth",
+   "title": "fix(net): reject built-in snap/2 with other subprotocols",
+   "truth": [
+    {
+     "file": "crates/net/network/src/error.rs",
+     "kind": "enum",
+     "name": "NetworkError",
+     "op": "~"
+    },
+    {
+     "file": "crates/net/network/src/manager.rs",
+     "kind": "fn",
+     "name": "NetworkManager::new",
+     "op": "~"
+    },
+    {
+     "file": "crates/net/network/src/session/mod.rs",
+     "kind": "fn",
+     "name": "SessionManager::add_rlpx_sub_protocol",
+     "op": "~"
+    }
+   ]
+  },
+  {
+   "added": [],
+   "base": "c25b9027119b6b25b603753c85cb81fc5fecc000",
+   "body": "Retain an extension's child branch only when its path matches a proof target. Root-only and divergent absence requests now keep the extension without its untargeted child branch. Remove the plural root-node helpers because root-only requests always return one node; callers use the singular APIs. Initialize sparse tries from a single root node and reveal descendants separately.\n\nRemove the temporary account/storage proof compatibility adapter from https://github.com/paradigmxyz/reth/pull/28743 so derived proofs use the same target selection.\n\nFollows https://github.com/paradigmxyz/reth/pull/28671.\n",
+   "commit": "44fad9229af4b073346cbca31e2be46197c678d2",
+   "id": "reth-28996",
+   "issues": [],
+   "pr": 28996,
+   "repo": "reth",
+   "title": "fix(trie): filter untargeted extension children",
+   "truth": [
+    {
+     "file": "crates/trie/common/src/proofs.rs",
+     "kind": "fn",
+     "name": "fill_proof_paths",
+     "op": "~"
+    },
+    {
+     "file": "crates/trie/common/src/proofs.rs",
+     "kind": "fn",
+     "name": "is_extension_child",
+     "op": "-"
+    },
+    {
+     "file": "crates/trie/sparse/src/arena/mod.rs",
+     "kind": "fn",
+     "name": "<ArenaParallelSparseTrieasSparseTrie>::set_root",
+     "op": "~"
+    },
+    {
+     "file": "crates/trie/sparse/src/traits.rs",
+     "kind": "fn",
+     "name": "SparseTrie::set_root",
+     "op": "~"
+    },
+    {
+     "file": "crates/trie/sparse/src/trie.rs",
+     "kind": "fn",
+     "name": "RevealableSparseTrie::reveal_root",
+     "op": "~"
+    },
+    {
+     "file": "crates/trie/sparse/src/trie.rs",
+     "kind": "fn",
+     "name": "RevealableSparseTrie::reveal_v2_proof_nodes",
+     "op": "~"
+    },
+    {
+     "file": "crates/trie/trie/src/proof_v2/calculator.rs",
+     "kind": "fn",
+     "name": "ProofCalculator::commit_child",
+     "op": "~"
+    },
+    {
+     "file": "crates/trie/trie/src/proof_v2/calculator.rs",
+     "kind": "fn",
+     "name": "ProofCalculator::commit_last_child",
+     "op": "~"
+    },
+    {
+     "file": "crates/trie/trie/src/proof_v2/calculator.rs",
+     "kind": "fn",
+     "name": "ProofCalculator::proof_subtrie",
+     "op": "~"
+    },
+    {
+     "file": "crates/trie/trie/src/proof_v2/calculator.rs",
+     "kind": "fn",
+     "name": "ProofCalculator::root_node",
+     "op": "~"
+    },
+    {
+     "file": "crates/trie/trie/src/proof_v2/calculator.rs",
+     "kind": "fn",
+     "name": "StorageProofCalculator::storage_root_node",
+     "op": "~"
+    },
+    {
+     "file": "crates/trie/trie/src/proof_v2/calculator.rs",
+     "kind": "fn",
+     "name": "ProofCalculator::root_nodes",
+     "op": "-"
+    },
+    {
+     "file": "crates/trie/trie/src/proof_v2/calculator.rs",
+     "kind": "fn",
+     "name": "StorageProofCalculator::storage_root_nodes",
+     "op": "-"
+    },
+    {
+     "file": "crates/trie/trie/src/proof_v2/multiproof_calculator.rs",
+     "kind": "fn",
+     "name": "MultiProofCalculator::multiproof",
+     "op": "~"
+    },
+    {
+     "file": "crates/trie/trie/src/witness.rs",
+     "kind": "fn",
+     "name": "TrieWitness::account_storage_root",
+     "op": "~"
+    }
+   ]
+  },
+  {
+   "added": [
+    {
+     "file": "crates/ethereum/consensus/src/lib.rs",
+     "kind": "fn",
+     "name": "<EthBeaconConsensusasConsensus>::is_transient_error"
+    }
+   ],
+   "base": "36ff6c993c9495289515596e13551a4379139105",
+   "body": "",
+   "commit": "05aed44a7b4e2a6c79f2adb9b19790af5d4dc082",
+   "id": "reth-28530",
+   "issues": [],
+   "pr": 28530,
+   "repo": "reth",
+   "title": "fix: unblock Hive ancestor and cold sync tests",
+   "truth": [
+    {
+     "file": "crates/engine/tree/src/tree/sync.rs",
+     "kind": "fn",
+     "name": "EngineApiTreeHandler::on_backfill_sync_finished",
+     "op": "~"
+    },
+    {
+     "file": "crates/net/p2p/src/full_block.rs",
+     "kind": "fn",
+     "name": "FetchFullBlockRangeFuture::on_headers_response",
+     "op": "~"
+    }
+   ]
+  },
+  {
+   "added": [],
+   "base": "47ede2115ed7458c87e088f01da0e5569716a0f7",
+   "body": "## Why\n\nBefore: `eth_callBundle` decodes every raw transaction and recovers its sender before it does anything else. This work runs on the async RPC worker, before the blocking-task permit, the simulation deadline and the gas limit check. A 15 MiB bundle keeps the worker for about 1.2 s, and the bundle gas limit rejects it only after that.\n\nAfter: the simulation loop decodes and recovers each transaction when it reaches it, on the blocking task. The deadline, the cancel check and the gas limit check now also bound this work. The same bundle is rejected at its first transaction.\n\n## Change\n\n`call_bundle` no longer calls `recover_raw_pooled_transactions` up front. The loop calls `recover_raw_pooled_transaction` for each transaction, after the cancel and deadline checks and before gas admission.\n\nThe blob gas check moves into the loop as a running sum, with the same limit and the same error. The limit is still read from the chain spec at the block timestamp, before the permit.\n\nThe error for some invalid bundles changes, because the checks now run in a different order:\n\n- A malformed transaction is reported when the loop reaches it. If an earlier transaction already fails the gas limit or the blob gas limit, that error is returned.\n- Errors from the block lookup and the state setup now come before transaction decode errors.\n\nNew tests:\n\n- `call_bundle_recovers_transactions_as_it_reaches_them`: the gas limit rejects the bundle before a malformed transaction later in the bundle is decoded.\n- `call_bundle_rejects_blob_gas_above_one_block`: the running sum gives the same error as before.\n\n### Results\n\nA temporary test (not in this PR) called `call_bundle` with 71,774 distinct signed EIP-1559 transactions, about 15 MiB as JSON hex, and a bundle `gasLimit` of 20,999, so the first transaction does not fit. It ran on a current-thread runtime with a second task that ticks every 1 ms, to show how long the call kept the worker. Release build, median of 3 alternating runs of 5 calls each.\n\n| | Before | After |\n|---|---|---|\n| Call time | 1170.0 ms | 0.61 ms |\n| Longest stall of the other task | 1171.0 ms | 2.84 ms |\n| Result | gas limit error | gas limit error |\n\n## Downstream\n\n`LoadTransaction::recover_raw_pooled_transactions` is removed. `eth_callBundle` was its only caller and now calls `recover_raw_pooled_transaction` for each transaction, so an override of the batch method would no longer run. Implementations that override it now fail to compile. Callers can map `recover_raw_pooled_transaction` over the transactions instead.\n\n`eth_callBundle` decodes transactions on the blocking task. The order of errors for some invalid bundles changes, as above.\n\n",
+   "commit": "dadb8c3d7f7522270760aca51a121f8c364625ce",
+   "id": "reth-29071",
+   "issues": [],
+   "pr": 29071,
+   "repo": "reth",
+   "title": "perf(rpc): recover eth_callBundle transactions as the loop reaches them",
+   "truth": [
+    {
+     "file": "crates/rpc/rpc-eth-api/src/helpers/transaction.rs",
+     "kind": "fn",
+     "name": "LoadTransaction::recover_raw_pooled_transactions",
+     "op": "-"
+    },
+    {
+     "file": "crates/rpc/rpc/src/eth/bundle.rs",
+     "kind": "fn",
+     "name": "EthBundle::call_bundle",
+     "op": "~"
+    }
+   ]
+  },
+  {
+   "added": [
+    {
+     "file": "crates/cli/commands/src/db/migrate_v2.rs",
+     "kind": "fn",
+     "name": "Command::write_v2_settings"
+    }
+   ],
+   "base": "f5cdcc7cdd5bd445d0f13092cf52b6a154c06859",
+   "body": "Addresses https://github.com/paradigmxyz/reth/pull/29107#discussion_r4853776553\n\n`migrate-v2` now clears `AccountsTrie`/`StoragesTrie` in the transaction that writes v2 settings, so an interrupted migration can't leave legacy trie keys that packed-key readers fail to decode.",
+   "commit": "47ede2115ed7458c87e088f01da0e5569716a0f7",
+   "id": "reth-29109",
+   "issues": [],
+   "pr": 29109,
+   "repo": "reth",
+   "title": "fix(cli): clear tries with v2 settings flip",
+   "truth": [
+    {
+     "file": "crates/cli/commands/src/db/migrate_v2.rs",
+     "kind": "fn",
+     "name": "Command::clear_migrated_and_recomputable_tables",
+     "op": "~"
+    },
+    {
+     "file": "crates/cli/commands/src/db/migrate_v2.rs",
+     "kind": "fn",
+     "name": "Command::execute",
+     "op": "~"
+    }
+   ]
+  },
+  {
+   "added": [],
+   "base": "41a8dba69d6188b41132e062fe633550175548b9",
+   "body": "`db checksum mdbx` and `db stats --checksum` picked `AccountsTrie` and `StoragesTrie` by name, so on a v2 database the trie key bounds and logged boundary keys used the legacy key encoding. Both now pick the table for the database's storage layout.\r\n",
+   "commit": "f5cdcc7cdd5bd445d0f13092cf52b6a154c06859",
+   "id": "reth-29107",
+   "issues": [],
+   "pr": 29107,
+   "repo": "reth",
+   "title": "fix(cli): checksum trie tables by storage layout",
+   "truth": [
+    {
+     "file": "crates/cli/commands/src/db/checksum/mod.rs",
+     "kind": "fn",
+     "name": "Command::execute",
+     "op": "~"
+    },
+    {
+     "file": "crates/cli/commands/src/db/stats.rs",
+     "kind": "fn",
+     "name": "Command::checksum_report",
+     "op": "~"
+    }
+   ]
+  },
+  {
+   "added": [],
+   "base": "2cfd9f4caa54dc6698572c8a3761ee1935cd32bc",
+   "body": "Pool transaction types that keep the default `blob_sidecar` hook never hold a sidecar, so every eth/72 body was rejected as invalid and the honest peer was reported. The fetcher now stops such fetches without reporting the peer.\n\nCloses OSS-1727",
+   "commit": "41a8dba69d6188b41132e062fe633550175548b9",
+   "id": "reth-29075",
+   "issues": [],
+   "pr": 29075,
+   "repo": "reth",
+   "title": "fix(net): don't penalize peers for unsupported bodies",
+   "truth": [
+    {
+     "file": "crates/net/network/src/transactions/blob/error.rs",
+     "kind": "enum",
+     "name": "StoreError",
+     "op": "~"
+    },
+    {
+     "file": "crates/net/network/src/transactions/blob/fetcher.rs",
+     "kind": "fn",
+     "name": "BlobFetcher::body",
+     "op": "~"
+    },
+    {
+     "file": "crates/net/network/src/transactions/blob/unverified.rs",
+     "kind": "fn",
+     "name": "UnverifiedBlobTx::body",
+     "op": "~"
+    }
+   ]
+  },
+  {
+   "added": [
+    {
+     "file": "crates/net/network/src/transactions/blob/fetcher.rs",
+     "kind": "fn",
+     "name": "BlobFetcher::update_metrics"
+    }
+   ],
+   "base": "c30ec573886b08727df11b71922bc3f89f12df8b",
+   "body": "Adds gauges for pending transactions, body bytes held and in-flight `GetCells` requests, plus counters for cell requests sent and those that got no reply. \r\n\r\nThey show whether the fetcher is backing up and how often peers time out. \r\n\r\nAlso adds an eth/72 blob fetcher row to the mempool dashboard.\r\n\r\nTaken from #27097.\r\n\r\nCloses OSS-1742",
+   "commit": "2cfd9f4caa54dc6698572c8a3761ee1935cd32bc",
+   "id": "reth-29108",
+   "issues": [],
+   "pr": 29108,
+   "repo": "reth",
+   "title": "feat(net): add eth/72 fetcher gauges and request counters",
+   "truth": [
+    {
+     "file": "crates/net/network/src/transactions/blob/fetcher.rs",
+     "kind": "fn",
+     "name": "BlobFetcher::poll",
+     "op": "~"
+    },
+    {
+     "file": "crates/net/network/src/transactions/blob/fetcher.rs",
+     "kind": "fn",
+     "name": "BlobFetcher::send_requests",
+     "op": "~"
+    },
+    {
+     "file": "crates/net/network/src/transactions/blob/fetcher.rs",
+     "kind": "struct",
+     "name": "BlobFetcherMetrics",
+     "op": "~"
+    },
+    {
+     "file": "crates/net/network/src/transactions/mod.rs",
+     "kind": "fn",
+     "name": "<TransactionsManagerasFuture>::poll",
+     "op": "~"
+    }
+   ]
+  },
+  {
+   "added": [],
+   "base": "0ba1d945021242ae981d47dc5ca7f3e1173e9953",
+   "body": "Reuse discv5\u2019s AES and CTR versions in `reth-ecies` and use the existing buffer API for the three-byte RLPx frame length. Use `hashlink` in DNS discovery while preserving how duplicate children are ordered. Removing two unused Alloy dependencies from `reth-network-api` also drops the Solidity proc macros from its standalone build.\n\nOn x86_64 Linux with default features, the node dependency graph shrinks from 793 to 787 unique package versions, `reth-network` from 435 to 417, and `reth-network-api` from 285 to 271.\n",
+   "commit": "c30ec573886b08727df11b71922bc3f89f12df8b",
+   "id": "reth-28991",
+   "issues": [],
+   "pr": 28991,
+   "repo": "reth",
+   "title": "refactor(net): trim networking dependencies",
+   "truth": [
+    {
+     "file": "crates/net/dns/src/sync.rs",
+     "kind": "struct",
+     "name": "SyncTree",
+     "op": "~"
+    },
+    {
+     "file": "crates/net/ecies/src/algorithm.rs",
+     "kind": "fn",
+     "name": "ECIES::read_header",
+     "op": "~"
+    },
+    {
+     "file": "crates/net/ecies/src/algorithm.rs",
+     "kind": "fn",
+     "name": "ECIES::write_header",
+     "op": "~"
+    },
+    {
+     "file": "crates/net/ecies/src/mac.rs",
+     "kind": "fn",
+     "name": "MAC::new",
+     "op": "~"
+    },
+    {
+     "file": "crates/net/ecies/src/mac.rs",
+     "kind": "fn",
+     "name": "MAC::update_body",
+     "op": "~"
+    },
+    {
+     "file": "crates/net/ecies/src/mac.rs",
+     "kind": "fn",
+     "name": "MAC::update_header",
+     "op": "~"
+    }
+   ]
+  },
+  {
+   "added": [
+    {
+     "file": "crates/rpc/rpc-eth-api/src/helpers/transaction.rs",
+     "kind": "fn",
+     "name": "EthTransactions::set_chain_id"
+    }
+   ],
+   "base": "57c38aa4151a7d72a7732687a8b1cce6509a9ea5",
+   "body": "- On chain 1337, omitting `chainId` from `eth_signTransaction` produced an EIP-1559 transaction signed for chain 1. The node then rejected its own signed transaction. For a legacy transfer, the same omission produced a signature that both 1337 and 1338 accepted.\n- Apply the chain ID check from `eth_sendTransaction` and `eth_fillTransaction` before signing. An omitted `chainId` now defaults to the node's chain. If the caller explicitly names a different chain, signing returns `-32602`. This extends the check introduced in #26782 to the standalone signing path.\n- The regression test decodes the signed bytes for both transaction types and covers missing, matching, and conflicting chain IDs. With the fix, both transfers mined on 1337 and the same bytes were rejected on 1338.\n",
+   "commit": "0ba1d945021242ae981d47dc5ca7f3e1173e9953",
+   "id": "reth-29104",
+   "issues": [],
+   "pr": 29104,
+   "repo": "reth",
+   "title": "fix(rpc): bind signed transactions to the node chain",
+   "truth": [
+    {
+     "file": "crates/rpc/rpc-eth-api/src/helpers/transaction.rs",
+     "kind": "fn",
+     "name": "EthTransactions::fill_transaction",
+     "op": "~"
+    },
+    {
+     "file": "crates/rpc/rpc-eth-api/src/helpers/transaction.rs",
+     "kind": "fn",
+     "name": "EthTransactions::send_transaction_request",
+     "op": "~"
+    },
+    {
+     "file": "crates/rpc/rpc-eth-api/src/helpers/transaction.rs",
+     "kind": "fn",
+     "name": "EthTransactions::sign_transaction",
+     "op": "~"
+    }
+   ]
+  },
+  {
+   "added": [
+    {
+     "file": "crates/storage/db-common/src/db_tool/mod.rs",
+     "kind": "fn",
+     "name": "DbTool::view_table"
+    }
+   ],
+   "base": "080cba02c4fdce7495466406db65850e8f28ca7d",
+   "body": "- On a freshly initialized Hoodi v2 database, `reth db list StoragesTrie --json` panics on the first row. Listing `AccountsTrie` can succeed with an incorrect path. Both tables keep the same MDBX names across layouts, so dispatching by name alone selects the legacy decoder for packed rows.\n- Share the layout-aware MDBX table selection already used by `db get` with `db list`. This selects the decoder once per command for both JSON and interactive output, including `--raw`.\n- Add a CLI regression test that initializes Hoodi under both layouts and compares the decoded listings for both trie tables. Also verified all 33 Hoodi trie rows per layout against `db get`, including raw values.\n",
+   "commit": "1f73fc4a5738243c7db62c65dc2901b523670ef6",
+   "id": "reth-29102",
+   "issues": [],
+   "pr": 29102,
+   "repo": "reth",
+   "title": "fix(cli): decode trie listings by storage layout",
+   "truth": [
+    {
+     "file": "crates/cli/commands/src/db/get.rs",
+     "kind": "fn",
+     "name": "Command::execute",
+     "op": "~"
+    },
+    {
+     "file": "crates/cli/commands/src/db/list.rs",
+     "kind": "fn",
+     "name": "Command::execute",
+     "op": "~"
+    }
+   ]
+  }
+ ]
+}
