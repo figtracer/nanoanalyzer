@@ -4,10 +4,10 @@
    "all": false,
    "changed": 2,
    "counters": {
-    "edges": 842,
+    "edges": 590,
     "names": 419,
-    "sites": 1182,
-    "tokens": 1492
+    "sites": 1106,
+    "tokens": 1416
    },
    "reached_certain": 13,
    "reached_possible": 151,
@@ -35,10 +35,10 @@
    "all": true,
    "changed": 147,
    "counters": {
-    "edges": 1644,
+    "edges": 638,
     "names": 625,
-    "sites": 2121,
-    "tokens": 2509
+    "sites": 2091,
+    "tokens": 2479
    },
    "reached_certain": 22,
    "reached_possible": 121,
@@ -49,10 +49,10 @@
    "all": false,
    "changed": 4,
    "counters": {
-    "edges": 1178,
+    "edges": 702,
     "names": 538,
-    "sites": 1656,
-    "tokens": 2036
+    "sites": 1508,
+    "tokens": 1888
    },
    "reached_certain": 14,
    "reached_possible": 217,
@@ -74,10 +74,10 @@
    "all": false,
    "changed": 1,
    "counters": {
-    "edges": 512,
+    "edges": 296,
     "names": 346,
-    "sites": 878,
-    "tokens": 1076
+    "sites": 870,
+    "tokens": 1068
    },
    "reached_certain": 7,
    "reached_possible": 111,
@@ -91,10 +91,10 @@
    "all": false,
    "changed": 1,
    "counters": {
-    "edges": 1180,
+    "edges": 702,
     "names": 538,
-    "sites": 1656,
-    "tokens": 2040
+    "sites": 1508,
+    "tokens": 1892
    },
    "reached_certain": 0,
    "reached_possible": 234,
@@ -116,10 +116,10 @@
    "all": false,
    "changed": 2,
    "counters": {
-    "edges": 860,
+    "edges": 590,
     "names": 421,
-    "sites": 1212,
-    "tokens": 1522
+    "sites": 1136,
+    "tokens": 1446
    },
    "reached_certain": 13,
    "reached_possible": 151,
@@ -133,10 +133,10 @@
    "all": false,
    "changed": 4,
    "counters": {
-    "edges": 513,
+    "edges": 294,
     "names": 347,
-    "sites": 879,
-    "tokens": 1077
+    "sites": 871,
+    "tokens": 1069
    },
    "reached_certain": 6,
    "reached_possible": 111,
@@ -150,10 +150,10 @@
    "all": false,
    "changed": 11,
    "counters": {
-    "edges": 874,
+    "edges": 486,
     "names": 422,
-    "sites": 1212,
-    "tokens": 1520
+    "sites": 1136,
+    "tokens": 1444
    },
    "reached_certain": 13,
    "reached_possible": 142,
@@ -168,10 +168,10 @@
    "all": false,
    "changed": 2,
    "counters": {
-    "edges": 513,
+    "edges": 296,
     "names": 347,
-    "sites": 879,
-    "tokens": 1077
+    "sites": 871,
+    "tokens": 1069
    },
    "reached_certain": 7,
    "reached_possible": 111,
@@ -185,10 +185,10 @@
    "all": false,
    "changed": 1,
    "counters": {
-    "edges": 512,
+    "edges": 296,
     "names": 346,
-    "sites": 878,
-    "tokens": 1076
+    "sites": 870,
+    "tokens": 1068
    },
    "reached_certain": 7,
    "reached_possible": 111,
@@ -202,10 +202,10 @@
    "all": false,
    "changed": 13,
    "counters": {
-    "edges": 2954,
+    "edges": 1340,
     "names": 642,
-    "sites": 3845,
-    "tokens": 4319
+    "sites": 3725,
+    "tokens": 4199
    },
    "reached_certain": 16,
    "reached_possible": 342,
@@ -246,10 +246,10 @@
    "all": false,
    "changed": 5,
    "counters": {
-    "edges": 517,
+    "edges": 290,
     "names": 347,
-    "sites": 877,
-    "tokens": 1075
+    "sites": 869,
+    "tokens": 1067
    },
    "reached_certain": 4,
    "reached_possible": 111,
@@ -263,10 +263,10 @@
    "all": false,
    "changed": 21,
    "counters": {
-    "edges": 3400,
+    "edges": 1771,
     "names": 802,
-    "sites": 4564,
-    "tokens": 5193
+    "sites": 4368,
+    "tokens": 4997
    },
    "reached_certain": 43,
    "reached_possible": 398,
@@ -281,6 +281,8 @@
     "stateless-validator-reth lib test guest::convert::tests::activates_each_selected_fork_at_genesis",
     "stateless-validator-reth lib test guest::tests::malformed_input_returns_default_result",
     "stateless-validator-tests test host_execution all ",
+    "stateless-validator-tests test host_execution test executes_eest_blockchain_test_engine_fixtures",
+    "stateless-validator-tests test host_execution test executes_eest_blockchain_test_fixtures",
     "tries lib test tests::reth_storage_reset_discards_unrevealed_slots",
     "tries lib test tests::zeth_storage_reset_discards_unrevealed_slots",
     "zeth-mpt lib test mpt::orphan::tests::extension_orphan",
@@ -319,10 +321,10 @@
    "all": false,
    "changed": 3,
    "counters": {
-    "edges": 648,
+    "edges": 426,
     "names": 409,
-    "sites": 1213,
-    "tokens": 1453
+    "sites": 1137,
+    "tokens": 1377
    },
    "reached_certain": 0,
    "reached_possible": 155,
@@ -341,10 +343,10 @@
    "all": true,
    "changed": 66,
    "counters": {
-    "edges": 1286,
+    "edges": 734,
     "names": 569,
-    "sites": 1822,
-    "tokens": 2244
+    "sites": 1674,
+    "tokens": 2096
    },
    "reached_certain": 19,
    "reached_possible": 181,
@@ -372,10 +374,10 @@
    "all": false,
    "changed": 6,
    "counters": {
-    "edges": 903,
+    "edges": 513,
     "names": 425,
-    "sites": 1222,
-    "tokens": 1533
+    "sites": 1150,
+    "tokens": 1461
    },
    "reached_certain": 11,
    "reached_possible": 151,
@@ -389,10 +391,10 @@
    "all": false,
    "changed": 1,
    "counters": {
-    "edges": 514,
+    "edges": 298,
     "names": 348,
-    "sites": 880,
-    "tokens": 1078
+    "sites": 872,
+    "tokens": 1070
    },
    "reached_certain": 8,
    "reached_possible": 111,
@@ -406,10 +408,10 @@
    "all": false,
    "changed": 3,
    "counters": {
-    "edges": 895,
+    "edges": 514,
     "names": 422,
-    "sites": 1209,
-    "tokens": 1518
+    "sites": 1137,
+    "tokens": 1446
    },
    "reached_certain": 0,
    "reached_possible": 163,
@@ -423,10 +425,10 @@
    "all": false,
    "changed": 8,
    "counters": {
-    "edges": 323,
+    "edges": 208,
     "names": 291,
-    "sites": 657,
-    "tokens": 833
+    "sites": 653,
+    "tokens": 829
    },
    "reached_certain": 2,
    "reached_possible": 106,
@@ -440,10 +442,10 @@
    "all": true,
    "changed": 4,
    "counters": {
-    "edges": 848,
+    "edges": 484,
     "names": 420,
-    "sites": 1178,
-    "tokens": 1488
+    "sites": 1106,
+    "tokens": 1416
    },
    "reached_certain": 10,
    "reached_possible": 152,
@@ -454,10 +456,10 @@
    "all": true,
    "changed": 273,
    "counters": {
-    "edges": 1446,
+    "edges": 549,
     "names": 634,
-    "sites": 2017,
-    "tokens": 2476
+    "sites": 1903,
+    "tokens": 2362
    },
    "reached_certain": 8,
    "reached_possible": 150,
@@ -468,10 +470,10 @@
    "all": false,
    "changed": 53,
    "counters": {
-    "edges": 1187,
+    "edges": 642,
     "names": 583,
-    "sites": 1884,
-    "tokens": 2333
+    "sites": 1862,
+    "tokens": 2311
    },
    "reached_certain": 13,
    "reached_possible": 185,
@@ -494,10 +496,10 @@
    "all": false,
    "changed": 3,
    "counters": {
-    "edges": 512,
+    "edges": 294,
     "names": 346,
-    "sites": 878,
-    "tokens": 1076
+    "sites": 870,
+    "tokens": 1068
    },
    "reached_certain": 6,
    "reached_possible": 111,
@@ -511,10 +513,10 @@
    "all": false,
    "changed": 2,
    "counters": {
-    "edges": 512,
+    "edges": 294,
     "names": 346,
-    "sites": 872,
-    "tokens": 1070
+    "sites": 864,
+    "tokens": 1062
    },
    "reached_certain": 6,
    "reached_possible": 111,
@@ -530,10 +532,10 @@
    "all": false,
    "changed": 28,
    "counters": {
-    "edges": 3949,
+    "edges": 2239,
     "names": 949,
-    "sites": 5331,
-    "tokens": 6179
+    "sites": 5115,
+    "tokens": 5963
    },
    "reached_certain": 53,
    "reached_possible": 450,
@@ -587,10 +589,10 @@
    "all": false,
    "changed": 5,
    "counters": {
-    "edges": 283,
+    "edges": 146,
     "names": 103,
-    "sites": 546,
-    "tokens": 686
+    "sites": 540,
+    "tokens": 680
    },
    "reached_certain": 0,
    "reached_possible": 92,
@@ -605,10 +607,10 @@
    "all": false,
    "changed": 6,
    "counters": {
-    "edges": 903,
+    "edges": 513,
     "names": 425,
-    "sites": 1222,
-    "tokens": 1533
+    "sites": 1150,
+    "tokens": 1461
    },
    "reached_certain": 11,
    "reached_possible": 151,
@@ -622,10 +624,10 @@
    "all": false,
    "changed": 1,
    "counters": {
-    "edges": 512,
+    "edges": 296,
     "names": 346,
-    "sites": 878,
-    "tokens": 1076
+    "sites": 870,
+    "tokens": 1068
    },
    "reached_certain": 7,
    "reached_possible": 111,
