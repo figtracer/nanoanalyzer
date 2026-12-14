@@ -764,3 +764,28 @@ fn the_census_counts_the_tests_selected_by_name() {
     );
     assert!(out.contains("\"why\":{\"exact\":1}"), "{out}");
 }
+
+#[test]
+fn a_changed_function_that_an_import_also_seeds_stays_certain() {
+    // `f` changes, and so does the import of a name it uses: it is changed, not only
+    // possibly reached through the import.
+    let lib = "
+mod x { pub fn helper() -> u32 { 1 } }
+mod y { pub fn helper() -> u32 { 1 } }
+use x::helper;
+pub fn f() -> u32 { helper() }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn uses_f() { assert_eq!(super::f(), 1); }
+}
+";
+    let repo = Repo::new(&[("Cargo.toml", MANIFEST), ("src/lib.rs", lib)]);
+    let changed = lib
+        .replace("use x::helper;", "use y::helper;")
+        .replace("{ helper() }", "{ helper() + 0 }");
+    repo.commit(&[("src/lib.rs", &changed)]);
+    let out = repo.run(&["tests", "HEAD~1..HEAD"]);
+    assert!(out.contains("certain   tests::uses_f"), "{out}");
+}
