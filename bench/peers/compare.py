@@ -12,6 +12,7 @@ sys.path[:0] = [str(BENCH), str(BENCH / "compare")]
 import benchlib
 import callers
 import edges
+import mutants
 from impact import mutate
 from mcp import score as mcp
 
@@ -217,6 +218,10 @@ def main(root, name):
         result = mcp.quality(tool, fns, [2000, 8000], None)
         print("context", tool.kind, json.dumps(result))
     latency(tools, fns)
+    rows = mcp.mutant_rows(name)
+    if rows:
+        for tool in tools:
+            mutants.replay(tool, rows)
 
 
 if __name__ == "__main__":
