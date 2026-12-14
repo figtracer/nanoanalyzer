@@ -435,6 +435,22 @@ at 465 of 755 clean pairs and 172 of 173 conflicts (run 49143555925). Confirming
 heuristic signature-use class by one step of `impact` cut it from 254 to 244 pairs and made
 swarm 15 times slower; it was reverted ([proofs](proofs/na-impact.md#rejected)).
 
+## tests --coverage
+
+[Proofs](proofs/na-covsel.md). Run 49219512586 at 84ad82d (all jobs green),
+`bench/impact/mutate.py --coverage`, per-test coverage of the suite at each commit's parent:
+
+| Repository | Failing tests | Missed | Selected over history, without / with | On mutants | Time saved | Coverage per revision | Stored |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| ripgrep | 5201 | 0 | 74.5% / 64.8% | 59.0% / 26.6% | 44.2% / 48.9% | 76 s | 262 KB, 1267 tests |
+| axum | 2125 | 0 | 95.9% / 90.0% | 54.5% / 44.4% | 48.7% / 49.1% | 104 s | 72 KB, 464 tests |
+| stateless | 52 | 0 | 43.1% / 42.5% | 14.4% / 13.2% | 16.1% / 16.5% | 73 s | 3 KB, 32 tests |
+| serde | 0 | 0 | 92.6% / 92.6% | | 72.1% / 72.4% | 24 s | 55 KB, 410 tests |
+
+Missed is 0 also with coverage 1 to 12 commits older (199 rulings), but older coverage
+almost never narrows: 1 of 199 drops a test, since the commits in between reach the tests
+with changes coverage cannot rule out. sem 0.30.1 takes no coverage.
+
 ## api, history and coverage
 
 [Proofs](proofs/na-api.md). Linux runs: truth 49198350673, api 49201520601, final 49207225984 (e002cbc, all jobs green).
