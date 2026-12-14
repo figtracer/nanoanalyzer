@@ -1073,6 +1073,32 @@ struct Walk<'a> {
     side: &'a Side,
     t: Tables,
     out: Reached,
+    /// `(hash of a name, indices into its uses)`: the uses of the name with no exact answer
+    /// whose unit this walk has not reached when it last looked, in order, sorted by name.
+    pending: Vec<(u64, Vec<u32>)>,
+}
+
+/// The uses of a name, in the order that the walk takes them.
+struct Uses {
+    occs: Vec<Occ>,
+    /// `(target unit, index into occs)` of the exact uses, sorted.
+    exact: Vec<(u32, u32)>,
+    /// Indices into occs of the uses with no exact answer.
+    wild: Vec<u32>,
+}
+
+impl Uses {
+    fn new(occs: Vec<Occ>) -> Uses {
+        let (mut exact, mut wild) = (Vec::new(), Vec::new());
+        for (i, o) in occs.iter().enumerate() {
+            match o.target {
+                Target::Unit(t) => exact.push((t, i as u32)),
+                _ => wild.push(i as u32),
+            }
+        }
+        exact.sort_unstable();
+        Uses { occs, exact, wild }
+    }
 }
 
 /// What a walk asks of a side, built on first use. It depends on the side alone, so the walks
@@ -1084,7 +1110,7 @@ struct Tables {
     /// For each file that was asked, its tokens by offset.
     by_at: Vec<Option<Vec<marks::Tok>>>,
     /// The uses of each name that was asked, by the hash of the name, sorted.
-    occs: Vec<(u64, Vec<Occ>)>,
+    occs: Vec<(u64, Uses)>,
     /// The foreign items, once asked.
     foreign: Option<Vec<u32>>,
     /// `(package, units)`: the expansion sites of each procedural macro package that was
@@ -1115,6 +1141,7 @@ impl<'a> Walk<'a> {
                 step: vec![Step::Seed; units],
                 counters: Counters::default(),
             },
+            pending: Vec::new(),
         }
     }
 
@@ -1252,7 +1279,7 @@ impl<'a> Walk<'a> {
                 }
             }
         }
-        self.t.occs.insert(i, (name, list));
+        self.t.occs.insert(i, (name, Uses::new(list)));
         i
     }
 
@@ -1407,8 +1434,23 @@ impl<'a> Walk<'a> {
         for (name, own) in names {
             for spelling in side.spellings(name) {
                 let i = self.occs(spelling);
-                for k in 0..self.t.occs[i].1.len() {
-                    let occ = self.t.occs[i].1[k];
+                // The exact uses of this unit and the pending ones with no exact answer, in
+                // the order of the uses: the others cannot step to it.
+                let uses = &self.t.occs[i].1;
+                let p = self.pending.partition_point(|p| p.0 < spelling);
+                if self.pending.get(p).is_none_or(|q| q.0 != spelling) {
+                    self.pending.insert(p, (spelling, uses.wild.clone()));
+                }
+                let level = &self.out.level;
+                let pending = &mut self.pending[p].1;
+                pending.retain(|&k| level[uses.occs[k as usize].pred as usize] == Level::No);
+                let from = uses.exact.partition_point(|e| e.0 < unit);
+                let mine = uses.exact[from..].iter().take_while(|e| e.0 == unit);
+                let mut order: Vec<u32> = mine.map(|e| e.1).collect();
+                order.extend_from_slice(pending);
+                order.sort_unstable();
+                for k in order {
+                    let occ = self.t.occs[i].1.occs[k as usize];
                     if occ.pred == unit || (!own && occ.local) {
                         continue;
                     }
