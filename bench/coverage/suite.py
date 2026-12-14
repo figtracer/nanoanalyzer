@@ -139,7 +139,9 @@ def export(profdata, llvm_cov, d, by_sig, out_dir):
     return binary, name, report, None
 
 
-def collect(a):
+def collect(a, base=None):
+    """Collects and imports the suite's coverage as `a` says, in the environment `base`."""
+    base = os.environ if base is None else base
     t0 = time.monotonic()
     work = os.path.abspath(a.work)
     profiles = os.path.join(work, "profiles")
@@ -151,8 +153,8 @@ def collect(a):
     with open(config, "w") as f:
         f.write(TIMEOUT)
     runner = f"{sys.executable} {os.path.abspath(__file__)} wrap"
-    env = dict(os.environ, CARGO_TARGET_DIR=os.path.join(work, "target"),
-               RUSTFLAGS=(os.environ.get("RUSTFLAGS", "") + " -C instrument-coverage").strip(),
+    env = dict(base, CARGO_TARGET_DIR=os.path.join(work, "target"),
+               RUSTFLAGS=(base.get("RUSTFLAGS", "") + " -C instrument-coverage").strip(),
                COVSEL_PROFILES=profiles, CARGO_TERM_COLOR="never")
     env[f"CARGO_TARGET_{host().upper().replace('-', '_')}_RUNNER"] = runner
     summary = {"rev": a.rev}

@@ -9,7 +9,9 @@ stores, then for each `.rs` file of the report compares, item by item:
 2. The same from the JSON import: the line coverage that nanoanalyzer derives from the
    segments must equal llvm-cov's own lcov.
 3. With --per-test DIR of `<test>.info` files, each imported as that test: the tests of each
-   item are those whose report runs a line of its span.
+   item are those whose report runs a line of its span. The same files imported as one suite
+   (`--suite`) must give each item the same tests, from their bits: `suite_mismatch`, with
+   the bytes and rows that the suite stored.
 
 --check compares the counts with baseline.json. Python 3 standard library only.
 
@@ -78,12 +80,24 @@ def main():
                 tests[f[:-5]] = lcov_files(os.path.join(a.per_test, f))
     counts = {"files": 0, "items": 0, "instrumented_items": 0, "lcov_mismatch": 0,
               "json_mismatch": 0, "tested_items": 0, "test_mismatch": 0}
+    if tests:
+        counts.update(suite_mismatch=0, suite_rows=0, suite_record_bytes=0)
     bad = []
     with benchlib.private_store() as s1, benchlib.private_store() as s2:
         run(a.bin, repo, s1, "coverage", "import", a.rev, os.path.abspath(a.lcov))
+        listed = ""
         for name in tests:
-            run(a.bin, repo, s1, "coverage", "import", a.rev,
-                os.path.join(os.path.abspath(a.per_test), name + ".info"), "--test", name)
+            path = os.path.join(os.path.abspath(a.per_test), name + ".info")
+            run(a.bin, repo, s1, "coverage", "import", a.rev, path, "--test", name)
+            listed += f"{name}\t{path}\n"
+        if tests:
+            suite = os.path.join(s1, "suite.tsv")
+            with open(suite, "w") as f:
+                f.write(listed)
+            done = json.loads(run(a.bin, repo, s1, "--format", "json", "coverage", "import",
+                                  a.rev, "--suite", suite))
+            counts["suite_rows"] = done["rows"]
+            counts["suite_record_bytes"] = done["record_bytes"]
         if a.json:
             run(a.bin, repo, s2, "coverage", "import", a.rev, os.path.abspath(a.json))
         for src, lines in sorted(files.items()):
@@ -114,6 +128,9 @@ def main():
                 if ran != sorted(it["tests"]):
                     counts["test_mismatch"] += 1
                     bad.append(f"tests {rel} {it['name']}: {it['tests']} != {ran}")
+                if tests and ran != sorted(it.get("suite_tests", [])):
+                    counts["suite_mismatch"] += 1
+                    bad.append(f"suite {rel} {it['name']}: {it.get('suite_tests')} != {ran}")
     print(json.dumps(counts, indent=1))
     for b in bad[:50]:
         print(b)
@@ -127,7 +144,8 @@ def main():
             sys.exit(f"coverage check of {key} differs from baseline.json: {base.get(key)}")
         else:
             print(f"check: {key} same as baseline.json")
-    if counts["lcov_mismatch"] or counts["json_mismatch"] or counts["test_mismatch"]:
+    if any(counts.get(k) for k in ("lcov_mismatch", "json_mismatch", "test_mismatch",
+                                   "suite_mismatch")):
         sys.exit("item coverage differs from line coverage")
 
 

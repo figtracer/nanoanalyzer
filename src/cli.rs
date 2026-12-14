@@ -777,9 +777,12 @@ impl Session {
             let found = coverage::of_file(self, &tree, path)?;
             match json {
                 true => {
-                    let blob_text = match &found {
-                        Some((blob, _)) => Some(self.ix.blob(blob)?),
-                        None => None,
+                    let (blob_text, suite) = match &found {
+                        Some((blob, _)) => (
+                            Some(self.ix.blob(blob)?),
+                            coverage::suite_tests(self, &tree, blob, path)?,
+                        ),
+                        None => (None, None),
                     };
                     coverage::write_report_json(
                         out,
@@ -787,6 +790,7 @@ impl Session {
                         path,
                         &found,
                         blob_text.as_deref(),
+                        suite.as_deref(),
                     )?
                 }
                 false => coverage::write_report_text(out, &text(rev), path, &found)?,

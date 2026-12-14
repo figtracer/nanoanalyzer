@@ -17,11 +17,19 @@ twice more on each side, and one that changes its result is flaky and left out. 
 test must also repeat its result twice when it runs by itself; one that fails only next to
 other tests is flaky too.
 
+With --coverage DIR, the per-test coverage of the suite is taken first at each commit's
+parent (`bench/coverage/suite.py`, one row per revision), and each check runs `tests` again
+with `--coverage`: at the parent for history; for mutants at C if C is the parent of another
+commit, else at the parent. History is also checked with the coverage of up to four older
+parents (`stale`), to see how the gain decays with the commits since the coverage. A test
+missed by any of these selections counts.
+
 Writes one JSON line per check to --out, and a summary to stdout. Exits 1 if a test is
 missed. Python 3 standard library only.
 """
 
 import argparse
+import importlib.util
 import json
 import os
 import random
@@ -162,6 +170,16 @@ def alone(repo, env, results):
         if all(r == want for r in runs):
             keep.add(t)
     return keep
+
+
+def load_suite():
+    """bench/coverage/suite.py as a module."""
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        "coverage", "suite.py")
+    spec = importlib.util.spec_from_file_location("suite", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def selection(binary, repo, store, args):
@@ -331,11 +349,15 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--out", required=True)
     ap.add_argument("--base-bin", help="an older binary whose selections are recorded too")
+    ap.add_argument("--coverage", help="a work directory: check `tests --coverage` too")
+    ap.add_argument("--jobs", type=int, default=os.cpu_count() or 2)
     a = ap.parse_args()
     env = dict(os.environ, RUSTFLAGS="--cap-lints=warn", CARGO_TERM_COLOR="never")
     rng = random.Random(a.seed)
     out = open(a.out, "a")
     totals = {"history": 0, "mutants": 0, "failing": 0, "flaky": 0, "missed": 0}
+    if a.coverage:
+        totals.update(cov_missed=0, stale_checks=0, stale_missed=0)
 
     def emit(row):
         out.write(json.dumps(row) + "\n")
@@ -347,14 +369,19 @@ def main():
             print("  MISSED:", row["missed_tests"], flush=True)
             print("  FILTER:", row["filter"][:2000], flush=True)
 
-    def base(args, docs, sel=None, full=None):
+    def base(args, docs, sel=None, full=None, cov=None):
         """What --base-bin selects: `base_selected`. With `sel` and `full`, the seconds of
         both selections, `selected_secs` and `base_selected_secs`: each the shorter of two
-        runs, in turns, so that neither gains from a warm cache."""
+        runs, in turns, so that neither gains from a warm cache. With `cov` and no
+        --base-bin, the same for `sel` and the selection with coverage, `cov_selected_secs`."""
         if not a.base_bin:
             if full is None:
                 return {}
-            return {"selected_secs": round(selected_secs(sel, a.repo, env, full), 1)}
+            if cov is None:
+                return {"selected_secs": round(selected_secs(sel, a.repo, env, full), 1)}
+            runs = [selected_secs(s, a.repo, env, full) for s in (sel, cov, sel, cov)]
+            return {"selected_secs": round(min(runs[0], runs[2]), 1),
+                    "cov_selected_secs": round(min(runs[1], runs[3]), 1)}
         was = selection(a.base_bin, a.repo, a.store + "-base", args)
         listed_tests = listed(a.repo, env, was["nextest"])
         row = {"base_selected": len(listed_tests) + sum(doc_selected(was, libs, t) for t in docs)}
@@ -368,10 +395,64 @@ def main():
         totals[check] += 1
         for k in ("failing", "flaky", "missed"):
             totals[k] += row[k]
+        if "cov_missed" in row:
+            totals["cov_missed"] += row["cov_missed"]
+        for st in row.get("stale", []):
+            totals["stale_checks"] += 1
+            totals["stale_missed"] += st["missed"]
         emit(row)
 
-    for commit in commits(a.repo, a.rev, a.commits, a.skip):
-        parent = git(a.repo, "rev-parse", f"{commit}^")
+    def judge(sels, failing, docs, results, before=None, parent=None, commit=None):
+        """For each selection of `sels`: the failing tests it misses and the tests it selects.
+        A missed nextest test counts only if it gives its result of `results` in runs by
+        itself, and with `before`, its result there too, at `parent`. Returns the misses of
+        each selection, the tests left out as flaky, and the count selected."""
+        found = {k: missed(sel, a.repo, env, libs, failing, docs) for k, sel in sels.items()}
+        union = sorted(set().union(*(set(m) for m, _ in found.values())))
+        real = alone(a.repo, env, {t: results[t] for t in union if t in results})
+        if before is not None:
+            git(a.repo, "checkout", "-q", "--force", parent)
+            real = alone(a.repo, env, {t: before[t] for t in real if t in before}) | {
+                t for t in real if t not in before}
+            git(a.repo, "checkout", "-q", "--force", commit)
+        flaky = [t for t in union if t in results and t not in real]
+        miss = {k: [t for t in m if t not in flaky] for k, (m, _) in found.items()}
+        selected = {k: len(chosen) + sum(doc_selected(sels[k], libs, t) for t in docs)
+                    for k, (_, chosen) in found.items()}
+        return miss, flaky, selected
+
+    def cov_fields(sel, cov, miss, selected):
+        if cov is None:
+            return {}
+        return {"cov_rev": cov[0], "cov_selected": selected["cov"],
+                "cov_dropped": sel["coverage"]["dropped"], "cov_tests_secs": round(sel["secs"], 2),
+                "cov_missed": len(miss["cov"]), "cov_missed_tests": miss["cov"]}
+
+    picked = commits(a.repo, a.rev, a.commits, a.skip)
+    parents = {c: git(a.repo, "rev-parse", f"{c}^") for c in picked}
+    # Revisions with per-test coverage, newest first.
+    covered = []
+    if a.coverage:
+        suite_py = load_suite()
+        for c in reversed(picked):
+            p = parents[c]
+            if p in covered:
+                continue
+            git(a.repo, "checkout", "-q", "--force", p)
+            opts = argparse.Namespace(repo=a.repo, rev=p, work=a.coverage, bin=a.bin,
+                                      store=a.store, jobs=a.jobs, keep=False)
+            try:
+                emit({"check": "coverage", **suite_py.collect(opts, env)})
+                covered.insert(0, p)
+            except SystemExit as e:
+                emit({"check": "coverage", "rev": p, "failed": str(e)[-2000:]})
+
+    def cov_select(args, rev):
+        sel = selection(a.bin, a.repo, a.store, [*args, "--coverage", rev])
+        return rev, sel
+
+    for k, commit in enumerate(picked):
+        parent = parents[commit]
         git(a.repo, "checkout", "-q", "--force", parent)
         before = suite(a.repo, env)
         git(a.repo, "checkout", "-q", "--force", commit)
@@ -389,29 +470,34 @@ def main():
         keep = steady(a.repo, env, old) | {t for t in keep if t not in old}
         git(a.repo, "checkout", "-q", "--force", commit)
         failing = keep | {t for t in flipped if t in after["docs"]}
-        sel = selection(a.bin, a.repo, a.store, [parent, commit])
-        miss, selected = missed(sel, a.repo, env, libs, failing, after["docs"])
-        # A missed test counts only if its result repeats when it runs by itself, on both
-        # sides.
-        real = alone(a.repo, env, {t: after["tests"][t] for t in miss if t in after["tests"]})
-        git(a.repo, "checkout", "-q", "--force", parent)
-        real = alone(a.repo, env, {t: before["tests"][t] for t in real if t in before["tests"]}) | {
-            t for t in real if t not in before["tests"]}
-        git(a.repo, "checkout", "-q", "--force", commit)
-        alone_flaky = [t for t in miss if t in after["tests"] and t not in real]
-        miss = [t for t in miss if t not in alone_flaky]
+        sels = {"": selection(a.bin, a.repo, a.store, [parent, commit])}
+        cov = cov_select([parent, commit], parent) if parent in covered else None
+        if cov:
+            sels["cov"] = cov[1]
+        # Older coverage: the 1st, 2nd, 4th and 8th older revision with coverage.
+        older = [r for r in covered if r != parent and r in [parents[c] for c in picked[k + 1:]]]
+        stale = [older[i - 1] for i in (1, 2, 4, 8) if i <= len(older)]
+        for r in stale:
+            sels[r] = cov_select([parent, commit], r)[1]
+        miss, alone_flaky, selected = judge(sels, failing, after["docs"], after["tests"],
+                                            before["tests"], parent, commit)
         failing -= set(alone_flaky)
-        docs_selected = sum(doc_selected(sel, libs, t) for t in after["docs"])
+        sel = sels[""]
         count({
             "commit": commit, "check": "history", "failing": len(failing),
-            "flaky": len(flipped) - len(failing), "missed": len(miss), "missed_tests": miss,
-            "flaky_alone": alone_flaky,
+            "flaky": len(flipped) - len(failing), "missed": len(miss[""]),
+            "missed_tests": miss[""], "flaky_alone": alone_flaky,
             "failing_tests": sorted(failing), "filter": sel["nextest"],
-            "tests": total, "selected": len(selected) + docs_selected,
+            "tests": total, "selected": selected[""],
             "whole": [w["package"] for w in sel["whole"]], "all": sel["all"],
             "suite_secs": round(after["secs"], 1),
             "tests_secs": round(sel["secs"], 2),
-            **base([parent, commit], after["docs"], sel, after["secs"]),
+            **cov_fields(sels.get("cov"), cov, miss, selected),
+            "stale": [{"rev": r, "commits": int(git(a.repo, "rev-list", "--count",
+                                                     f"{r}..{parent}")),
+                       "selected": selected[r], "dropped": sels[r]["coverage"]["dropped"],
+                       "missed": len(miss[r]), "missed_tests": miss[r]} for r in stale],
+            **base([parent, commit], after["docs"], sel, after["secs"], sels.get("cov")),
         }, "history")
         fns = changed_fns(a.bin, a.repo, a.store, parent, commit)
         rng.shuffle(fns)
@@ -430,7 +516,11 @@ def main():
                 git(a.repo, "checkout", "-q", "--force", commit)
                 continue
             done += 1
-            sel = selection(a.bin, a.repo, a.store, [commit])
+            sels = {"": selection(a.bin, a.repo, a.store, [commit])}
+            rev = commit if commit in covered else parent
+            cov = cov_select([commit], rev) if rev in covered else None
+            if cov:
+                sels["cov"] = cov[1]
             broke = changed_results(after, mutant, True)
             keep = steady(a.repo, env, {t: ok for t, ok in broke.items() if t in mutant["tests"]})
             # The mutant's failures must pass again without it.
@@ -439,23 +529,24 @@ def main():
             failing = keep | {t for t in broke if t in mutant["docs"]}
             # The selection is listed on the mutant's tree, where it was made.
             mutate(a.repo, path, line, name, kind)
-            miss, selected = missed(sel, a.repo, env, libs, failing, mutant["docs"])
-            real = alone(a.repo, env, {t: False for t in miss if t in mutant["tests"]})
-            alone_flaky = [t for t in miss if t in mutant["tests"] and t not in real]
-            miss = [t for t in miss if t not in alone_flaky]
+            miss, alone_flaky, selected = judge(sels, failing, mutant["docs"],
+                                                {t: False for t in mutant["tests"]})
             failing -= set(alone_flaky)
             was = base([commit], mutant["docs"])
             git(a.repo, "checkout", "-q", "--force", commit)
+            sel = sels[""]
             count({
                 "commit": commit, "check": "mutant", "path": path, "fn": name, "line": line,
                 "mutant": what, "failing": len(failing), "flaky": len(broke) - len(failing),
-                "missed": len(miss), "missed_tests": miss, "failing_tests": sorted(failing),
-                "flaky_alone": alone_flaky, "filter": sel["nextest"], "tests": total,
-                "selected": len(selected), "whole": [w["package"] for w in sel["whole"]],
-                "all": sel["all"], **was,
+                "missed": len(miss[""]), "missed_tests": miss[""],
+                "failing_tests": sorted(failing), "flaky_alone": alone_flaky,
+                "filter": sel["nextest"], "tests": total, "selected": selected[""],
+                "whole": [w["package"] for w in sel["whole"]], "all": sel["all"],
+                **cov_fields(sels.get("cov"), cov, miss, selected), **was,
             }, "mutants")
     print("TOTAL", json.dumps(totals))
-    sys.exit(1 if totals["missed"] else 0)
+    bad = totals["missed"] + totals.get("cov_missed", 0) + totals.get("stale_missed", 0)
+    sys.exit(1 if bad else 0)
 
 
 if __name__ == "__main__":

@@ -470,6 +470,7 @@ pub fn write_report_json(
     path: &str,
     found: &Option<FileCoverage>,
     text: Option<&[u8]>,
+    suite: Option<&[Vec<String>]>,
 ) -> io::Result<()> {
     write!(
         out,
@@ -485,9 +486,16 @@ pub fn write_report_json(
                 write!(out, ",")?;
             }
             let tests: Vec<String> = c.tests.iter().map(|t| js(t)).collect();
+            let suite = match suite.and_then(|x| x.get(k)) {
+                Some(t) => format!(
+                    ",\"suite_tests\":[{}]",
+                    t.iter().map(|t| js(t)).collect::<Vec<_>>().join(",")
+                ),
+                None => String::new(),
+            };
             write!(
                 out,
-                "{{\"name\":{},\"kind\":{},\"line\":{},\"first\":{},\"last\":{},\"instrumented\":{},\"covered\":{},\"tests\":[{}]}}",
+                "{{\"name\":{},\"kind\":{},\"line\":{},\"first\":{},\"last\":{},\"instrumented\":{},\"covered\":{},\"tests\":[{}]{suite}}}",
                 js(&it.qualified_name()),
                 js(it.kind.as_str()),
                 it.line,
@@ -967,6 +975,37 @@ pub fn import_suite(
     out.unmapped.dedup();
     out.mismatched.sort();
     Ok(out)
+}
+
+/// For each item of a blob, the tests of the suite at `tree` that ran it, if the suite has
+/// coverage of the blob.
+pub fn suite_tests(
+    s: &mut Session,
+    tree: &str,
+    blob: &str,
+    path: &str,
+) -> io::Result<Option<Vec<Vec<String>>>> {
+    let Some(bytes) = s.ix.store.get(Space::Suite, tree)? else {
+        return Ok(None);
+    };
+    let view = SuiteView {
+        rev: String::new(),
+        tree: tree.to_string(),
+        suite: Suite::decode(&bytes)?,
+    };
+    let Some(bits) = view.bits(s, blob)? else {
+        return Ok(None);
+    };
+    if fingerprint(&s.ix.outline_at(blob, path)?) != bits.fingerprint {
+        return Ok(None);
+    }
+    let names = |k: u32| {
+        bits.ran(k)
+            .iter()
+            .map(|&t| view.suite.tests[t as usize].clone())
+            .collect()
+    };
+    Ok(Some((0..bits.items).map(names).collect()))
 }
 
 /// The per-test coverage of a suite, as `tests --coverage` reads it.
