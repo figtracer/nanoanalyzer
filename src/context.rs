@@ -744,7 +744,7 @@ fn history(
 ) -> io::Result<()> {
     let commit = s.ix.source.resolve_commit(rev)?;
     let found = crate::history::walk(s, &commit, path, it, usize::MAX, HISTORY)?;
-    for step in found.steps {
+    for step in &found.steps {
         entries.push(Entry {
             section: Section::History,
             // The newest change first, after the direct callers and callees, as far as its
@@ -763,6 +763,9 @@ fn history(
             short: None,
             sure: false,
         });
+    }
+    if let Some(why) = found.stopped {
+        return Err(io::Error::new(io::ErrorKind::NotFound, why));
     }
     Ok(())
 }

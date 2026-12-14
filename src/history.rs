@@ -13,7 +13,7 @@ use crate::{
     json::js,
     outline::{Item, Outline},
     query::{self, Change},
-    source::{LogEntry, ObjectId, PathChange, changed_paths},
+    source::{LogEntry, ObjectId, ObjectSource, PathChange, changed_paths},
 };
 
 /// File commits that one walk reads before it stops, so an item of a busy file has an end.
@@ -87,6 +87,8 @@ pub struct History {
     pub file_commits: usize,
     /// The walk reached the item's first commit, or its file's.
     pub complete: bool,
+    /// Why the walk stopped early: a blob that the partial clone lacks.
+    pub stopped: Option<String>,
 }
 
 /// Where the walk is: the item's file and name at a commit.
@@ -123,9 +125,21 @@ pub fn walk(
         }
         let mut moved = None;
         for c in &log[read..] {
+            if out.file_commits >= file_commits {
+                break;
+            }
             read += 1;
+            let how = match change(s, c, &at) {
+                Ok(how) => how,
+                // A partial clone without the blob: keep what was found, fetch nothing.
+                Err(e) if e.kind() == io::ErrorKind::NotFound && s.ix.source.partial() => {
+                    out.stopped = Some(e.to_string());
+                    return Ok(out);
+                }
+                Err(e) => return Err(e),
+            };
             out.file_commits += 1;
-            let Some(how) = change(s, c, &at)? else {
+            let Some(how) = how else {
                 continue;
             };
             let next = match &how {
@@ -302,9 +316,10 @@ pub fn write_text(
                 step.subject
             )?;
         }
-        let end = match h.complete {
-            true => "the first commit reached".to_string(),
-            false => format!(
+        let end = match (&h.stopped, h.complete) {
+            (Some(why), _) => format!("stopped: {why}"),
+            (None, true) => "the first commit reached".to_string(),
+            (None, false) => format!(
                 "stopped: {} changes or {MAX_FILE_COMMITS} file commits",
                 LIMIT
             ),
@@ -332,11 +347,12 @@ pub fn write_json(
         }
         write!(
             out,
-            "{{\"name\":{},\"path\":{},\"line\":{},\"complete\":{},\"file_commits\":{},\"steps\":[",
+            "{{\"name\":{},\"path\":{},\"line\":{},\"complete\":{},\"stopped\":{},\"file_commits\":{},\"steps\":[",
             js(&it.qualified_name()),
             js(path),
             it.line,
             h.complete,
+            h.stopped.as_deref().map_or("null".to_string(), js),
             h.file_commits
         )?;
         for (j, step) in h.steps.iter().enumerate() {
