@@ -2829,7 +2829,7 @@ impl Cone {
 
 impl Pick {
     /// Whether this pick runs every test that `what` selects in `package` and `bin`.
-    fn covers(&self, package: &str, bin: &Bin, what: &What) -> bool {
+    pub fn covers(&self, package: &str, bin: &Bin, what: &What) -> bool {
         covers(&self.package, &self.bin, &self.what, package, bin, what)
     }
 }

@@ -12,7 +12,7 @@ use crate::{
     cli::Session,
     edges::{self, OccKind},
     facts::SiteKind,
-    impact::{Level, Side},
+    impact::{Level, Pick, Side},
     json::js,
     outline::{Item, Kind, Outline},
     query::{self, Change},
@@ -204,6 +204,7 @@ pub enum Section {
     History,
     PossibleCallers,
     PossibleTests,
+    PossibleCallees,
 }
 
 impl Section {
@@ -215,6 +216,7 @@ impl Section {
             Section::Callers => "callers",
             Section::Tests => "tests",
             Section::History => "history",
+            Section::PossibleCallees => "possible callees",
             Section::PossibleCallers => "possible callers",
             Section::PossibleTests => "possible tests",
         }
@@ -235,16 +237,22 @@ pub struct Entry {
     /// A shorter text that keeps the entry when the whole one does not fit: a source's
     /// signature.
     pub short: Option<String>,
+    /// A possible entry that ranks with the certain ones: a group of tests that holds a
+    /// certain one.
+    pub sure: bool,
 }
 
 impl Entry {
     /// Where the entry ranks: certain before possible, then near before far, then by section.
     fn rank(&self) -> (bool, u32, Section) {
-        let possible = matches!(
-            self.section,
-            Section::PossibleCallers | Section::PossibleTests
-        );
-        (possible, self.distance, self.section)
+        match self.section {
+            // A guess by name: only what room is left.
+            Section::PossibleCallees => (true, u32::MAX, self.section),
+            Section::PossibleCallers | Section::PossibleTests => {
+                (!self.sure, self.distance, self.section)
+            }
+            _ => (false, self.distance, self.section),
+        }
     }
 }
 
@@ -296,9 +304,20 @@ impl Found {
                 line,
                 text,
                 short,
+                sure: false,
             });
             if let Some(id) = f.id {
-                related(s, world, id, &mut entries)?;
+                // The lines of the item's source: the functions declared in it are its own.
+                let lines = f
+                    .item
+                    .as_ref()
+                    .map_or((d_line(world, id), d_line(world, id)), |it| {
+                        let at = |b: u32| {
+                            1 + source[..b as usize].iter().filter(|&&c| c == b'\n').count()
+                        };
+                        (at(it.start) as u32, at(it.end) as u32)
+                    });
+                related(s, world, id, lines, &mut entries)?;
             }
         }
         // Tests and farther callers: the walk of `tests` from the items, as if they changed.
@@ -312,8 +331,22 @@ impl Found {
         {
             let side = &selection.cone.scoped.sides.new;
             let reached = &selection.cone.new;
+            let steps = |p: &Pick| p.reason.matches(" -> ").count() as u32;
             for p in &selection.picks {
-                let distance = p.reason.matches(" -> ").count() as u32;
+                let mut distance = steps(p);
+                // A possible group of tests that holds a certain test runs it: it ranks with
+                // that test.
+                let held = selection
+                    .picks
+                    .iter()
+                    .filter(|q| q.certain && !p.certain && p.covers(&q.package, &q.bin, &q.what));
+                let sure = match held.map(steps).min() {
+                    Some(d) => {
+                        distance = distance.min(d);
+                        true
+                    }
+                    None => false,
+                };
                 if distance > MAX_DISTANCE {
                     continue;
                 }
@@ -337,6 +370,7 @@ impl Found {
                         p.reason
                     ),
                     short: None,
+                    sure,
                 });
             }
             let listed: Vec<String> = entries
@@ -384,6 +418,7 @@ impl Found {
                     path: side.path_of(unit).to_string(),
                     line: side.unit_line(unit),
                     short: None,
+                    sure: false,
                 });
             }
         }
@@ -401,6 +436,7 @@ impl Found {
                     line: it.line,
                     text: format!("unavailable: {e}"),
                     short: None,
+                    sure: false,
                 });
             }
         }
@@ -454,8 +490,54 @@ fn def_line(s: &mut Session, world: &World, id: DefId) -> io::Result<(String, St
     Ok((path, text))
 }
 
-/// What the item calls and names, and what calls it: the answers of `callees` and `callers`.
-fn related(s: &mut Session, world: &World, id: DefId, entries: &mut Vec<Entry>) -> io::Result<()> {
+/// The line of a definition.
+fn d_line(world: &World, id: DefId) -> u32 {
+    world.def(id).line
+}
+
+/// The repository functions that a call with no exact answer may call, at most
+/// [`MAX_POSSIBLE`] of them, nearest to `from` first: those that its path names, or, for a
+/// method call, the methods of its name. None when more than [`MAX_NAMED`] have the name.
+fn possible_callees(world: &World, from: DefId, text: &str) -> Vec<DefId> {
+    let (spec, method) = match text.strip_prefix('.') {
+        Some(name) => (name, true),
+        None => (text, false),
+    };
+    let fns = edges::find_defs(world, spec).into_iter().filter(|&t| {
+        let d = world.def(t);
+        d.kind == Kind::Fn && (!method || d.flags & crate::facts::METHOD != 0) && t != from
+    });
+    let mut fns: Vec<DefId> = fns.collect();
+    if fns.len() > MAX_NAMED {
+        return Vec::new();
+    }
+    let here = &world.files()[from.file as usize].path;
+    let shared = |t: &DefId| {
+        let there = &world.files()[t.file as usize].path;
+        here.split('/')
+            .zip(there.split('/'))
+            .take_while(|(a, b)| a == b)
+            .count()
+    };
+    fns.sort_by_key(|t| (t.file != from.file, std::cmp::Reverse(shared(t)), *t));
+    fns.truncate(MAX_POSSIBLE);
+    fns
+}
+
+/// How many functions [`possible_callees`] gives for a call.
+const MAX_POSSIBLE: usize = 4;
+/// Above this many functions of a name, a call with no exact answer gives none.
+const MAX_NAMED: usize = 12;
+
+/// What the item and the functions declared in it call and name, and what calls it: the
+/// answers of `callees` and `callers`.
+fn related(
+    s: &mut Session,
+    world: &World,
+    id: DefId,
+    (first, last): (u32, u32),
+    entries: &mut Vec<Entry>,
+) -> io::Result<()> {
     let spec = world.path_of(id);
     let push =
         |s: &mut Session, entries: &mut Vec<Entry>, section, target: DefId, extra: String| {
@@ -469,23 +551,52 @@ fn related(s: &mut Session, world: &World, id: DefId, entries: &mut Vec<Entry>) 
                 line: world.def(target).line,
                 text: text + &extra,
                 short: None,
+                sure: false,
             });
             io::Result::Ok(())
         };
+    // The item and the functions declared in its body.
+    let facts = world.facts(id.file);
+    let nested = facts.defs.iter().enumerate().filter(|(i, d)| {
+        *i as u32 != id.def
+            && d.kind == Kind::Fn
+            && (first..=last).contains(&d.line)
+            && !facts.scopes[d.scope as usize].module
+    });
+    let mut owners: Vec<u32> = vec![id.def];
+    owners.extend(nested.map(|(i, _)| i as u32));
     let mut seen: Vec<DefId> = vec![id];
-    let calls = edges::callees(world, &spec);
-    for c in calls.iter().filter(|c| c.0 == id).flat_map(|c| &c.1) {
-        if let Outcome::Resolved(t) | Outcome::Dispatch(t) = c.outcome
-            && !seen.contains(&t)
-        {
-            seen.push(t);
-            push(s, entries, Section::Callees, t, String::new())?;
+    let mut unsure: Vec<(DefId, String)> = Vec::new();
+    for &owner in &owners {
+        let me = DefId {
+            file: id.file,
+            def: owner,
+        };
+        let calls = edges::callees(world, &world.path_of(me));
+        for c in calls.iter().filter(|c| c.0 == me).flat_map(|c| &c.1) {
+            match c.outcome {
+                Outcome::Resolved(t) | Outcome::Dispatch(t) => {
+                    if !seen.contains(&t) {
+                        seen.push(t);
+                        push(s, entries, Section::Callees, t, String::new())?;
+                    }
+                }
+                Outcome::Unknown(_) => {
+                    let at = format!("  {} at {}:{}", c.text, c.line, c.col + 1);
+                    unsure.extend(
+                        possible_callees(world, me, &c.text)
+                            .into_iter()
+                            .map(|t| (t, at.clone())),
+                    );
+                }
+                _ => {}
+            }
         }
     }
     // The types that the item names, and the functions that it names as values: `map(f)`.
     let (mut types, mut values) = (Vec::new(), Vec::new());
     edges::occurrences(world, id.file..id.file + 1, None, |o| {
-        let named = o.owner == id.def && o.last && o.kind != OccKind::Site(SiteKind::Call);
+        let named = owners.contains(&o.owner) && o.last && o.kind != OccKind::Site(SiteKind::Call);
         let Outcome::Resolved(t) = o.outcome else {
             return;
         };
@@ -507,6 +618,14 @@ fn related(s: &mut Session, world: &World, id: DefId, entries: &mut Vec<Entry>) 
                 seen.push(t);
                 push(s, entries, section, t, extra)?;
             }
+        }
+    }
+    // A call with no exact answer: the few functions that it may call, after the certain
+    // ones.
+    for (t, at) in unsure {
+        if !seen.contains(&t) {
+            seen.push(t);
+            push(s, entries, Section::PossibleCallees, t, at)?;
         }
     }
     let refs = edges::refs(world, &spec, true);
@@ -552,6 +671,7 @@ fn related(s: &mut Session, world: &World, id: DefId, entries: &mut Vec<Entry>) 
                     line: 0,
                     text: format!("{path}{calls}"),
                     short: None,
+                    sure: false,
                 });
             }
             def => push(s, entries, Section::Callers, DefId { file, def }, calls)?,
@@ -576,6 +696,7 @@ fn related(s: &mut Session, world: &World, id: DefId, entries: &mut Vec<Entry>) 
                 reason.as_str()
             ),
             short: None,
+            sure: false,
         });
     }
     Ok(())
@@ -617,6 +738,7 @@ fn history(
                 line: it.line,
                 text: format!("{} {} [{change}] {}", &c.commit[..10], c.date, c.subject),
                 short: None,
+                sure: false,
             });
         }
     }
