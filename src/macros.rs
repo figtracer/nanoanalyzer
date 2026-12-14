@@ -326,6 +326,7 @@ impl Laid {
             if decided.is_empty() {
                 break;
             }
+            ix.macro_stats.rounds += 1;
             let mut jobs: Vec<(u32, String, &[Decision])> = Vec::new();
             for calls in decided.chunk_by(|a, b| a.file == b.file) {
                 let file = calls[0].file;
@@ -346,7 +347,10 @@ impl Laid {
                 None => {
                     for (file, key, _) in &jobs {
                         match ix.store.get(Space::Facts, key)? {
-                            Some(b) => read.push((*file, key, Facts::decode(&b)?)),
+                            Some(b) => {
+                                ix.macro_stats.read += 1;
+                                read.push((*file, key, Facts::decode(&b)?))
+                            }
                             None => return Ok(Err(self)),
                         }
                     }
@@ -361,11 +365,18 @@ impl Laid {
                     let done = on_parse_stacks(&jobs, |(file, _, calls)| {
                         splice(&self, texts, *file, calls)
                     })?;
-                    for ((file, key, _), done) in jobs.iter().zip(done) {
+                    for ((file, key, _), (done, work)) in jobs.iter().zip(done) {
+                        let stats = &mut ix.macro_stats;
+                        stats.parsed += work.parsed;
+                        stats.calls += work.calls;
                         let Some((text, facts)) = done else {
                             continue;
                         };
-                        ix.store.put(Space::Facts, key, &facts.encode())?;
+                        let bytes = facts.encode();
+                        stats.files += 1;
+                        stats.written += 1;
+                        stats.written_bytes += bytes.len() as u64;
+                        ix.store.put(Space::Facts, key, &bytes)?;
                         texts[*file as usize] = Some(text);
                         read.push((*file, key, facts));
                     }
@@ -401,6 +412,13 @@ impl Laid {
             None if expanded.iter().all(|e| ix.store.exists(Space::Api, &e.key)) => {}
             None => return Ok(Err(self)),
             Some(texts) => {
+                ix.macro_stats.parsed += (expanded.iter())
+                    .map(|e| {
+                        texts[e.file as usize]
+                            .as_ref()
+                            .map_or(0, |t| t.text.len() as u64)
+                    })
+                    .sum::<u64>();
                 let surfaces = on_parse_stacks(expanded, |e| {
                     let text = texts[e.file as usize].as_ref().expect("an expanded text");
                     let origins = text.origins.as_ref().expect("built");
@@ -408,7 +426,10 @@ impl Laid {
                     api::of_expanded(&tree, origins, &text.lines)
                 })?;
                 for (e, surface) in expanded.iter().zip(surfaces) {
-                    ix.store.put(Space::Api, &e.key, &surface.encode())?;
+                    let bytes = surface.encode();
+                    ix.macro_stats.written += 1;
+                    ix.macro_stats.written_bytes += bytes.len() as u64;
+                    ix.store.put(Space::Api, &e.key, &bytes)?;
                 }
             }
         }
@@ -551,11 +572,6 @@ fn moved(pieces: &[Piece], at: u32) -> u32 {
     (i64::from(at) + grown) as u32
 }
 
-/// The parse errors of a text.
-fn errors(text: &str) -> usize {
-    SourceFile::parse(text, EDITION).errors().len()
-}
-
 /// The text of an expansion in a file where its kind of call parses, and the length of what
 /// comes before it.
 fn in_context(code: &Code, kind: CallKind) -> (String, u32) {
@@ -570,11 +586,19 @@ fn in_context(code: &Code, kind: CallKind) -> (String, u32) {
 /// `code` with the calls of macro `name` in it expanded in place by `rules`, as rustc expands
 /// a macro that calls itself: the call is in the textual scope of the first, unless the
 /// expansion defines a macro of that name. A call that does not expand stays.
-fn inner(rules: &MacroRules, name: &str, code: Code, kind: CallKind, depth: u32) -> Code {
-    if depth >= MAX_DEPTH || !code.text.contains(name) {
+fn inner(
+    rules: &MacroRules,
+    name: &str,
+    code: Code,
+    kind: CallKind,
+    depth: u32,
+    parsed: &mut u64,
+) -> Code {
+    if depth >= MAX_DEPTH || !calls(&code.text, name) {
         return code;
     }
     let (text, head) = in_context(&code, kind);
+    *parsed += text.len() as u64;
     let root = SourceFile::parse(&text, EDITION).tree().syntax().clone();
     let defines = (root.descendants().filter_map(ast::MacroRules::cast))
         .any(|m| m.name().is_some_and(|n| n.text() == name));
@@ -597,8 +621,8 @@ fn inner(rules: &MacroRules, name: &str, code: Code, kind: CallKind, depth: u32)
         for o in &mut got.origins {
             o.1 -= head;
         }
-        let got = inner(rules, name, got, kind, depth + 1);
-        if fits(&got, kind).is_some() {
+        let got = inner(rules, name, got, kind, depth + 1, parsed);
+        if fits(&got, kind, parsed).is_some() {
             let (start, end) = (
                 u32::from(range.start()) - head,
                 u32::from(range.end()) - head,
@@ -630,13 +654,22 @@ fn inner(rules: &MacroRules, name: &str, code: Code, kind: CallKind, depth: u32)
     }
 }
 
+/// Whether `text` may call the macro `name`: it has the word `name` with a `!` after it.
+fn calls(text: &str, name: &str) -> bool {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    text.match_indices(name).any(|(at, _)| {
+        !text[..at].ends_with(word) && text[at + name.len()..].trim_start().starts_with('!')
+    })
+}
+
 /// Whether the text of an expansion parses where its call is, and keeps the names of its call
 /// apart from the locals of its transcriber. `None` if not.
-fn fits(code: &Code, kind: CallKind) -> Option<()> {
+fn fits(code: &Code, kind: CallKind, parsed: &mut u64) -> Option<()> {
     if nesting(&code.text).0 > MAX_NESTING {
         return None;
     }
     let (text, head) = in_context(code, kind);
+    *parsed += text.len() as u64;
     let head = head as usize;
     let parse = SourceFile::parse(&text, EDITION);
     if !parse.errors().is_empty() {
@@ -690,6 +723,53 @@ fn fits(code: &Code, kind: CallKind) -> Option<()> {
 /// A macro's name and rules.
 type Named = (String, MacroRules);
 
+/// The work of expansion, summed over the runs of one [`Index`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MacroStats {
+    /// Rounds that had calls to expand.
+    pub rounds: u64,
+    /// Files whose text was expanded, once per round.
+    pub files: u64,
+    /// Calls expanded, self-calls inside expansions not counted.
+    pub calls: u64,
+    /// Bytes of text parsed: definitions, calls, expansions and expanded files.
+    pub parsed: u64,
+    /// Facts records read from the store.
+    pub read: u64,
+    /// Facts and API surface records written, and their bytes.
+    pub written: u64,
+    pub written_bytes: u64,
+}
+
+/// The name and rules of the `macro_rules!` of mark `def` of `file`, read from its text alone.
+fn read_rules(
+    laid: &Laid,
+    texts: &[Option<Text>],
+    (file, def): (u32, u32),
+    parsed: &mut u64,
+) -> Option<Named> {
+    let facts = laid.loaded.facts(file);
+    let m = &facts.marks[def as usize];
+    let text = &texts[file as usize].as_ref()?.text[m.start as usize..m.end as usize];
+    *parsed += text.len() as u64;
+    let tree = SourceFile::parse(text, EDITION).tree();
+    let rules = node_at(tree.syntax(), 0, m.end - m.start, SyntaxKind::MACRO_RULES)
+        .and_then(ast::MacroRules::cast)?
+        .token_tree()
+        .and_then(|t| MacroRules::parse(t.syntax()))?;
+    Some((
+        facts.name(facts.defs[m.item as usize].name).to_string(),
+        rules,
+    ))
+}
+
+/// What [`splice`] did: calls expanded and bytes parsed.
+#[derive(Clone, Copy, Default)]
+struct Work {
+    calls: u64,
+    parsed: u64,
+}
+
 /// Expands the calls of `calls` in the text of `file`. Returns the new text and its facts; the
 /// calls that do not expand stay, and lose their marks.
 fn splice(
@@ -697,15 +777,14 @@ fn splice(
     texts: &[Option<Text>],
     file: u32,
     calls: &[Decision],
-) -> Option<(Text, Facts)> {
-    let host = texts[file as usize].as_ref()?;
+) -> (Option<(Text, Facts)>, Work) {
+    let mut work = Work::default();
+    let Some(host) = texts[file as usize].as_ref() else {
+        return (None, work);
+    };
     let facts = laid.loaded.facts(file);
-    let parse = SourceFile::parse(&host.text, EDITION);
-    let before = parse.errors().len();
-    let root = parse.tree().syntax().clone();
     // The rules of each macro, read once per definition.
     let mut rules: Vec<((u32, u32), Option<Named>)> = Vec::new();
-    let mut parsed: Vec<(u32, SyntaxNode)> = Vec::new();
     // The calls that expand, in text order.
     let mut done: Vec<Piece> = Vec::new();
     let mut failed: Vec<u32> = Vec::new();
@@ -722,46 +801,47 @@ fn splice(
         let i = match rules.iter().position(|r| r.0 == key) {
             Some(i) => i,
             None => {
-                let def_root = match parsed.iter().find(|p| p.0 == d.def_file) {
-                    Some(p) => p.1.clone(),
-                    None => {
-                        let text = &texts[d.def_file as usize].as_ref()?.text;
-                        let r = SourceFile::parse(text, EDITION).tree().syntax().clone();
-                        parsed.push((d.def_file, r.clone()));
-                        r
-                    }
-                };
-                let def_facts = laid.loaded.facts(d.def_file);
-                let m = &def_facts.marks[d.def as usize];
-                let name = def_facts
-                    .name(def_facts.defs[m.item as usize].name)
-                    .to_string();
-                let read = node_at(&def_root, m.start, m.end, SyntaxKind::MACRO_RULES)
-                    .and_then(ast::MacroRules::cast)
-                    .and_then(|r| r.token_tree())
-                    .and_then(|t| MacroRules::parse(t.syntax()))
-                    .map(|r| (name, r));
-                rules.push((key, read));
+                rules.push((key, read_rules(laid, texts, key, &mut work.parsed)));
                 rules.len() - 1
             }
         };
-        let call = node_at(&root, mark.start, mark.end, SyntaxKind::MACRO_CALL)
-            .and_then(ast::MacroCall::cast);
-        let code = (rules[i].1.as_ref())
-            .zip(call.and_then(|c| c.token_tree()))
-            .and_then(|((name, r), args)| {
-                Some(inner(r, name, r.expand_code(args.syntax())?, kind, 0))
-            })
-            .filter(|code| fits(code, kind).is_some());
-        match code {
+        let named = rules[i].1.as_ref();
+        // The call alone: its tokens are the same wherever it is.
+        let call = &host.text[mark.start as usize..mark.end as usize];
+        let code = named.and_then(|(name, r)| {
+            work.parsed += call.len() as u64;
+            let tree = SourceFile::parse(call, EDITION).tree();
+            let args = node_at(
+                tree.syntax(),
+                0,
+                mark.end - mark.start,
+                SyntaxKind::MACRO_CALL,
+            )
+            .and_then(ast::MacroCall::cast)?
+            .token_tree()?;
+            let mut code = r.expand_code(args.syntax())?;
+            for o in &mut code.origins {
+                o.1 += mark.start;
+            }
+            Some(inner(r, name, code, kind, 0, &mut work.parsed))
+        });
+        match code.filter(|code| fits(code, kind, &mut work.parsed).is_some()) {
             Some(code) => done.push(Piece::new(mark.start, mark.end, code, kind)),
             None => failed.push(mark.start),
         }
     }
+    work.calls = done.len() as u64;
     // A call that breaks the parse of the file does not expand.
     let mut out = build(host, &done);
     let mut parse = SourceFile::parse(&out.text, EDITION);
-    if parse.errors().len() > before {
+    work.parsed += out.text.len() as u64;
+    let mut errors = |text: &str| {
+        work.parsed += text.len() as u64;
+        SourceFile::parse(text, EDITION).errors().len()
+    };
+    let now = parse.errors().len();
+    let before = if now > 0 { errors(&host.text) } else { 0 };
+    if now > before {
         let mut kept: Vec<Piece> = Vec::new();
         for p in done {
             kept.push(p);
@@ -796,5 +876,5 @@ fn splice(
             || kept.binary_search(&m.start).is_ok()
             || written.iter().any(|&(a, b)| a <= m.start && m.start < b)
     });
-    Some((out, new))
+    (Some((out, new)), work)
 }
