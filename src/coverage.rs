@@ -384,6 +384,10 @@ pub fn of_blob(
     blob: &str,
     path: &str,
 ) -> io::Result<Option<Vec<(Item, ItemCoverage)>>> {
+    // Coverage is imported, not derived: a blob without it is not a store miss.
+    if !s.ix.store.exists(Space::Coverage, blob) {
+        return Ok(None);
+    }
     let Some(bytes) = s.ix.store.get(Space::Coverage, blob)? else {
         return Ok(None);
     };

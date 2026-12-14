@@ -406,7 +406,8 @@ $ nanoanalyzer --budget 300 context HEAD axum/src/extract/multipart.rs:240
 Each entry is whole: the source of a target (or its signature alone when the source does not
 fit), one callee, type or caller with its signature and the places of the calls, one test
 with the chain from it to the target, one commit. Entries rank certain before possible, then
-by steps from the target, then by section: source, callees, types, callers, tests, history.
+by steps from the target, then by section: source, callees, types, callers, tests, coverage,
+history.
 The budget keeps entries in that order and skips one that does not fit; the last line counts
 what it left out, by section. The same rules give the same entries on every run.
 
@@ -417,8 +418,10 @@ what it left out, by section. The same rules give the same entries on every run.
   value (`map(f)`); farther callers come from the walk of `tests`, up to 8 steps, with the
   next step on the way.
 - Tests are the tests of `tests` for a change of the target's body, with their chains.
-- History is the last 5 commits that changed the target's file and the target, newest first,
-  with the parts that changed.
+- Coverage is the target's line coverage from `coverage import`, if its blob has a record:
+  lines run of those instrumented, and the tests that ran it.
+- History is the commits among the last 5 of the target's file that changed the target,
+  newest first, with the parts that changed, as `history` says them.
 - Possible callers are the sites with no exact answer, and units up to 2 steps away that the
   walk reaches without an exact chain. A possible group of tests (`tests::*`) that holds a
   certain test ranks with that test.
@@ -426,6 +429,119 @@ what it left out, by section. The same rules give the same entries on every run.
 JSON: `rev`, `target`, `budget`, `tokens`, `entries` (each with `section`, `distance`, `item`,
 `path`, `line`, `tokens` and `text`), and `left_out` (`entries`, `tokens`, and `sections`,
 the count per section).
+
+## api
+
+```text
+$ nanoanalyzer api v0.10.5..v0.11.0          # itertools
+itertools 0.10.5 -> 0.11.0: needs major; manifest bump major: enough
+  major    method      itertools::Itertools::merge_join_by  generics-changed: 2 type parameters (2 required) -> 3 (3 required)
+  major    enum        itertools::Position  generics-changed: 1 type parameters (1 required) -> 0 (0 required)
+  major    variant     itertools::Position::First  struct-kind-changed: tuple -> unit
+  major    method      itertools::Position::into_inner  removed: removed, renamed or hidden
+  minor    method      itertools::EitherOrBoth::as_deref  added: added
+```
+
+For each library crate of both revisions: its public API, the paths that reach an item from
+the crate root through `pub mod`, `pub use` (globs too) and visibility, with the associated
+items, variants, fields, trait impls and derives of each public type. No build: the items are
+read from the source of each revision, one record per blob. Each change has a class and the
+rule that gives it:
+
+| Rule | Class |
+| --- | --- |
+| `removed`: a public path is gone (renamed, hidden, made private, or a type it was under) | major |
+| `kind-changed` (struct to enum, ...); to a type alias of the same name | major; unknown |
+| `params-changed`, `receiver-changed` (`&mut self` to `&self` outside a trait is minor), `abi`, `async`, `unsafe-added`, `const-removed` | major |
+| `generics-changed`: more required type or const parameters, fewer parameters, a lifetime of a type | major |
+| `generics-defaulted`: a parameter with a default added to a type | minor |
+| `bound-added` on a generic, a `where` or a trait (`Self: Trait`); `bound-removed`; both | major; minor; unknown |
+| `trait-item-added` without a default: to an open trait / a sealed one / maybe sealed | major / minor / unknown |
+| `trait-sealed`: a trait that users could implement no longer can | major |
+| `field-added` to a struct or variant constructible by a literal; to a `#[non_exhaustive]` one | major; minor |
+| `field-removed`, `struct-kind-changed` (named, tuple, unit), `non-exhaustive-added` | major |
+| `variant-added` to an exhaustive enum; to a `#[non_exhaustive]` one | major; minor |
+| `copy-added`: `Copy` implemented, so closures that moved the value now copy it | major |
+| `repr` changed, `default-removed` of a trait item | major |
+| `must-use-added`, `deprecated`, `added` (a new public path), `feature-added` | minor |
+| `feature-removed`: a Cargo feature gone | major |
+| A trait impl gone that a std blanket impl may give (`Into`, `ToString`, ...), an auto-trait impl gone (`Send`, `Sync`, ...), a re-export that does not resolve, a changed field or return type, a removal where a macro call of the module may declare the name | unknown |
+| `macro-items`: a module whose macro calls declare items that are not read, and whose file changed | unknown |
+| `unread`: public paths that do not resolve on either side (a macro in scope) | unknown |
+
+A trait is sealed when a supertrait or a type named in a required method's signature is a
+crate item with no public path, or a required item is `#[doc(hidden)]`. The verdict is the
+largest certain class: `major`, `minor`, else `patch`. The manifest bump compares the two
+`version`s: in `0.y.z` a `y` bump is major and a `z` bump minor, in `0.0.z` any bump is
+major. `enough` if the bump is at least the verdict, `too small` if not.
+
+JSON: `from`, `to`, `crates` (each `name`, `package`, `presence` (`both`, `added` or
+`removed`), `old_version`, `new_version`, `needed`, `bumped`, `enough`, `unknown`, `items`
+(public paths before and after), and `changes`, each `class`, `kind`, `path`, `rule` and
+`detail`), and `stats`.
+
+## history
+
+```text
+$ nanoanalyzer history HEAD Searcher::search_path          # ripgrep
+# history HEAD: 1 items
+## Searcher::search_path  crates/searcher/src/searcher/mod.rs:658
+  fdd8510fdd 2020-02-17 [moved from grep-searcher/src/searcher/mod.rs] repo: move all source code in crates directory
+  d9ca529356 2018-08-20 [added] libripgrep: initial commit introducing libripgrep  (Searcher::search_path in grep-searcher/src/searcher/mod.rs)
+  (24 file commits read; the first commit reached)
+```
+
+The commits that changed an item, newest first, at most 50: what changed (`signature`,
+`body`, `attrs`, as item-diff says them; a change of white space or comments only is none),
+a rename in its file (an item of the same kind, container and body under another name), a
+move from another file of the same commit, and its addition. The walk is that of
+`git log -- <path>` on the item's file; at a rename or a move it goes on with the old name or
+path from the commit's first parent. It reads at most 2000 commits of the item's files. The
+date is the committer date. A line ends with the item's name and file when they differ from
+the heading's.
+
+With a commit-graph (`git commit-graph write --reachable --changed-paths`, or
+`git config fetch.writeCommitGraph true`), the walk reads each commit's parents, tree and time
+from it, and skips the trees of a commit whose changed-path filter says the path did not
+change. It is not read in a shallow repository, with replace refs or grafts, or with
+`core.commitGraph` off. `NANOANALYZER_COUNTERS=1` prints what the walk read:
+
+```text
+counters (history walk): commits from the commit-graph 2309, from objects 0; first-parent checks a changed-path filter answered 3958, could not 24
+```
+
+JSON: `rev`, `target`, `items`, each `name`, `path`, `line`, `complete`, `file_commits` and
+`steps`, each `commit`, `date`, `subject`, `path`, `name`, `kind` (`changed`, `renamed`,
+`moved` or `added`), `parts` and `from`.
+
+## coverage
+
+```text
+$ cargo llvm-cov --workspace --lcov --output-path lcov.info
+$ nanoanalyzer coverage import HEAD lcov.info
+imported 41 files (41 blobs) at HEAD
+$ nanoanalyzer coverage import HEAD t_a.info --test 'k$t_a'
+$ nanoanalyzer coverage HEAD src/lib.rs
+# coverage HEAD src/lib.rs (blob 3a5c09e1f2)
+fn a  line 1  4/5 lines  partly covered  tests: k$t_a
+fn b  line 8  0/3 lines  uncovered
+```
+
+`coverage import <rev> <report>...` reads lcov (`SF` and `DA` lines) or `llvm-cov export`
+JSON (the line coverage of its segments, as llvm-cov's own lcov gives it), maps each file to a
+`.rs` path of `<rev>` (under the repository root, else the one path that the report's path
+ends with) and stores the counts by the file's blob. A file the tree does not have is listed.
+With `--test <name>`, the report is that test's: the lines it ran are stored under its name.
+Importing a name again replaces it; reports without a name add up.
+
+Coverage holds for every revision where the file has the same blob: a commit that leaves the
+file alone keeps it, one that changes the file has none for it until the next import.
+`coverage <rev> <path>` gives each item the instrumented lines of its span (with the items in
+it), those run, and the tests that ran one. `context` shows the target's, and `tests` ends
+with the coverage at the old revision of each changed or removed item.
+
+JSON (`coverage`): `rev`, `path`, `blob` (null without a record) and `items`, each `name`,
+`kind`, `line`, `first`, `last`, `instrumented`, `covered` and `tests`.
 
 ## mcp
 
@@ -437,7 +553,7 @@ and a batch or a message over 16 MiB gets `-32600`. Notifications get no answer.
 
 The tools are the commands, with the same names (`item-diff` is `item_diff`) and the same
 output: `context`, `defs`, `refs`, `callers`, `callees`, `outline`, `symbols`, `item_diff`,
-`impact`, `tests` and `swarm`. Each takes `rev` (default `HEAD`) where the command does,
+`impact`, `tests`, `api`, `history` and `swarm`. Each takes `rev` (default `HEAD`) where the command does,
 `format` (`text` or `json`) and `budget` (text only; default 8000 tokens). A command that
 fails gives a result with `isError` and the error line.
 
