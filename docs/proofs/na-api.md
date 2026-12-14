@@ -222,4 +222,5 @@ gone (unknown), modules whose macros declare items (`macro-items`), and the `unr
 - The first `tests` call on reth is unchanged (2.1 to 2.3 s); the walk work here helped
   `context` only.
 - The first `context` on tokio is 5% slower than e938e2c (500 against 477 ms, run
-  49207225984): the outlines of older blobs that the move and rename checks read.
+  49207225984), likely the outlines the move and rename checks read (17 to 153 more store
+  reads per call on 3 tokio functions, local).
