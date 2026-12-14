@@ -77,7 +77,11 @@ Not ranked (keep): the hash, the store, the layout reader, the resolver.
 
 ## Migrated
 
-Nothing yet. No step passes the bar before its requests land: the parser fails 69% of
+Status: the reuse was dropped, and this page stays as a record. One fix on nanoanalyzer's
+side came out of the study: a cold outline now lexes each file once, not twice. CPU is 4% to
+6% lower; see [proofs](proofs/na-reuse.md).
+
+Nothing of nanorust was migrated. No step passes the bar before its requests land: the parser fails 69% of
 broken revisions, and swapping the lexer alone makes the identifier set and the nesting bound
 disagree with the parser on broken input (`bench/reuse`, LEXDIFF). A wrong nesting bound can
 let ra_ap_syntax overflow its stack. `expand.rs`, `facts.rs` and `resolve.rs` are held by
