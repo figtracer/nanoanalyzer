@@ -35,12 +35,12 @@ def test_file(repo, test):
 
 def verify(repo, file, name):
     source = (repo / file).read_text()
-    if re.search(r"\b" + re.escape(name) + r"\b", source):
-        return str(file)
     # axum-macros/src/axum_test.rs emits a second test for calls to Router::nest.
-    original = name.removesuffix("_with_nest_service")
-    if (file.parts[0] == "axum" and original != name
-            and re.search(r"\bfn\s+" + re.escape(original) + r"\b", source)):
+    # The original identifier can be a function name or a nested_route_test! argument.
+    names = [name]
+    if file.parts[0] == "axum" and name.endswith("_with_nest_service"):
+        names.append(name.removesuffix("_with_nest_service"))
+    if any(re.search(r"\b" + re.escape(n) + r"\b", source) for n in names):
         return str(file)
     raise ValueError(f"{name} missing in {file}")
 
