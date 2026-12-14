@@ -441,8 +441,25 @@ impl Laid {
                         })
                         .collect();
                     self.load(ix, texts, &need)?;
-                    let done = on_parse_stacks(&jobs, |(file, _, calls)| {
-                        splice(&self, texts, &scopes, *file, calls)
+                    // The calls expand apart, a few at a time, so that a file with many
+                    // calls spreads over the threads; then each file is read again.
+                    let units: Vec<&[Decision]> = (jobs.iter())
+                        .flat_map(|(_, _, calls)| calls.chunks(CALLS_PER_UNIT))
+                        .collect();
+                    let mut units = on_parse_stacks(&units, |calls| {
+                        expand_calls(&self, texts, &scopes, calls)
+                    })?
+                    .into_iter();
+                    let pieces: Vec<Vec<Expansion>> = (jobs.iter())
+                        .map(|(_, _, calls)| {
+                            let n = calls.len().div_ceil(CALLS_PER_UNIT);
+                            units.by_ref().take(n).flatten().collect()
+                        })
+                        .collect();
+                    let jobs_pieces: Vec<(u32, Vec<Expansion>)> =
+                        jobs.iter().map(|j| j.0).zip(pieces).collect();
+                    let done = on_parse_stacks(&jobs_pieces, |(file, pieces)| {
+                        splice(&self, texts, *file, pieces)
                     })?;
                     for ((file, key, _), (done, work)) in jobs.iter().zip(done) {
                         let stats = &mut ix.macro_stats;
@@ -570,6 +587,7 @@ fn node_at(root: &SyntaxNode, start: u32, end: u32, kind: SyntaxKind) -> Option<
 
 /// The text that replaces a call: its expansion, in parentheses in an expression. `origins`
 /// as in [`Code`], with offsets in `text`.
+#[derive(Clone)]
 struct Piece {
     start: u32,
     end: u32,
@@ -929,34 +947,32 @@ struct Work {
     parsed: u64,
 }
 
-/// Expands the calls of `calls` in the text of `file`. Returns the new text and its facts; the
-/// calls that do not expand stay, and lose their marks.
-fn splice(
+/// Calls that [`Laid::rounds`] gives a thread at a time.
+const CALLS_PER_UNIT: usize = 4;
+
+/// A call of a file and the text that replaces it, if it expands; and the work of the call.
+type Expansion = (u32, Option<Piece>, Work);
+
+/// The expansion of each call of `calls`, all of one file, in order.
+fn expand_calls(
     laid: &Laid,
     texts: &[Option<Text>],
     scopes: &[Vec<(u32, u32)>],
-    file: u32,
     calls: &[Decision],
-) -> (Option<(Text, Facts)>, Work) {
-    let mut work = Work::default();
-    let Some(host) = texts[file as usize].as_ref() else {
-        return (None, work);
+) -> Vec<Expansion> {
+    let mut out = Vec::with_capacity(calls.len());
+    let Some(host) = texts[calls[0].file as usize].as_ref() else {
+        return out;
     };
-    let facts = laid.loaded.facts(file);
+    let facts = laid.loaded.facts(calls[0].file);
     // The rules of each macro, read once per definition.
     let mut rules: Vec<((u32, u32), Option<Named>)> = Vec::new();
-    // The calls that expand, in text order.
-    let mut done: Vec<Piece> = Vec::new();
-    let mut failed: Vec<u32> = Vec::new();
     for d in calls {
+        let mut work = Work::default();
         let mark = &facts.marks[d.call as usize];
         let MarkKind::Call(kind) = mark.kind else {
             continue;
         };
-        if done.last().is_some_and(|l| mark.start < l.end) {
-            // Inside the arguments of a call that expands: the next round sees it again.
-            continue;
-        }
         // The call alone: its tokens are the same wherever it is.
         let call = &host.text[mark.start as usize..mark.end as usize];
         let own = (d.def_file, d.def);
@@ -1001,9 +1017,37 @@ fn splice(
             }
             finish(&table, named, code, kind, 0, &mut work.parsed)
         });
-        match code {
-            Some(code) => done.push(Piece::new(mark.start, mark.end, code, kind)),
-            None => failed.push(mark.start),
+        let piece = code.map(|code| Piece::new(mark.start, mark.end, code, kind));
+        out.push((mark.start, piece, work));
+    }
+    out
+}
+
+/// The text of `file` with its calls replaced by their expansions, and its facts. The calls
+/// that do not expand stay, and lose their marks.
+fn splice(
+    laid: &Laid,
+    texts: &[Option<Text>],
+    file: u32,
+    expanded: &[Expansion],
+) -> (Option<(Text, Facts)>, Work) {
+    let mut work = Work::default();
+    let Some(host) = texts[file as usize].as_ref() else {
+        return (None, work);
+    };
+    let facts = laid.loaded.facts(file);
+    // The calls that expand, in text order.
+    let mut done: Vec<Piece> = Vec::new();
+    let mut failed: Vec<u32> = Vec::new();
+    for (start, piece, w) in expanded {
+        work.parsed += w.parsed;
+        if done.last().is_some_and(|l| *start < l.end) {
+            // Inside the arguments of a call that expands: the next round sees it again.
+            continue;
+        }
+        match piece {
+            Some(p) => done.push(p.clone()),
+            None => failed.push(*start),
         }
     }
     work.calls = done.len() as u64;
