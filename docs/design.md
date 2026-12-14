@@ -353,6 +353,23 @@ lines it ran. An item's coverage is computed at read time from its outline span,
 in how items are cut needs no import again. Any revision where the file has the same blob sees
 the same coverage.
 
+**Per-test coverage of a suite.** `coverage import <rev> --suite` stores, under the tree of
+`<rev>` (space `suite`, format `NACS` 1), the sorted test names; a test's id is its index.
+Each blob gets one record (format `NACB` 1, keyed by tree and blob): the item count, a
+fingerprint of the items' kinds and spans, a bitset of the items with an instrumented line,
+and for each test that ran an item, its id (delta-coded) and a bitset over the items. In
+memory the rows are one `Vec<u64>`, row after row, so ruling a test reads one word per
+change. The record is by item, not by line, because the rule asks only which functions a
+test ran; the fingerprint makes a record of other items unusable rather than wrong.
+
+`tests --coverage <rev>` is a state over the `Selection`: `Ruling::of` takes the picks, walks
+again from the changes that are not soft (`Selection::hard`), and for each soft change looks
+up its old function's bits; `Ruling::keep` gives a test's reason to stay (`Kept`: whole,
+certain, reached, ran a change, or stale) or none. `Narrowed` holds the verdicts and the
+dropped names per pick, which the nextest and cargo commands leave out. If `<rev>` is not
+the range's `from`, `<rev>..<from>` is ruled the same way first, and a test that it keeps is
+kept.
+
 ## Limits
 
 - A file or directory name that is not UTF-8 is shown with `\xNN` for each byte that is not
@@ -566,6 +583,12 @@ cell may abort, crash, panic or hang; each takes less than 60 s in a release bui
 `tests/index.rs` forge the bound with a hook of test builds (`NANOANALYZER_TEST_FORGE_NESTING`).
 macOS does not enforce `ulimit -v`, so that column runs on Linux only.
 
+- `tests --coverage` trusts the suite run: a test that runs other code from run to run
+  (time, randomness, the environment, files that a commit outside the crate changes), or a
+  child process that clears its environment and so writes no profile, can run a changed
+  function that the record says it did not. `bench/coverage/suite.py` leaves out a test
+  whose own profile is missing, and the rule keeps every test the suite does not have. The
+  record is of one build: other features, `cfg`s or toolchains are not checked.
 - `tests` is static. It is not sound where code reaches a change through a name that no
   token holds: code that a procedural macro builds from strings rather than `quote!`
   tokens, `include!` of generated code, a test that reads a file by a computed path that
