@@ -1,0 +1,132 @@
+# Proofs: na-macros
+
+Calls of the repository's `macro_rules!` expand where rustc's textual scope gives the macro
+for certain; what they write (items, modules, imports, impls, calls) is facts and API rows.
+Branch `swarm/na-macros`, on `origin/main` 7b7b1f1. Code tip 2244a9b.
+
+| Claim | Result |
+| --- | --- |
+| A resolved site is exact | precision on 5 repositories, before to after: tokio 0.9998 to 0.9998, serde 1.0 to 1.0, ripgrep 1.0 to 1.0, axum 1.0 to 1.0, syn 0.9998 to 0.9965. The 85 new disagreements are all syn's: SCIP has no definition of a function that a macro writes with the name of a struct ([below](#disagreements)) |
+| More sites resolve | recall, before to after: tokio 0.503 to 0.519, serde 0.316 to 0.449, ripgrep 0.840 to 0.853, axum 0.668 to 0.742, syn 0.304 to 0.662. Functions only: 0.503 to 0.517, 0.379 to 0.471, 0.915 to 0.927, 0.683 to 0.828, 0.665 to 0.789 |
+| Fewer sites are unknown | unknown rate, before to after: tokio 0.373 to 0.371, serde 0.479 to 0.363, ripgrep 0.179 to 0.164, axum 0.471 to 0.400, syn 0.513 to 0.244 |
+| serde's `crate_root!` builds serde_core's module tree | serde "file in no crate" sites 11598 to 5527; the rest are in the `serde` crate, whose `crate_root!` has a `cfg(docsrs)` twin and stays unexpanded |
+| `callers` covers more truth sites | site recall, before to after: tokio 0.794 to 0.795, serde 0.500 to 0.579, ripgrep 0.947 to 0.957, axum 0.554 to 0.637, syn 0.692 to 0.809; silent misses 9 to 7, refuted 0 to 0 |
+| `context` names more callees | callee recall at 2000 tokens, before to after: axum 0.724 to 0.790, ripgrep 0.996 to 0.996, tokio 0.678 to 0.678 |
+| The differential fuzzer finds no wrong certain answer | 0 wrong in 300 seeds locally, 66 certain answers per 100 seeds at a function that a macro declares (before: 0); Linux run below |
+| Warm speed | `callers` warm, before to after: syn 55 to 61 ms, tokio 81 to 86 ms, serde 46 to 50 ms, axum 53 to 57 ms, ripgrep 44 to 49 ms (+5 to +11%) |
+| Cold speed and store | over the 10% bar: cold `callers` syn 0.11 to 0.64 s, tokio 0.25 to 0.40 s, serde 0.10 to 0.23 s, axum 0.12 to 0.18 s, ripgrep 0.09 to 0.22 s; store syn 1.19 to 3.18 MB, tokio 4.06 to 5.00 MB, serde 1.15 to 2.00 MB, axum 1.54 to 2.29 MB, ripgrep 0.96 to 1.72 MB ([below](#limits)) |
+
+Local numbers: macOS 26.5, arm64, rust-analyzer SCIP indexes of `bench/compare/repos.tsv` at
+the revisions there, `python3 bench/compare/edges.py` and `callers.py` with `--check`, the
+baselines saved from 2244a9b. `bench/mcp/score.py` without sem. Timings: the mean of two
+alternating runs of each binary, each on an empty store, then warm.
+
+`INDEX_VERSION` goes from 36 to 38: facts format 17 has the `cfg_attr` path of a module,
+format 18 the marks of `macro_rules!`, `mod` items and calls.
+
+## What was added
+
+| Step | Commit | Effect |
+| --- | --- | --- |
+| A module whose `cfg_attr` path names a file that does not exist is at its plain path | 978d64a (test), 641026e | serde_core's `#[cfg_attr(docsrs, path = "core/de/mod.rs")] pub mod de;` |
+| Expansion: a call whose macro is certain in textual scope, whose expansion parses in place and keeps the call's names apart from the macro's locals, is spliced into its file; tokens from the call keep their place, tokens the macro writes have none | 28215b7 (test), ff89d37 | syn recall 0.304 to 0.662 |
+| `callers.py` counts no line of a multi-line `use` as a call site | 9819795 (test), 6fef69b | axum truth sites 749 to 1024 |
+| Baselines | 7665d61 | |
+| The fuzzer writes `macro_rules!` that declare functions, impls and modules, directly, through another macro, from a `#[macro_use]` module, or with `cfg` twins | 86b8fe0 | |
+| A call that did not expand is not tried again | 028219c (test), a5658b5 | with 2244a9b: syn rounds 8 to 5, cold 1.47 to 0.64 s, store 5.49 to 3.18 MB |
+| A macro's calls of itself expand in the same round; one parse per expanded text; splices on parse stacks; surfaces once | 2244a9b | |
+
+A name that a macro's transcriber writes has no place in the file: a site that resolves to
+such an item is `unknown: item written by a macro`, and a call token that the macro writes
+several times is one site, `unknown: macro writes it several times` where the copies differ.
+
+## Findings
+
+Each has a test-only commit that fails and a fix commit.
+
+### na-macros-1: a module with a `cfg_attr` path in no crate
+
+Existing code (`src/facts.rs`, `src/resolve.rs`). A `#[cfg_attr(c, path = "f")]` made the
+module's file unreadable, so serde_core's modules were in no crate.
+
+Test `a_module_with_a_cfg_attr_path_is_where_its_one_file_is`, 978d64a; fix 641026e.
+
+```
+tests/edges.rs:135
+  left: "unknown: module file not found"
+ right: "k::de::in_de"
+```
+
+Complete: one `cfg_attr` path is read; a module with two path attributes stays unplaced.
+
+### na-macros-2: items, modules and calls that a macro writes
+
+Limit of the existing code (`docs/design.md`: "Module trees that a macro builds elsewhere are
+not followed"). Test `tests/macros.rs`, 28215b7; feature ff89d37. On 7b7b1f1, 5 of 9 fail:
+
+```
+a_module_tree_that_a_macro_of_another_file_declares
+  left: "unknown: macro in scope"
+ right: "k::de::in_de"
+an_item_named_by_the_call_is_at_its_name_in_the_call
+  left: "unknown: macro in scope"
+ right: "k::made"
+```
+
+Tests of `tests/edges.rs` whose answers change, each now rustc's: `any! { impl P { fn go } }`
+gives `P` a `go` (was `unknown`), `two!(x.b())` takes the macro in scope, not the one in a
+module without `#[macro_use]`, `mk!(free)` binds `free` (no call), `dropped!(x.b())` drops
+its argument (no site).
+
+### na-macros-3: the callers scorer counts lines of a multi-line `use`
+
+Existing code (`bench/compare/callers.py`). Only the first line of a `use` was skipped, so
+`put` on the third line of axum's `pub use self::method_routing::{..}` was a silent miss.
+
+Test `UseLines` in `bench/compare/test_edges.py`, 9819795; fix 6fef69b.
+
+```
+AttributeError: module 'callers' has no attribute 'use_lines'
+```
+
+### na-macros-4: a call that did not expand is tried again
+
+New code (ff89d37). The marks of calls that did not expand were dropped only in the round that
+tried them; the next round read the file's text again and tried them again, up to 8 rounds.
+
+Test `a_call_that_does_not_expand_is_not_tried_again_in_later_rounds`, 028219c; fix a5658b5.
+
+```
+tests/macros.rs
+  left: 7
+ right: 5
+```
+
+## Disagreements
+
+The 85 new syn sites are `token::Paren`, `token::Bracket`, `token::Brace` and
+`token::Underscore` as values or calls. `define_delimiters!` writes `pub struct $name` and
+`pub fn $name`, both named by one token of the call; nanoanalyzer answers that token
+(`src/token.rs:811:30`), the definition of both. SCIP has no definition occurrence for the
+function (`token/Paren().` has none), so no answer at it can agree.
+
+`callers` on tokio: 22 more caller entities with no truth site, all in `#[tokio::test]` bodies
+of `tokio/tests/udp.rs`, where SCIP records no occurrence; none is refuted.
+
+## Limits
+
+- Cold runs and the store grow with the code that macros write. A file with an expanded call
+  has a second set of facts, of its expanded text, per round, and one surface. syn writes
+  most of its syntax tree through macros: its expanded texts are 4 times its own.
+- serde's `crate_root!` in the `serde` crate has a `#[cfg(docsrs)]` twin from a module: it
+  is not certain, so it does not expand.
+- A call by path (`$crate::m!`, `crate::m!`) and a `#[macro_export]` macro of another crate do
+  not expand. Nor a call whose fragments include `item`, `block`, `stmt`, `vis` or `lifetime`
+  where the expander declines.
+- An item whose name the macro writes (`fn new` in the transcriber) has no place in a file:
+  a site that names it is `unknown`.
+
+## Rejected
+
+- Storing only the last round's facts: the next round's calls are decided from each round's
+  facts of every file, so a warm run would read every text.
