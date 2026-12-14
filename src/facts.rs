@@ -23,7 +23,7 @@ use crate::{
 };
 
 const MAGIC: &[u8; 4] = b"NAFX";
-const FORMAT: u8 = 16;
+const FORMAT: u8 = 17;
 
 /// No row: the file's root scope has no parent, a glob has no name, and so on.
 pub const NONE: u32 = u32::MAX;
@@ -83,8 +83,11 @@ pub struct Template {
 pub struct ModDecl {
     pub def: u32,
     pub path: u32,
-    /// The path attribute could not be read, as under `cfg_attr`.
+    /// The path attribute could not be read.
     pub opaque: bool,
+    /// The path is that of a `cfg_attr`: the file is there under its condition only, else
+    /// where a declaration without it puts it.
+    pub cfg: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -655,7 +658,7 @@ impl Facts {
         for m in &self.mods {
             w.varint(m.def.into());
             opt(&mut w, m.path);
-            w.u8(m.opaque.into());
+            w.u8(u8::from(m.opaque) | u8::from(m.cfg) << 1);
         }
         // The segments of the sites follow those of the other tables, in site order, so a
         // site's start is implied.
@@ -799,10 +802,12 @@ impl Facts {
             });
         }
         for _ in 0..r.count()? {
+            let (def, path, bits) = (r.u32()?, unopt(&mut r)?, r.u8()?);
             f.mods.push(ModDecl {
-                def: r.u32()?,
-                path: unopt(&mut r)?,
-                opaque: r.u8()? != 0,
+                def,
+                path,
+                opaque: bits & 1 != 0,
+                cfg: bits & 2 != 0,
             });
         }
         let mut line = 0u32;
@@ -1618,6 +1623,7 @@ impl Extract {
                             def,
                             path: NONE,
                             opaque,
+                            cfg: false,
                         });
                     }
                     (vis, opaque, after_mod) = (String::new(), false, false);
@@ -2043,17 +2049,29 @@ impl Extract {
                     return Descend::No;
                 }
                 let def = self.def(Kind::Mod, Some(name), node, false);
-                let path = attrs(node).find_map(|a| path_attr(&a));
+                // Two path attributes, as under two `cfg_attr`s, put the file in two places.
+                let mut paths = attrs(node).filter_map(|a| path_attr(&a));
+                let first = paths.next();
+                let path = match paths.next() {
+                    Some(_) => Some(PathAttr::Opaque),
+                    None => first,
+                };
                 if inline {
                     let scope = self.push_scope(node, true, path.is_some());
                     self.out.defs[def as usize].link = scope;
                 } else {
-                    let (path, opaque) = match path {
-                        Some(Some(p)) => (self.sym_exact(&p), false),
-                        Some(None) => (NONE, true),
-                        None => (NONE, false),
+                    let (path, opaque, cfg) = match path {
+                        Some(PathAttr::Plain(p)) => (self.sym_exact(&p), false, false),
+                        Some(PathAttr::Cfg(p)) => (self.sym_exact(&p), false, true),
+                        Some(PathAttr::Opaque) => (NONE, true, false),
+                        None => (NONE, false, false),
                     };
-                    self.out.mods.push(ModDecl { def, path, opaque });
+                    self.out.mods.push(ModDecl {
+                        def,
+                        path,
+                        opaque,
+                        cfg,
+                    });
                 }
             }
             K::FN | K::CONST | K::STATIC => {
@@ -3375,14 +3393,45 @@ pub(crate) fn attrs(node: &SyntaxNode) -> impl Iterator<Item = String> {
 }
 
 /// For an attribute that sets or may set a module's path: the path, if it is a plain string.
-fn path_attr(attr: &str) -> Option<Option<String>> {
-    let plain = attr
-        .strip_prefix("#[path=\"")
-        .and_then(|rest| rest.strip_suffix("\"]"))
-        .filter(|p| !p.contains(['"', '\\']));
-    match plain {
-        Some(p) => Some(Some(p.to_string())),
-        None if attr.starts_with("#[path") || attr.contains("path=") => Some(None),
+fn path_attr(attr: &str) -> Option<PathAttr> {
+    let file = |rest: &str| {
+        rest.strip_prefix("path=\"")
+            .and_then(|r| r.strip_suffix('"'))
+            .filter(|p| !p.contains(['"', '\\']))
+            .map(str::to_string)
+    };
+    if let Some(p) = attr
+        .strip_prefix("#[")
+        .and_then(|a| a.strip_suffix(']'))
+        .and_then(file)
+    {
+        return Some(PathAttr::Plain(p));
+    }
+    // `#[cfg_attr(condition, path = "file")]`, with no other attribute.
+    let cfg = attr
+        .strip_prefix("#[cfg_attr(")
+        .and_then(|a| a.strip_suffix(")]"))
+        .and_then(|inner| {
+            let mut depth = 0i32;
+            let mut commas = inner.char_indices().filter(|&(_, c)| {
+                depth += i32::from(c == '(') - i32::from(c == ')');
+                c == ',' && depth == 0
+            });
+            let (at, _) = commas.next()?;
+            commas.next().is_none().then(|| file(&inner[at + 1..]))?
+        });
+    match cfg {
+        Some(p) => Some(PathAttr::Cfg(p)),
+        None if attr.starts_with("#[path") || attr.contains("path=") => Some(PathAttr::Opaque),
         None => None,
     }
+}
+
+/// A `#[path]` attribute of a `mod` item.
+enum PathAttr {
+    Plain(String),
+    /// Under `cfg_attr`.
+    Cfg(String),
+    /// One that this module does not read.
+    Opaque,
 }
