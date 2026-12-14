@@ -241,3 +241,12 @@ fn sealed_by_unnameable_type() {
     let next = "mod m { pub struct Marker; }\npub trait T { fn f(&self); fn g(&self); fn marker(&self) -> m::Marker; }\n";
     assert_eq!(findings(lib, next), ["minor trait-item-added k::T::g"]);
 }
+
+/// Associated types of impls are not types that a signature names: `Self::Future` does not
+/// seal a trait.
+#[test]
+fn associated_type_names_do_not_seal() {
+    let lib = "pub struct W;\npub trait T { type Future; fn f(&self) -> Self::Future; }\nimpl T for W { type Future = u8; fn f(&self) -> u8 { 0 } }\n";
+    let next = "pub struct W;\npub trait T { type Future; fn f(&self) -> Self::Future; fn g(&self); }\nimpl T for W { type Future = u8; fn f(&self) -> u8 { 0 } fn g(&self) {} }\n";
+    assert_eq!(findings(lib, next), ["major trait-item-added k::T::g"]);
+}

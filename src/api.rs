@@ -1043,6 +1043,8 @@ pub struct Pub {
 #[derive(Clone, Debug, Default)]
 pub struct CrateApi {
     pub name: String,
+    /// The crate's index in the layout.
+    pub krate: u32,
     pub package: String,
     pub version: Option<String>,
     pub features: Vec<String>,
@@ -1143,6 +1145,7 @@ impl Side {
         modules.dedup();
         CrateApi {
             name: c.name.clone(),
+            krate,
             package: package.name.clone(),
             version: package.version.clone(),
             features: package.features.clone(),
@@ -2078,32 +2081,60 @@ fn sealed(at: At, path: &str) -> Sealed {
         })
         .collect();
     public.sort_unstable();
+    // Whether the crate's own item definitions of `name` among `kinds` have no public path.
+    let hidden = |name: &str, kinds: &[Kind]| -> Sealed {
+        let world = &side.world;
+        let defs = world.defs_named(name);
+        let defs = defs.iter().filter(|&&id| {
+            let d = world.def(id);
+            d.owner == NONE && kinds.contains(&d.kind) && world.file_in_crate(id.file, api.krate)
+        });
+        let hidden = |id: &DefId| {
+            side.row_of(*id)
+                .is_none_or(|row| public.binary_search(&(id.file, row)).is_err())
+        };
+        let (n, h) = defs.fold((0, 0), |(n, h), id| (n + 1, h + usize::from(hidden(id))));
+        match (n, h) {
+            (0, _) | (_, 0) => Sealed::No,
+            _ if h == n => Sealed::Yes,
+            _ => Sealed::Maybe("; the trait may be sealed: a name it uses is ambiguous"),
+        }
+    };
     let mut verdict = Sealed::No;
+    let mut weigh = |v: Sealed| match v {
+        Sealed::Yes => true,
+        Sealed::Maybe(_) => {
+            verdict = v;
+            false
+        }
+        Sealed::No => false,
+    };
+    // A supertrait with no public path.
     for atom in surface.list(r.bounds) {
         let Some(bound) = atom.strip_prefix("Self: ") else {
             continue;
         };
         let name = bound.split('<').next().unwrap_or("");
         let name = name.rsplit("::").next().unwrap_or("").trim();
-        let world = &side.world;
-        let traits: Vec<DefId> = world
-            .defs_named(name)
-            .iter()
-            .copied()
-            .filter(|&id| world.def(id).kind == Kind::Trait)
-            .collect();
-        let hidden = |id: &DefId| {
-            side.row_of(*id)
-                .is_none_or(|row| public.binary_search(&(id.file, row)).is_err())
-        };
-        match traits.len() {
-            0 => {}
-            _ if traits.iter().all(hidden) => return Sealed::Yes,
-            _ if traits.iter().any(hidden) => {
-                verdict =
-                    Sealed::Maybe("; the trait may be sealed: a supertrait's name is ambiguous")
+        if weigh(hidden(name, &[Kind::Trait])) {
+            return Sealed::Yes;
+        }
+    }
+    // A required item whose signature names a type with no public path.
+    const TYPES: [Kind; 4] = [Kind::Struct, Kind::Enum, Kind::Union, Kind::Type];
+    for c in surface.children(row) {
+        let c = &surface.rows[c as usize];
+        if c.flags & DEFAULT != 0 || c.kind != Kind::Fn {
+            continue;
+        }
+        let texts = surface.list(c.params).chain([surface.text(c.ty)]);
+        for text in texts {
+            let names = text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '$'));
+            for name in names.filter(|n| n.starts_with(|ch: char| ch.is_ascii_uppercase())) {
+                if weigh(hidden(name, &TYPES)) {
+                    return Sealed::Yes;
+                }
             }
-            _ => {}
         }
     }
     verdict

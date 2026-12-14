@@ -1127,6 +1127,17 @@ impl World {
         (modules[m as usize].decl == decl).then_some(m)
     }
 
+    /// Whether crate `krate` has the file `file`.
+    pub fn file_in_crate(&self, file: u32, krate: u32) -> bool {
+        let laid = &self.laid;
+        let file_of = |m: u32| laid.modules[m as usize].file;
+        let from = laid.by_place.partition_point(|&m| file_of(m) < file);
+        laid.by_place[from..]
+            .iter()
+            .take_while(|&&m| file_of(m) == file)
+            .any(|&m| laid.modules[m as usize].krate == krate)
+    }
+
     /// The modules that are at `(file, scope)`: one per crate that has the file.
     pub fn modules_at(&self, file: u32, scope: u32) -> impl Iterator<Item = u32> + '_ {
         let laid = &self.laid;
