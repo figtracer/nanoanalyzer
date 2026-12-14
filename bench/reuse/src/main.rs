@@ -1,7 +1,7 @@
 //! nanoanalyzer's parser (ra_ap_syntax) against nanorust-syntax on the files under the given
 //! roots (see docs/reuse.md). Default: speed, failures and item counts. With one env var set:
 //! BROKEN (broken-code tolerance), LEXDIFF (token streams), KINDS (items per kind),
-//! EXPAND (macro_rules expansion), SIZES (token and node counts). V=1 lists parse failures.
+//! EXPAND (macro_rules expansion), SIZES (token and node counts), LEXES (lexes per outline). V=1 lists parse failures.
 //!
 //! cargo run --release --manifest-path bench/reuse/Cargo.toml -- <dir>...
 use nanorust_syntax::{Edition, File, identity};
@@ -31,6 +31,9 @@ fn main() {
     }
     if std::env::var("EXPAND").is_ok() {
         return expand_cmp(&args);
+    }
+    if std::env::var("LEXES").is_ok() {
+        return lexes(&args);
     }
     if std::env::var("SIZES").is_ok() {
         return sizes(&args);
@@ -486,6 +489,29 @@ pub fn sizes(roots: &[String]) {
             st.nodes,
             (st.tokens * 9 + st.nodes * 13) / 1_000_000,
             max_file
+        );
+    }
+}
+
+/// Lexes of a cold outline (`outline::parse`) per file, from nanoanalyzer's counter.
+pub fn lexes(roots: &[String]) {
+    for root in roots {
+        let mut paths = Vec::new();
+        files(std::path::Path::new(root), &mut paths);
+        let (mut generated, mut refused) = (0, 0);
+        let before = nanoanalyzer::outline::lexes();
+        let start = Instant::now();
+        for p in &paths {
+            match nanoanalyzer::outline::parse(&std::fs::read(p).unwrap()) {
+                Ok(o) => generated += o.generated.len(),
+                Err(_) => refused += 1,
+            }
+        }
+        let t = start.elapsed();
+        println!(
+            "{root}: files {} lexes {} (generated items {generated}, refused {refused}) in {t:?}",
+            paths.len(),
+            nanoanalyzer::outline::lexes() - before
         );
     }
 }
