@@ -330,6 +330,45 @@ numbers do not measure which tests would run. For example, ripgrep integration
 tests launch a binary, so `tests` can select them even when `impact` never
 reaches their files. See `docs/proofs/na-peers.md` for the commands and limits.
 
+## Agents with and without nanoanalyzer
+
+Does a coding agent do real tasks better with the MCP server than with grep, file reads and
+cargo alone? Not clearly. Same agent (`codex exec`, `gpt-6-sol`, effort medium), prompt and
+tools in both arms; the only difference is the server and one prompt line. 95% bootstrap
+intervals over tasks; time is wall time minus waits for the machine cargo lock
+([proofs and method](proofs/na-eval.md), `bench/agent-eval/`).
+
+Localization, 25 merged reth PRs at their parent, 2 runs per arm: list the existing items
+the PR must change. Truth from the syn oracle of `bench/compare/`.
+
+| | With | Without | With − without |
+| --- | --- | --- | --- |
+| Recall | 0.849 | 0.817 | +0.032 [−0.000, +0.066] |
+| Precision | 0.876 | 0.861 | +0.015 [−0.026, +0.056] |
+| F1 | 0.840 | 0.814 | +0.026 [+0.001, +0.056] |
+| Tokens | 346,159 | 225,310 | +54% [+19%, +110%] |
+| Uncached tokens | 45,364 | 35,484 | +28% [+21%, +35%] |
+| Time | 62 s | 55 s | +7 s [+1, +16] |
+| Tool calls | 20 | 15 | +5 [+3, +8] |
+
+Fixes, 10 merged bug fixes (9 ripgrep, 1 axum) at their parent, from the issue text, 2 runs
+per arm. Success: the fix's own tests pass and no test that passed before fails.
+
+| | With | Without | With − without |
+| --- | --- | --- | --- |
+| Success | 17 of 20 | 17 of 20 | 0.00 [−0.15, +0.15] |
+| Tokens | 945,846 | 799,517 | +18% [−10%, +51%] |
+| Time | 151 s | 130 s | +21 s [−20, +81] |
+| `cargo test` runs | 4.4 | 4.1 | +0.3 [−0.4, +1.0] |
+
+The agents called `context` 143 times, `outline` 21, `symbols` 6, `history` 2, and nothing
+else; they skipped the server in 9 of 20 fix runs. No answer was wrong; 7 calls failed on
+agent mistakes (a misspelled type, a line outside any item). The extra tokens are mostly the
+`context` answers (median 11 KB per call). 146 runs, 64.5 million tokens.
+
+Limits: one agent and model; PR and issue texts often name the code, so grep finds most of
+it; the fix set is small and mostly old ripgrep fixes; localization tests are not scored.
+
 ## MCP and context
 
 `context` against sem 0.30.1's context (`sem_find`, mode `context`), both over MCP, at the
