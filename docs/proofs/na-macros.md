@@ -2,7 +2,7 @@
 
 Calls of the repository's `macro_rules!` expand where rustc's textual scope gives the macro
 for certain; what they write (items, modules, imports, impls, calls) is facts and API rows.
-Branch `swarm/na-macros`, on `origin/main` 7b7b1f1. Code tip 2244a9b.
+Branch `swarm/na-macros`, on `origin/main` 7b7b1f1. Code tip f16c6f3; the commits after it change baselines and documents only.
 
 | Claim | Result |
 | --- | --- |
@@ -12,11 +12,12 @@ Branch `swarm/na-macros`, on `origin/main` 7b7b1f1. Code tip 2244a9b.
 | serde's `crate_root!` builds serde_core's module tree | serde "file in no crate" sites 11598 to 5527; the rest are in the `serde` crate, whose `crate_root!` has a `cfg(docsrs)` twin and stays unexpanded |
 | `callers` covers more truth sites | site recall, before to after: tokio 0.794 to 0.795, serde 0.500 to 0.579, ripgrep 0.947 to 0.957, axum 0.554 to 0.637, syn 0.692 to 0.809; silent misses 9 to 7, refuted 0 to 0 |
 | `context` names more callees | callee recall at 2000 tokens, before to after: axum 0.724 to 0.790, ripgrep 0.996 to 0.996, tokio 0.678 to 0.678 |
-| The differential fuzzer finds no wrong certain answer | 0 wrong in 300 seeds locally, 66 certain answers per 100 seeds at a function that a macro declares (before: 0); Linux run below |
-| Warm speed | `callers` warm, before to after: syn 55 to 61 ms, tokio 81 to 86 ms, serde 46 to 50 ms, axum 53 to 57 ms, ripgrep 44 to 49 ms (+5 to +11%) |
-| Cold speed and store | over the 10% bar: cold `callers` syn 0.11 to 0.64 s, tokio 0.25 to 0.40 s, serde 0.10 to 0.23 s, axum 0.12 to 0.18 s, ripgrep 0.09 to 0.22 s; store syn 1.19 to 3.18 MB, tokio 4.06 to 5.00 MB, serde 1.15 to 2.00 MB, axum 1.54 to 2.29 MB, ripgrep 0.96 to 1.72 MB ([below](#limits)) |
+| The differential fuzzer finds no wrong certain answer | 0 wrong of 142596 certain answers on 40000 seeds (35607 valid crates); 23177 of them name a function that a macro declares (before: 0) |
+| `api` misses fewer breaking changes | syn: 66 missed of 120 to 10; precision 46/48 to 108/110. 19 new extras, each a real break with no cargo-semver-checks lint: axum's `*_service` add `T: Sync` in 0.8.0 through `top_level_service_fn!`, itertools 0.13.0 drops the `DoubleEndedIterator` impls of `ConsTuples`. Precision per review: 200 of 200 |
+| Warm speed | `callers` warm, macOS, before to after: syn 55 to 61 ms, tokio 81 to 86 ms, serde 46 to 50 ms, axum 53 to 57 ms, ripgrep 44 to 49 ms (+5 to +11%); Linux: 30 to 40 ms, 40 to 50 ms, 10 to 20 ms, 20 to 30 ms, 10 to 20 ms (10 ms resolution) |
+| Cold speed, memory and store | over the 10% bar. Linux cold `callers`: syn 0.17 to 1.69 s, tokio 0.34 to 0.75 s, serde 0.10 to 0.61 s, axum 0.16 to 0.47 s, ripgrep 0.12 to 0.58 s. Store (facts + api): syn 0.86 to 2.52 MB, tokio 1.94 to 2.63 MB, serde 0.46 to 1.23 MB, axum 0.68 to 1.34 MB, ripgrep 0.70 to 1.35 MB. MCP peak RSS (latency check): axum 42 to 53 MB, ripgrep 43 to 52 MB; tokio passes ([below](#limits)) |
 
-Local numbers: macOS 26.5, arm64, rust-analyzer SCIP indexes of `bench/compare/repos.tsv` at
+Linux runs: GitHub Actions `ubuntu-latest`, workflows `proof` and `proof-na-api` on `proof/na-macros-*`. Final runs 49219108011 (`proof`: suite, fuzz, edges and callers `--check` on 6 repositories, all green) and 49219107947 (`proof-na-api`: every scorer; red on the MCP peak-RSS check for axum and ripgrep, and on `api` until the baseline commit after f16c6f3). The Linux edges numbers equal the local ones. Local numbers: macOS 26.5, arm64, rust-analyzer SCIP indexes of `bench/compare/repos.tsv` at
 the revisions there, `python3 bench/compare/edges.py` and `callers.py` with `--check`, the
 baselines saved from 2244a9b. `bench/mcp/score.py` without sem. Timings: the mean of two
 alternating runs of each binary, each on an empty store, then warm.
@@ -125,6 +126,9 @@ of `tokio/tests/udp.rs`, where SCIP records no occurrence; none is refuted.
   where the expander declines.
 - An item whose name the macro writes (`fn new` in the transcriber) has no place in a file:
   a site that names it is `unknown`.
+
+- stateless (no `--check`): function recall 0.760 against 0.786 at ec7b4b2, resolved 2042
+  against 2065, precision 1.0; not compared with 7b7b1f1, so not yet attributed.
 
 ## Rejected
 
