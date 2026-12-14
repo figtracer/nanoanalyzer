@@ -709,6 +709,21 @@ impl<S: ObjectSource> Index<S> {
         self.outline(blob).map_err(|e| at(e, path))
     }
 
+    /// [`Index::outline_at`] without a fetch: an error if a partial clone lacks the blob and
+    /// the store the outline.
+    pub fn local_outline_at(&mut self, blob: &str, path: &str) -> io::Result<Outline> {
+        if self.source.partial()
+            && !self.stored(Space::Outline, blob)
+            && !self.source.present(blob)?
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("blob {blob} of `{path}` is not in the partial clone"),
+            ));
+        }
+        self.outline_at(blob, path)
+    }
+
     pub fn outline(&mut self, blob: &str) -> io::Result<Outline> {
         self.reads.outlines += 1;
         if let Some(bytes) = self.store.get(Space::Outline, blob)? {

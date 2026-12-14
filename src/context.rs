@@ -600,7 +600,7 @@ fn history(
             };
             let tree = s.ix.source.commit_tree(commit)?;
             match layout::blob_at(&mut s.ix.source, &tree, path)? {
-                Some(blob) => s.ix.outline_at(&blob, path),
+                Some(blob) => s.ix.local_outline_at(&blob, path),
                 None => Ok(Outline::default()),
             }
         };

@@ -40,6 +40,11 @@ pub trait ObjectSource {
     fn prefetch(&mut self, _roots: &[ObjectId], _blobs: &[ObjectId]) -> io::Result<()> {
         Ok(())
     }
+
+    /// Whether an object is here, without fetching it.
+    fn present(&mut self, _id: &str) -> io::Result<bool> {
+        Ok(true)
+    }
 }
 
 /// A git command in `repo`. Replace objects are ignored: `git replace` would make an id read
@@ -189,9 +194,11 @@ impl GitSource {
             return Ok(String::from_utf8_lossy(&out.stdout).trim().to_string());
         }
         if self.names.is_none() {
+            // Never fetches: a missing object answers `missing` (see `present`).
             let mut cmd = Command::new("git");
             cmd.arg("-C")
                 .arg(&self.repo)
+                .env("GIT_NO_LAZY_FETCH", "1")
                 .args(["cat-file", "--batch-check=%(objectname) %(objecttype)"]);
             self.names = Some(Batch::start(cmd)?);
         }
@@ -496,6 +503,14 @@ impl ObjectSource for GitSource {
 
     fn partial(&self) -> bool {
         !self.promisors.is_empty()
+    }
+
+    fn present(&mut self, id: &str) -> io::Result<bool> {
+        match self.rev_parse(id.as_ref(), id.as_ref()) {
+            Ok(_) => Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        }
     }
 
     /// Fetches the listed blobs that are missing in one `git fetch`. Left to `cat-file`, git
