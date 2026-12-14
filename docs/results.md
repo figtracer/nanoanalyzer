@@ -465,8 +465,24 @@ cargo-semver-checks has no lint for.
 
 First `context` of a session on reth, Linux, blobless clone, warm store:
 
-{{RETH}}
+| Binary | First `context` | Warm `context` p50 | First `tests` | Peak RSS |
+| --- | --- | --- | --- | --- |
+| e938e2c (before) | 1369 ms | 42.6 ms | 2213 ms | 403 MB |
+| this branch, no commit-graph | 920 ms | 41.4 ms | 2086 ms | 404 MB |
+| this branch, `commit-graph write --reachable --changed-paths` | 276 ms | 42.1 ms | 2273 ms | 405 MB |
+
+Run 49205186491, `bench/mcp/latency.py --n 20`, reth bf41f74, load 1.3 to 1.6. The first
+`context` was 826 ms before the last round (eb794b5) and 1773 ms after it (run 49196262068).
 
 `coverage` on ripgrep (cargo llvm-cov, Linux):
 
-{{COVERAGE}}
+| Measure | ripgrep 3e85c6c |
+| --- | --- |
+| `.rs` files in the report and the tree | 68 |
+| Items checked (all, not a sample) | 3725, 2563 with instrumented lines |
+| Items whose lines differ from the lcov lines of their span | 0 |
+| Items whose lines from the llvm-cov JSON differ from the lcov | 0 |
+| Per-test reports (10 grep-searcher tests, one profile each) | 44 items run; 0 differ in the tests listed |
+
+Run 49205186491 (`bench/coverage/check.py`, baseline `bench/coverage/baseline.json`). sem
+0.30.1 has no coverage command.

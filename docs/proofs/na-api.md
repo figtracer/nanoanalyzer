@@ -65,14 +65,29 @@ The walk on ripgrep, `history HEAD Searcher::search_path` (local, load 1.2 to 2.
 | No commit-graph | 0.64 s | 0.14 s | 6934 | objects: 2309 |
 | Commit-graph with changed paths | 0.26 s | 0.06 s | 357 | graph: 2309; filter answered 3958, could not 24 |
 
-First `context` of a session on reth bf41f74 (Linux, blobless clone, warm store, run
-{{RUN}}):
+First `context` of a session on reth bf41f74 (Linux, blobless clone, warm store):
 
-{{RETH}}
+| Binary | First `context` | Warm `context` p50 | First `tests` | Peak RSS |
+| --- | --- | --- | --- | --- |
+| e938e2c (before) | 1369 ms | 42.6 ms | 2213 ms | 403 MB |
+| this branch, no commit-graph | 920 ms | 41.4 ms | 2086 ms | 404 MB |
+| this branch, `commit-graph write --reachable --changed-paths` | 276 ms | 42.1 ms | 2273 ms | 405 MB |
 
-### coverage
+Run 49205186491, `bench/mcp/latency.py --n 20`, reth bf41f74, load 1.3 to 1.6. The first
+`context` was 826 ms before the last round (eb794b5) and 1773 ms after it (run 49196262068).
 
-{{COVERAGE}}
+### coverage against llvm-cov
+
+| Measure | ripgrep 3e85c6c |
+| --- | --- |
+| `.rs` files in the report and the tree | 68 |
+| Items checked (all, not a sample) | 3725, 2563 with instrumented lines |
+| Items whose lines differ from the lcov lines of their span | 0 |
+| Items whose lines from the llvm-cov JSON differ from the lcov | 0 |
+| Per-test reports (10 grep-searcher tests, one profile each) | 44 items run; 0 differ in the tests listed |
+
+Run 49205186491 (`bench/coverage/check.py`, baseline `bench/coverage/baseline.json`). sem
+0.30.1 has no coverage command.
 
 ## Findings
 
@@ -180,4 +195,14 @@ gone (unknown), modules whose macros declare items (`macro-items`), and the `unr
 
 ## Remaining
 
-{{REMAINING}}
+- `tests` does not narrow its selection by per-test coverage, so whether that raises its
+  precision with 0 missed on `bench/impact/mutate.py` is not measured. Per-test coverage of
+  a whole suite (one profile per test) is the cost to weigh; this run did 10 tests.
+- syn's macro-declared items (66 breaking changes) need a `macro_rules!` expander.
+- `api` reads one crate per library target; proc-macro crates and `#[cfg]`-gated APIs per
+  feature set are taken as written, without evaluating `cfg`.
+- The first `tests` call on reth is unchanged (2.1 to 2.3 s); the walk work here helped
+  `context` only.
+- One flaky latency check: tokio `context/first` 712.8 ms over its limit of 692 ms in run
+  49205186491, on a runner where every first call was 30 to 50% slower than in runs
+  49203246906 and 49203975875 (callers 527 against 391 to 409 ms).
