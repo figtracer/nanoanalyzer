@@ -2086,15 +2086,17 @@ impl Sides {
             (&mut old_seeds, &mut old_soft),
             (&mut new_seeds, &mut new_soft),
         ] {
-            // A unit that another change seeds too is not soft.
-            seeds.sort_unstable_by_key(|s| s.unit);
+            // Every soft seed is a seed. A unit that another change seeds too is not soft.
             soft.sort_unstable();
             soft.dedup();
-            soft.retain(|x| seeds.binary_search_by_key(&x.0, |s| s.unit).is_err());
-            seeds.extend(soft.iter().map(|&(unit, _)| Seed {
+            let changed = soft.iter().map(|&(unit, _)| Seed {
                 unit,
                 why: SeedWhy::Changed,
-            }));
+            });
+            let changed: Vec<Seed> = changed.collect();
+            seeds.sort_unstable_by_key(|s| s.unit);
+            soft.retain(|x| seeds.binary_search_by_key(&x.0, |s| s.unit).is_err());
+            seeds.extend(changed);
             // One seed per unit: the first reason in the order of `SeedWhy`.
             seeds.sort_unstable();
             seeds.dedup_by_key(|s| s.unit);
