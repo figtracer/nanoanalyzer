@@ -1108,3 +1108,25 @@ fn a_failed_fetch_in_a_context_does_not_end_the_mcp_session() {
     assert!(!lines[2].contains("\"isError\":true"), "{}", lines[2]);
     assert!(lines[2].contains("pub fn f4_2() {}"), "{}", lines[2]);
 }
+
+/// The history of a `context` reads old blobs, which a blobless clone lacks. It must not fetch
+/// them one by one from inside `git cat-file` (each fetch can race a `git gc`, as above), and a
+/// help like the history is not worth a fetch: it says that they are not in the clone.
+#[test]
+fn context_history_does_not_fetch_in_a_partial_clone() {
+    let p = Partial::new();
+    p.wrap_fetches("");
+    let store = TempDir::new().unwrap();
+    let out = stdout(&cli(
+        &p.clone,
+        store.path(),
+        &[],
+        &["context", "HEAD", "lib1.rs:1"],
+    ));
+    assert!(out.contains("pub fn f4_1() {}"), "{out}");
+    assert!(
+        out.contains("unavailable: blob ") && out.contains(" is not in the partial clone"),
+        "{out}"
+    );
+    assert_eq!(p.fetches(), 0, "{out}");
+}
