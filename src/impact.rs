@@ -1087,6 +1087,19 @@ struct Walk<'a> {
     pending: Vec<Option<Vec<u32>>>,
 }
 
+/// The unit that a walk expands, as [`Walk::step`] needs it.
+#[derive(Clone, Copy)]
+struct Expanding {
+    unit: u32,
+    file: u32,
+    /// The use has the unit's own name, not one that the unit may declare.
+    own: bool,
+    /// The level of the unit: a step gives no more.
+    at_most: Level,
+    /// The unit's file is in a crate.
+    in_crate: bool,
+}
+
 /// The uses of a name, in the order that the walk takes them.
 struct Uses {
     occs: Vec<Occ>,
@@ -1418,6 +1431,80 @@ impl<'a> Walk<'a> {
         }
     }
 
+    /// The step from use `k` of [`Tables::uses`] `i` to the unit that a walk expands, if
+    /// there is one.
+    fn step(&mut self, i: usize, k: u32, x: &Expanding, out: &mut Vec<(u32, Step, bool)>) {
+        let side = self.side;
+        let Expanding {
+            unit,
+            file,
+            own,
+            at_most,
+            in_crate,
+        } = *x;
+        let occ = self.t.uses[i].occs[k as usize];
+        if occ.pred == unit || (!own && occ.local) {
+            return;
+        }
+        let step = match occ.target {
+            Target::Unit(t) if t == unit => Step::Exact(occ.at),
+            Target::Unit(_) => return,
+            Target::Wild(reason) => Step::Name(occ.at, reason),
+            Target::WildIn(_) => Step::Name(occ.at, Reason::TraitItem),
+            Target::WildPat => Step::Name(occ.at, Reason::Bound),
+        };
+        // A step with no exact answer only makes its unit possible: a unit
+        // already reached gains nothing from it, and one as high as this unit
+        // gains nothing from an exact step.
+        let exact = matches!(step, Step::Exact(_));
+        let has = self.out.level[occ.pred as usize];
+        if (!exact && has != Level::No) || has >= at_most {
+            return;
+        }
+        // A name with no exact answer can be the unit's only where the
+        // unit's crate is visible, unless an exported macro names it, which
+        // expands in the crates that call it.
+        let pred_file = side.place(occ.pred).0;
+        let visible = exact
+            || side.unit(occ.pred).flags & marks::EXPORTED_MACRO != 0
+            || side.can_name(pred_file, file);
+        if !visible || !self.admits(occ.target, unit, own) {
+            return;
+        }
+        // A procedural macro names what it cannot call only in the code that it
+        // writes, which runs where its macros are called.
+        let callable = in_crate && side.can_call(pred_file, file);
+        let written = (!exact && !callable && !side.test_code(occ.pred))
+            .then(|| side.file_macro_package[pred_file as usize])
+            .filter(|&p| p != NONE);
+        // Its own code outside macro calls runs in the compiler, where only
+        // its dependencies are.
+        let in_tokens = matches!(step, Step::Name(_, Reason::MacroArgs))
+            || side.unit(occ.pred).kind == UnitKind::MacroDef;
+        match written {
+            Some(_) if !in_tokens => {}
+            Some(package) => {
+                let i = match self.t.expansions.iter().position(|e| e.0 == package) {
+                    Some(i) => i,
+                    None => {
+                        let sites = side.expansion_sites(package);
+                        self.t.expansions.push((package, sites));
+                        self.t.expansions.len() - 1
+                    }
+                };
+                // The code it writes names what the caller's crate sees.
+                let sites = self.t.expansions[i].1.iter();
+                // A unit already reached gains nothing from a possible step.
+                let level = &self.out.level;
+                let seen = sites.filter(|&&s| {
+                    level[s as usize] == Level::No && side.can_name(side.place(s).0, file)
+                });
+                out.extend(seen.map(|&s| (s, Step::Expands, false)));
+            }
+            None => out.push((occ.pred, step, exact)),
+        }
+    }
+
     /// Every unit that reaches `unit` in one step, each with the step.
     fn preds(&mut self, unit: u32, out: &mut Vec<(u32, Step, bool)>) {
         out.clear();
@@ -1460,86 +1547,45 @@ impl<'a> Walk<'a> {
         let at_most = self.out.level[unit as usize];
         let in_crate = side.crates_of(file).next().is_some();
         for (name, own) in names {
+            let x = Expanding {
+                unit,
+                file,
+                own,
+                at_most,
+                in_crate,
+            };
             for spelling in side.spellings(name) {
                 let i = self.occs(spelling);
-                // The exact uses of this unit and the pending ones with no exact answer, in
-                // the order of the uses: the others cannot step to it.
-                let uses = &self.t.uses[i];
                 if self.pending.len() <= i {
                     self.pending.resize(i + 1, None);
                 }
-                let level = &self.out.level;
-                let pending = self.pending[i].get_or_insert_with(|| uses.wild.clone());
-                pending.retain(|&k| level[uses.occs[k as usize].pred as usize] == Level::No);
+                let uses = &self.t.uses[i];
                 let from = uses.exact.partition_point(|e| e.0 < unit);
                 let mine = uses.exact[from..].iter().take_while(|e| e.0 == unit);
-                let mut order: Vec<u32> = mine.map(|e| e.1).collect();
-                order.extend_from_slice(pending);
-                order.sort_unstable();
-                for k in order {
-                    let occ = self.t.uses[i].occs[k as usize];
-                    if occ.pred == unit || (!own && occ.local) {
+                let mine: Vec<u32> = mine.map(|e| e.1).collect();
+                let mut pending = self.pending[i].take().unwrap_or_else(|| uses.wild.clone());
+                // The exact uses of this unit and the pending ones in the order of the uses,
+                // dropping the pending uses whose unit is reached: the others cannot step to
+                // it.
+                let (mut next, mut keep) = (0, 0);
+                for p in 0..pending.len() {
+                    let k = pending[p];
+                    while next < mine.len() && mine[next] < k {
+                        self.step(i, mine[next], &x, out);
+                        next += 1;
+                    }
+                    if self.out.level[self.t.uses[i].occs[k as usize].pred as usize] != Level::No {
                         continue;
                     }
-                    let step = match occ.target {
-                        Target::Unit(t) if t == unit => Step::Exact(occ.at),
-                        Target::Unit(_) => continue,
-                        Target::Wild(reason) => Step::Name(occ.at, reason),
-                        Target::WildIn(_) => Step::Name(occ.at, Reason::TraitItem),
-                        Target::WildPat => Step::Name(occ.at, Reason::Bound),
-                    };
-                    // A step with no exact answer only makes its unit possible: a unit
-                    // already reached gains nothing from it, and one as high as this unit
-                    // gains nothing from an exact step.
-                    let exact = matches!(step, Step::Exact(_));
-                    let has = self.out.level[occ.pred as usize];
-                    if (!exact && has != Level::No) || has >= at_most {
-                        continue;
-                    }
-                    // A name with no exact answer can be the unit's only where the
-                    // unit's crate is visible, unless an exported macro names it, which
-                    // expands in the crates that call it.
-                    let pred_file = side.place(occ.pred).0;
-                    let visible = exact
-                        || side.unit(occ.pred).flags & marks::EXPORTED_MACRO != 0
-                        || side.can_name(pred_file, file);
-                    if !visible || !self.admits(occ.target, unit, own) {
-                        continue;
-                    }
-                    // A procedural macro names what it cannot call only in the code that it
-                    // writes, which runs where its macros are called.
-                    let callable = in_crate && side.can_call(pred_file, file);
-                    let written = (!exact && !callable && !side.test_code(occ.pred))
-                        .then(|| side.file_macro_package[pred_file as usize])
-                        .filter(|&p| p != NONE);
-                    // Its own code outside macro calls runs in the compiler, where only
-                    // its dependencies are.
-                    let in_tokens = matches!(step, Step::Name(_, Reason::MacroArgs))
-                        || side.unit(occ.pred).kind == UnitKind::MacroDef;
-                    match written {
-                        Some(_) if !in_tokens => {}
-                        Some(package) => {
-                            let i = match self.t.expansions.iter().position(|e| e.0 == package) {
-                                Some(i) => i,
-                                None => {
-                                    let sites = side.expansion_sites(package);
-                                    self.t.expansions.push((package, sites));
-                                    self.t.expansions.len() - 1
-                                }
-                            };
-                            // The code it writes names what the caller's crate sees.
-                            let sites = self.t.expansions[i].1.iter();
-                            // A unit already reached gains nothing from a possible step.
-                            let level = &self.out.level;
-                            let seen = sites.filter(|&&s| {
-                                level[s as usize] == Level::No
-                                    && side.can_name(side.place(s).0, file)
-                            });
-                            out.extend(seen.map(|&s| (s, Step::Expands, false)));
-                        }
-                        None => out.push((occ.pred, step, exact)),
-                    }
+                    pending[keep] = k;
+                    keep += 1;
+                    self.step(i, k, &x, out);
                 }
+                for &k in &mine[next..] {
+                    self.step(i, k, &x, out);
+                }
+                pending.truncate(keep);
+                self.pending[i] = Some(pending);
             }
         }
         // A file in no crate is compiled or read by the units that name it.
