@@ -2,7 +2,7 @@
 
 Calls of the repository's `macro_rules!` expand where rustc's textual scope gives the macro
 for certain; what they write (items, modules, imports, impls, calls) is facts and API rows.
-Branch `swarm/na-macros`, on `origin/main` 7b7b1f1. Code tip f16c6f3; the commits after it change baselines and documents only.
+Branch `swarm/na-macros`, rebased on `origin/main` ab9ac6b; before is 7b7b1f1. Code tip c6f9c06.
 
 | Claim | Result |
 | --- | --- |
@@ -15,7 +15,7 @@ Branch `swarm/na-macros`, on `origin/main` 7b7b1f1. Code tip f16c6f3; the commit
 | The differential fuzzer finds no wrong certain answer | 0 wrong of 142596 certain answers on 40000 seeds (35607 valid crates); 23177 of them name a function that a macro declares (before: 0) |
 | `api` misses fewer breaking changes | syn: 66 missed of 120 to 10; precision 46/48 to 108/110. 19 new extras, each a real break with no cargo-semver-checks lint: axum's `*_service` add `T: Sync` in 0.8.0 through `top_level_service_fn!`, itertools 0.13.0 drops the `DoubleEndedIterator` impls of `ConsTuples`. Precision per review: 200 of 200 |
 | Warm speed | `callers` warm, macOS, before to after: syn 55 to 61 ms, tokio 81 to 86 ms, serde 46 to 50 ms, axum 53 to 57 ms, ripgrep 44 to 49 ms (+5 to +11%); Linux: 30 to 40 ms, 40 to 50 ms, 10 to 20 ms, 20 to 30 ms, 10 to 20 ms (10 ms resolution) |
-| Cold speed, memory and store | over the 10% bar. Linux cold `callers`: syn 0.17 to 1.69 s, tokio 0.34 to 0.75 s, serde 0.10 to 0.61 s, axum 0.16 to 0.47 s, ripgrep 0.12 to 0.58 s. Store (facts + api): syn 0.86 to 2.52 MB, tokio 1.94 to 2.63 MB, serde 0.46 to 1.23 MB, axum 0.68 to 1.34 MB, ripgrep 0.70 to 1.35 MB. MCP peak RSS (latency check): axum 42 to 53 MB, ripgrep 43 to 52 MB; tokio passes ([below](#limits)) |
+| Cold speed, memory and store | still over the 10% bar after the cuts ([below](#speed-bar)). Linux cold `callers`, before, first pass, now: syn 0.17, 1.69, 1.07 s; tokio 0.34, 0.75, 0.72 s; serde 0.10, 0.61, 0.42 s; axum 0.16, 0.47, 0.45 s; ripgrep 0.12, 0.58, 0.50 s. Store (facts + api): syn 0.86, 2.52, 1.93 MB; tokio 1.94, 2.63, 2.42 MB; serde 0.46, 1.23, 0.98 MB; axum 0.68, 1.34, 1.33 MB; ripgrep 0.70, 1.35, 1.18 MB. Cold peak RSS: syn 15, 44, 24 MB; tokio 21, 52, 29 MB. MCP peak RSS (latency check): axum 42 to 53 MB, ripgrep 43 to 52 MB, unchanged by the cuts; tokio passes |
 
 Linux runs: GitHub Actions `ubuntu-latest`, workflows `proof` and `proof-na-api` on `proof/na-macros-*`. Final runs 49219108011 (`proof`: suite, fuzz, edges and callers `--check` on 6 repositories, all green) and 49219107947 (`proof-na-api`: every scorer; red on the MCP peak-RSS check for axum and ripgrep, and on `api` until the baseline commit after f16c6f3). The Linux edges numbers equal the local ones. Local numbers: macOS 26.5, arm64, rust-analyzer SCIP indexes of `bench/compare/repos.tsv` at
 the revisions there, `python3 bench/compare/edges.py` and `callers.py` with `--check`, the
@@ -40,6 +40,40 @@ format 18 the marks of `macro_rules!`, `mod` items and calls.
 A name that a macro's transcriber writes has no place in the file: a site that resolves to
 such an item is `unknown: item written by a macro`, and a call token that the macro writes
 several times is one site, `unknown: macro writes it several times` where the copies differ.
+
+## Speed bar
+
+Linux, `ubuntu-latest` (4 cores), cold `callers` on an empty store, run 49232477253 against
+7b7b1f1 built in the same job; one run each, so about 0.05 s of noise. Each cut leaves the
+`edges` output of the five repositories unchanged.
+
+| Repository | cold before | first pass | now | store before | first pass | now | peak RSS before | now |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| syn | 0.15 s | 1.69 s | 1.07 s | 0.86 MB | 2.52 MB | 1.93 MB | 12 MB | 24 MB |
+| tokio | 0.39 s | 0.75 s | 0.72 s | 1.94 MB | 2.63 MB | 2.42 MB | 22 MB | 29 MB |
+| serde | 0.12 s | 0.61 s | 0.42 s | 0.46 MB | 1.23 MB | 0.98 MB | 9 MB | 20 MB |
+| axum | 0.16 s | 0.47 s | 0.45 s | 0.68 MB | 1.34 MB | 1.33 MB | 11 MB | 18 MB |
+| ripgrep | 0.15 s | 0.58 s | 0.50 s | 0.70 MB | 1.35 MB | 1.18 MB | 10 MB | 19 MB |
+
+| Cut | Commit | Counters and effect |
+| --- | --- | --- |
+| A call and a `macro_rules!` parse alone, the host file only when the expanded text has errors; a self-call needs `name!` | 9520be3 | syn bytes parsed 13.5 to 8.7 MB, CPU 1.26 to 1.11 s (macOS) |
+| Parse trees are freed where they are dropped (`--cfg no_salsa_async_drops`): `ra_ap_syntax` held the trees of 100 ms on a thread of its own | aef3806 | macOS cold peak RSS: syn 88 to 49 MB, tokio 86 to 43, serde 61 to 33, axum 53 to 30, ripgrep 71 to 29 |
+| The calls that an expansion writes of other macros in scope expand in the same round | c7a0ac2 | syn rounds 5 to 2, files expanded 104 to 67, records 1.63 to 1.04 MB; serde rounds 3 to 2, records 0.77 to 0.51 MB |
+| Calls expand 4 at a time over all threads, then each file | 6179d32 | macOS cold: syn 0.45 to 0.38 s; one file had 150 calls of a tt-muncher |
+| One parse thread under glibc's single malloc arena | c6f9c06 | Linux syn 1.73 to 1.07 s, tokio 0.79 to 0.72 s; with 4 threads on one arena the threads waited on its lock (syn: 4 threads 1.49 s, 1 thread 1.06 s, 4 arenas 0.79 s, glibc default 0.66 s) |
+
+The bar is not reached: an expanded file is parsed and read again, round by round, and its
+facts stored again. What is left, measured:
+
+- Only `Items` calls: store syn 2.52 to 2.07 MB, macOS cold 0.38 to 0.31 s, at function
+  recall serde 0.471 to 0.462, syn 0.789 to 0.787, axum 0.828 to 0.827. Not applied.
+- Arenas per thread on Linux (0.66 to 0.79 s on syn) need the arena limit at start, which
+  the one-arena rule for `ulimit -v` forbids.
+- tt-munchers parse each level twice (to find the next call, to check hygiene); syn's
+  `spanless_eq_enum!` takes 0.2 s of CPU for 150 calls.
+- The MCP peak RSS stays at 52 and 53 MB; its source is not found yet, and
+  `latency-baseline.json` is not changed.
 
 ## Findings
 
@@ -127,8 +161,10 @@ of `tokio/tests/udp.rs`, where SCIP records no occurrence; none is refuted.
 - An item whose name the macro writes (`fn new` in the transcriber) has no place in a file:
   a site that names it is `unknown`.
 
-- stateless (no `--check`): function recall 0.760 against 0.786 at ec7b4b2, resolved 2042
-  against 2065, precision 1.0; not compared with 7b7b1f1, so not yet attributed.
+- stateless (no `--check`): function recall 0.7563 at 7b7b1f1 and 0.7595 at the tip on the
+  same SCIP (run 49229599384), so the drop from 0.786 at ec7b4b2 is not from this branch. `use`
+  rows resolved 270 to 240: the base listed some use sites twice; unique resolved use sites
+  205 to 214.
 
 ## Rejected
 
