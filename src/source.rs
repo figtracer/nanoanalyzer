@@ -169,8 +169,9 @@ struct Graph {
     /// The commits of `.git/shallow`, sorted.
     shallow: Vec<ObjectId>,
     nodes: Vec<Node>,
-    /// Raw tree objects.
+    /// Raw tree objects, and their bytes.
     trees: Vec<(ObjectId, Vec<u8>)>,
+    tree_bytes: usize,
     /// Paths by id, and the ids in path order.
     paths: Vec<String>,
     order: Vec<u32>,
@@ -190,6 +191,10 @@ fn blob_key(b: &(ObjectId, u32, Option<ObjectId>)) -> (&str, u32) {
 
 /// The commits, and the trees, that a [`Graph`] keeps before it drops them all.
 const GRAPH_NODES: usize = 1 << 16;
+
+/// The bytes of raw trees that a [`Graph`] keeps before it drops them all: what a walk learnt
+/// of each directory stays in [`Node::known`].
+const TREE_BYTES: usize = 1 << 20;
 
 impl Graph {
     /// The id of a path, given one if it has none.
@@ -483,6 +488,7 @@ impl GitSource {
                 shallow: self.shallow()?,
                 nodes: Vec::new(),
                 trees: Vec::new(),
+                tree_bytes: 0,
                 paths: Vec::new(),
                 order: Vec::new(),
                 blobs: Vec::new(),
@@ -679,9 +685,11 @@ impl GitSource {
         if g.trees.get(k).is_none_or(|t| t.0 != tree) {
             let raw = self.object(tree, "tree")?;
             let g = self.graph();
-            if g.trees.len() >= GRAPH_NODES {
+            if g.tree_bytes + raw.len() > TREE_BYTES {
                 g.trees.clear();
+                g.tree_bytes = 0;
             }
+            g.tree_bytes += raw.len();
             k = g.trees.partition_point(|t| t.0.as_str() < tree);
             g.trees.insert(k, (tree.to_string(), raw));
         }
