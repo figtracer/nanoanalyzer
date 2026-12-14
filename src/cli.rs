@@ -865,7 +865,7 @@ impl Session {
         if w != Default::default() {
             // Totals of the session: the walk keeps what it read across requests.
             eprintln!(
-                "counters: history commits from the commit-graph {}, from objects {}; \
+                "counters (history walk): commits from the commit-graph {}, from objects {}; \
                  first-parent checks a changed-path filter answered {}, could not {}",
                 w.graph_commits, w.object_commits, w.filter_no, w.filter_maybe
             );

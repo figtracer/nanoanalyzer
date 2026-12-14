@@ -416,6 +416,27 @@ const TOOLS: &[(&str, &str, &[Arg])] = &[
         &[RANGE],
     ),
     (
+        "api",
+        "The public API changes of each library crate between two revisions: each major, minor \
+         or unknown by a named semver rule, and the version bump they need against the \
+         manifest's.",
+        &[RANGE],
+    ),
+    (
+        "history",
+        "The commits that changed an item, newest first: its signature, body or attributes, a \
+         rename in its file, a move from another file, its addition.",
+        &[
+            REV,
+            (
+                "target",
+                "string",
+                true,
+                "an item (`Type::new`) or `<path>:<line>`",
+            ),
+        ],
+    ),
+    (
         "swarm",
         "Where branches off one base change the same items, and a merge order.",
         &[
@@ -591,6 +612,13 @@ pub fn request(tool: &str, args: &Value) -> Result<Request, String> {
         },
         "tests" => Command::Tests {
             range: vec![req("range")],
+        },
+        "api" => Command::Api {
+            range: vec![req("range")],
+        },
+        "history" => Command::History {
+            rev: rev(),
+            target: req("target"),
         },
         "swarm" => {
             let (refs, patterns) = (list("refs"), list("patterns"));

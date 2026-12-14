@@ -232,7 +232,7 @@ impl Server {
     }
 }
 
-const TOOLS: [&str; 11] = [
+const TOOLS: [&str; 13] = [
     "context",
     "defs",
     "refs",
@@ -243,6 +243,8 @@ const TOOLS: [&str; 11] = [
     "item_diff",
     "impact",
     "tests",
+    "api",
+    "history",
     "swarm",
 ];
 
@@ -431,6 +433,21 @@ fn every_tool_answers_as_its_command() {
             "context",
             r#"{"target":"helper","format":"json"}"#,
             &["--format", "json", "context", "HEAD", "helper"],
+        ),
+        (
+            "api",
+            r#"{"range":"HEAD~1..HEAD"}"#,
+            &["api", "HEAD~1..HEAD"],
+        ),
+        (
+            "history",
+            r#"{"target":"helper","format":"json"}"#,
+            &["--format", "json", "history", "HEAD", "helper"],
+        ),
+        (
+            "history",
+            r#"{"target":"helper"}"#,
+            &["history", "HEAD", "helper"],
         ),
     ];
     let mut seen = Vec::new();
