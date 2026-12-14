@@ -152,28 +152,21 @@ struct Node {
     time: i64,
     date: String,
     subject: String,
-    changed: Changed,
 }
 
-/// The paths whose blob differs between a commit and each parent, read when a walk first asks.
-enum Changed {
-    Unread,
-    /// For each parent, ids of [`Walked::paths`], sorted.
-    Read(Vec<Vec<u32>>),
-}
-
-/// What the walks of [`GitSource::path_log`] read: a session diffs each commit once.
+/// What the walks of [`GitSource::path_log`] read: a session reads each commit and tree once.
 enum Walked {
     /// No walk yet: `.git/shallow` is not read.
     New,
     Ready(Graph),
 }
 
-/// The commits that walks read, sorted by id, and the paths that their diffs name.
+/// The commits and trees that walks read, sorted by id, and the paths that they asked.
 struct Graph {
     /// The commits of `.git/shallow`, sorted.
     shallow: Vec<ObjectId>,
     nodes: Vec<Node>,
+    trees: Vec<(ObjectId, Vec<TreeEntry>)>,
     /// Paths by id, and the ids in path order.
     paths: Vec<String>,
     order: Vec<u32>,
@@ -186,7 +179,7 @@ fn blob_key(b: &(ObjectId, u32, Option<ObjectId>)) -> (&str, u32) {
     (b.0.as_str(), b.1)
 }
 
-/// The commits that a [`Graph`] keeps before it drops them all.
+/// The commits, and the trees, that a [`Graph`] keeps before it drops them all.
 const GRAPH_NODES: usize = 1 << 16;
 
 impl Graph {
@@ -480,12 +473,12 @@ impl GitSource {
             self.walked = Walked::Ready(Graph {
                 shallow: self.shallow()?,
                 nodes: Vec::new(),
+                trees: Vec::new(),
                 paths: Vec::new(),
                 order: Vec::new(),
                 blobs: Vec::new(),
             });
         }
-        let id = self.graph().path_id(path);
         // `(time, commit)`, newest first; a commit goes after those of the same time, as
         // git's `commit_list_insert_by_date` puts it.
         let mut queue: Vec<(i64, ObjectId)> = Vec::new();
@@ -495,13 +488,10 @@ impl GitSource {
         let mut out = Vec::new();
         while out.len() < n && !queue.is_empty() {
             let (_, at) = queue.remove(0);
-            let node = self.changes(&at)?;
-            let g = self.graph();
-            let Node {
-                parents, changed, ..
-            } = &g.nodes[node];
-            let Changed::Read(changed) = changed else {
-                unreachable!("read by `changes`")
+            let node = self.node(&at)?;
+            let (tree, parents) = {
+                let n = &self.graph().nodes[node];
+                (n.tree.clone(), n.parents.clone())
             };
             // The first parent with the same blob, if one has it; a root has it if the path
             // is not there.
@@ -510,13 +500,19 @@ impl GitSource {
                     Some(_) => None,
                     None => Some(None),
                 },
-                false => changed
-                    .iter()
-                    .position(|c| c.binary_search(&id).is_err())
-                    .map(Some),
+                false => {
+                    let mut same = None;
+                    for (k, p) in parents.iter().enumerate() {
+                        let p = self.node(p)?;
+                        let old = self.graph().nodes[p].tree.clone();
+                        if !self.differs(&old, &tree, path)? {
+                            same = Some(Some(k));
+                            break;
+                        }
+                    }
+                    same
+                }
             };
-            let g = self.graph();
-            let parents = g.nodes[node].parents.clone();
             let follow = match same {
                 Some(Some(k)) => &parents[k..k + 1],
                 _ => &parents[..],
@@ -596,31 +592,46 @@ impl GitSource {
         Ok(k)
     }
 
-    /// [`GitSource::node`], with the paths that differ from each parent read.
-    fn changes(&mut self, id: &str) -> io::Result<usize> {
-        let node = self.node(id)?;
-        if let Changed::Read(_) = self.graph().nodes[node].changed {
-            return Ok(node);
+    /// Whether the blob at `path` differs between two trees: one is a blob there and the
+    /// entries differ, as [`changed_paths`] would list it. Equal subtrees are not read.
+    fn differs(&mut self, old: &str, new: &str, path: &str) -> io::Result<bool> {
+        let (mut a, mut b) = (Some(old.to_string()), Some(new.to_string()));
+        let mut parts = path.split('/').peekable();
+        while let Some(part) = parts.next() {
+            if a == b {
+                return Ok(false);
+            }
+            let (x, y) = (
+                self.child(a.as_deref(), part)?,
+                self.child(b.as_deref(), part)?,
+            );
+            if parts.peek().is_none() {
+                let blob =
+                    |e: &Option<TreeEntry>| e.as_ref().is_some_and(|e| e.kind == EntryKind::Blob);
+                return Ok((blob(&x) || blob(&y)) && x != y);
+            }
+            let tree = |e: Option<TreeEntry>| e.filter(|e| e.kind == EntryKind::Tree).map(|e| e.id);
+            (a, b) = (tree(x), tree(y));
         }
-        let (tree, parents) = {
-            let n = &self.graph().nodes[node];
-            (n.tree.clone(), n.parents.clone())
-        };
-        let mut changed = Vec::new();
-        for p in &parents {
-            let p = self.node(p)?;
-            let old = self.graph().nodes[p].tree.clone();
-            let mut paths = Vec::new();
-            changed_paths(self, Some(&old), Some(&tree), "", 0, &mut paths)?;
+        Ok(false)
+    }
+
+    /// The entry `name` of a tree that a walk reads, if the tree and the entry are there.
+    fn child(&mut self, tree: Option<&str>, name: &str) -> io::Result<Option<TreeEntry>> {
+        let Some(tree) = tree else { return Ok(None) };
+        let g = self.graph();
+        let mut k = g.trees.partition_point(|t| t.0.as_str() < tree);
+        if g.trees.get(k).is_none_or(|t| t.0 != tree) {
+            let entries = self.tree(tree)?;
             let g = self.graph();
-            let mut ids: Vec<u32> = paths.iter().map(|c| g.path_id(&c.path)).collect();
-            ids.sort_unstable();
-            changed.push(ids);
+            if g.trees.len() >= GRAPH_NODES {
+                g.trees.clear();
+            }
+            k = g.trees.partition_point(|t| t.0.as_str() < tree);
+            g.trees.insert(k, (tree.to_string(), entries));
         }
-        // Reading the parents may have moved the node.
-        let node = self.node(id)?;
-        self.graph().nodes[node].changed = Changed::Read(changed);
-        Ok(node)
+        let entries = &self.graph().trees[k].1;
+        Ok(entries.iter().find(|e| e.name == name).cloned())
     }
 
     /// The blob at `path` in a commit of the graph.
@@ -632,8 +643,17 @@ impl GitSource {
             return Ok(b.2.clone());
         }
         let node = self.node(commit)?;
-        let tree = self.graph().nodes[node].tree.clone();
-        let blob = crate::layout::blob_at(self, &tree, path)?;
+        let mut at = Some(self.graph().nodes[node].tree.clone());
+        let mut parts = path.split('/').peekable();
+        let mut blob = None;
+        while let Some(part) = parts.next() {
+            let e = self.child(at.as_deref(), part)?;
+            match (e, parts.peek().is_none()) {
+                (Some(e), true) if e.kind == EntryKind::Blob => blob = Some(e.id),
+                (Some(e), false) if e.kind == EntryKind::Tree => at = Some(e.id),
+                _ => break,
+            }
+        }
         let g = self.graph();
         if g.blobs.len() >= GRAPH_NODES {
             g.blobs.clear();
@@ -745,7 +765,6 @@ fn parse_commit(id: ObjectId, raw: &[u8]) -> io::Result<Node> {
         parents,
         time: time.ok_or_else(bad)?,
         date: date.ok_or_else(bad)?,
-        changed: Changed::Unread,
         subject: String::from_utf8_lossy(&subject).into_owned(),
         id,
     })
