@@ -2311,6 +2311,26 @@ pub struct Pick {
     pub why: u32,
 }
 
+/// A pick before its text: what it selects, and where its chain starts.
+struct Found {
+    package: String,
+    bin: Bin,
+    what: What,
+    certain: bool,
+    /// The unit is of the new side.
+    new_side: bool,
+    at: At,
+}
+
+/// Where the chain of a [`Found`] starts.
+enum At {
+    /// A reached unit that is a test or holds tests.
+    Test(u32),
+    /// The reached `main` of a binary that an integration test target, at this root, can
+    /// run.
+    Binary(u32, String),
+}
+
 /// A package of which everything runs.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Whole {
@@ -2579,7 +2599,7 @@ impl Side {
         &self,
         reached: &Reached,
         new_side: bool,
-        picks: &mut Vec<Pick>,
+        picks: &mut Vec<Found>,
         widened: &mut Vec<(Widen, Reach, bool)>,
     ) {
         let layout = self.layout();
@@ -2638,28 +2658,17 @@ impl Side {
                 widened.push((w, self.reach_of(path), new_side));
                 continue;
             }
-            // The chain is text, built only for a unit that is picked.
-            let mut reason: Option<String> = None;
-            let why = self.chain_why(reached, unit);
             for (krate, modules) in crates {
                 let c = &layout.crates[*krate as usize];
                 let Some(bin) = Bin::of(c) else { continue };
                 let mut push = |bin: Bin, what: What| {
-                    let reason = reason.get_or_insert_with(|| {
-                        let chain = self.chain_text(reached, unit);
-                        match new_side {
-                            true => chain,
-                            false => format!("before the change: {chain}"),
-                        }
-                    });
-                    picks.push(Pick {
+                    picks.push(Found {
                         package: layout.packages[c.package as usize].name.clone(),
                         bin,
                         what,
                         certain: level == Level::Certain,
-                        place: format!("{path}:{}", m.line(u.name_at)),
-                        reason: reason.clone(),
-                        why,
+                        new_side,
+                        at: At::Test(unit),
                     })
                 };
                 let under = || {
@@ -2710,17 +2719,13 @@ impl Side {
         for (package, unit) in runs {
             let tests = layout.crates.iter().filter(|c| c.package == package);
             for c in tests.filter(|c| c.kind == TargetKind::Test) {
-                picks.push(Pick {
+                picks.push(Found {
                     package: layout.packages[package as usize].name.clone(),
                     bin: Bin::Test(c.target.clone()),
                     what: What::All,
                     certain: false,
-                    place: c.root.clone(),
-                    reason: format!(
-                        "an integration test can run the binary: {}",
-                        self.chain_text(reached, unit)
-                    ),
-                    why: self.chain_why(reached, unit) | 1 << RUNS_BINARY,
+                    new_side,
+                    at: At::Binary(unit, c.root.clone()),
                 });
             }
         }
@@ -2732,7 +2737,7 @@ impl Cone {
     /// widening selects.
     pub fn select(self) -> Selection {
         let sides = &self.scoped.sides;
-        let mut picks: Vec<Pick> = Vec::new();
+        let mut picks: Vec<Found> = Vec::new();
         let mut whole: Vec<Whole> = Vec::new();
         let mut all: Option<Widen> = None;
         let mut widened = self.scoped.widened.clone();
@@ -2760,7 +2765,7 @@ impl Cone {
         }
         // Only what the new revision has can run.
         let new = sides.new.layout();
-        let target = |p: &Pick| {
+        let target = |p: &Found| {
             new.crates.iter().any(|c| {
                 new.packages[c.package as usize].name == p.package
                     && match &p.bin {
@@ -2788,9 +2793,12 @@ impl Cone {
                 .cmp(&(&b.package, &b.bin, &b.what, !b.certain))
         });
         picks.dedup_by(|b, a| (&a.package, &a.bin, &a.what) == (&b.package, &b.bin, &b.what));
-        let mut kept: Vec<Pick> = Vec::new();
+        let mut kept: Vec<Found> = Vec::new();
         for p in picks {
-            let hidden = |k: &Pick| k.covers(&p.package, &p.bin, &p.what) && k.certain >= p.certain;
+            let hidden = |k: &Found| {
+                covers(&k.package, &k.bin, &k.what, &p.package, &p.bin, &p.what)
+                    && k.certain >= p.certain
+            };
             if !kept.iter().any(hidden) {
                 kept.push(p);
             }
@@ -2799,9 +2807,11 @@ impl Cone {
             kept.clear();
             whole.clear();
         }
+        // Only a kept pick needs its text.
+        let picks = kept.into_iter().map(|f| f.tell(&self)).collect();
         Selection {
             cone: self,
-            picks: kept,
+            picks,
             whole,
             all,
         }
@@ -2811,14 +2821,73 @@ impl Cone {
 impl Pick {
     /// Whether this pick runs every test that `what` selects in `package` and `bin`.
     fn covers(&self, package: &str, bin: &Bin, what: &What) -> bool {
-        (self.package.as_str(), &self.bin) == (package, bin)
-            && match (&self.what, what) {
-                (What::All, _) => true,
-                (What::Under(m), What::Under(n) | What::Test(n)) => {
-                    m.is_empty() || n == m || n.starts_with(&format!("{m}::"))
-                }
-                _ => false,
+        covers(&self.package, &self.bin, &self.what, package, bin, what)
+    }
+}
+
+/// Whether a pick of `what` in `package` and `bin` runs every test that `of` selects in
+/// `of_package` and `of_bin`.
+fn covers(
+    package: &str,
+    bin: &Bin,
+    what: &What,
+    of_package: &str,
+    of_bin: &Bin,
+    of: &What,
+) -> bool {
+    (package, bin) == (of_package, of_bin)
+        && match (what, of) {
+            (What::All, _) => true,
+            (What::Under(m), What::Under(n) | What::Test(n)) => {
+                m.is_empty()
+                    || n == m
+                    || n.strip_prefix(m.as_str())
+                        .is_some_and(|r| r.starts_with("::"))
             }
+            _ => false,
+        }
+}
+
+impl Found {
+    /// The pick with its place and the chain that reaches it.
+    fn tell(self, cone: &Cone) -> Pick {
+        let sides = &cone.scoped.sides;
+        let (side, reached) = match self.new_side {
+            true => (&sides.new, &cone.new),
+            false => (&sides.old, &cone.old),
+        };
+        let (place, reason, why) = match self.at {
+            At::Test(unit) => {
+                let chain = side.chain_text(reached, unit);
+                let reason = match self.new_side {
+                    true => chain,
+                    false => format!("before the change: {chain}"),
+                };
+                let (file, local) = side.place(unit);
+                let m = side.marks(file);
+                let path = &side.world.files()[file as usize].path;
+                let place = format!("{path}:{}", m.line(m.units[local as usize].name_at));
+                (place, reason, side.chain_why(reached, unit))
+            }
+            At::Binary(unit, root) => {
+                let chain = side.chain_text(reached, unit);
+                let reason = format!("an integration test can run the binary: {chain}");
+                (
+                    root,
+                    reason,
+                    side.chain_why(reached, unit) | 1 << RUNS_BINARY,
+                )
+            }
+        };
+        Pick {
+            package: self.package,
+            bin: self.bin,
+            what: self.what,
+            certain: self.certain,
+            place,
+            reason,
+            why,
+        }
     }
 }
 
