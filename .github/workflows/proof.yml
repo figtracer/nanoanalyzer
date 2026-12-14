@@ -1,7 +1,7 @@
 name: proof
 on:
   push:
-    branches: ['proof/na-sound-*']
+    branches: ['proof/na-sound-*', 'proof/na-macros-*']
 permissions:
   contents: read
 jobs:
@@ -67,6 +67,19 @@ jobs:
           done
           wc -l < "$RUNNER_TEMP/callers.txt"
           du -sb "$RUNNER_TEMP"/store/*/*
+      - name: callers, cold and warm, at the base of na-macros
+        if: startsWith(github.ref_name, 'proof/na-macros-')
+        env:
+          NANOANALYZER_STORE: ${{ runner.temp }}/store-before
+        run: |
+          git fetch --quiet --depth 1 origin 7b7b1f108b09c20927bb75abee33b49edc7e3c3a
+          git worktree add --quiet "$RUNNER_TEMP/before" FETCH_HEAD
+          cargo build --release --locked --manifest-path "$RUNNER_TEMP/before/Cargo.toml" --target-dir "$RUNNER_TEMP/before-target"
+          for run in cold warm warm; do
+            echo "== $run"
+            /usr/bin/time -f '%e s wall, %M KB peak' "$RUNNER_TEMP/before-target/release/nanoanalyzer" -C "$RUNNER_TEMP/r" --stats callers HEAD "${{ matrix.item }}" 2>&1 >/dev/null | grep -E 'facts:|wall'
+          done
+          du -sb "$RUNNER_TEMP"/store-before/*/*
       - name: scip (all features)
         run: |
           cd "$RUNNER_TEMP/r"
