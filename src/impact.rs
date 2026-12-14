@@ -63,8 +63,6 @@ pub struct Side {
     /// For each file, a class of the files whose items code in a file can name alike: the
     /// same crates and procedural macro package.
     file_class: Vec<u32>,
-    /// For each distinct blob, the hash of each name of its marks.
-    hashes: Vec<Vec<u64>>,
     /// `(hash of a name, file, symbol)` for each name in a file's marks, sorted: a lookup
     /// hashes no name again.
     by_name: Vec<(u64, u32, u32)>,
@@ -430,7 +428,6 @@ impl Side {
             base: Vec::new(),
             file_of: Vec::new(),
             file_class: Vec::new(),
-            hashes: Vec::new(),
             by_name: Vec::new(),
             definers: Vec::new(),
             aliases: Vec::new(),
@@ -592,12 +589,11 @@ impl Side {
         }
         self.base.push(next);
         // A name is hashed once per distinct blob.
-        self.hashes = self
+        let hashes: Vec<Vec<u64>> = self
             .marks
             .iter()
             .map(|m| m.names.iter().map(|n| id_hash(n)).collect())
             .collect();
-        let hashes = &self.hashes;
         let (mut by_name, mut definers, mut aliases) = (Vec::new(), Vec::new(), Vec::new());
         for file in 0..files {
             let m = self.marks(file);
@@ -673,7 +669,7 @@ impl Side {
 
     /// The hash of a name of a file's marks.
     fn hash(&self, file: u32, sym: u32) -> u64 {
-        self.hashes[self.blob_of[file as usize] as usize][sym as usize]
+        id_hash(self.marks(file).name(sym))
     }
 
     pub fn global(&self, file: u32, local: u32) -> u32 {
@@ -1124,8 +1120,8 @@ struct Expanding {
 /// The uses of a name, in the order that the walk takes them.
 struct Uses {
     occs: Vec<Occ>,
-    /// `(target unit, index into occs)` of the exact uses, sorted.
-    exact: Vec<(u32, u32)>,
+    /// Indices into occs of the exact uses, by target unit and then index.
+    exact: Vec<u32>,
     /// Indices into occs of the uses with no exact answer, in order.
     wild: Vec<u32>,
     /// The runs of `wild` whose units are in one file, in order.
@@ -1171,12 +1167,20 @@ struct Pending {
     left: Vec<u32>,
 }
 
+/// The unit of an exact use.
+fn target_unit(o: &Occ) -> u32 {
+    match o.target {
+        Target::Unit(t) => t,
+        _ => NONE,
+    }
+}
+
 impl Uses {
     fn new(side: &Side, occs: Vec<Occ>) -> Uses {
         let (mut exact, mut wild, mut runs) = (Vec::new(), Vec::new(), Vec::<Run>::new());
         for (i, o) in occs.iter().enumerate() {
-            if let Target::Unit(t) = o.target {
-                exact.push((t, i as u32));
+            if let Target::Unit(_) = o.target {
+                exact.push(i as u32);
                 continue;
             }
             let file = side.place(o.pred).0;
@@ -1196,7 +1200,7 @@ impl Uses {
                 }),
             }
         }
-        exact.sort_unstable();
+        exact.sort_unstable_by_key(|&i| (target_unit(&occs[i as usize]), i));
         Uses {
             occs,
             exact,
@@ -1656,9 +1660,14 @@ impl<'a> Walk<'a> {
                 let i = self.occs(spelling);
                 let t = &mut self.t;
                 let seen = t.uses[i].seen_by(side, file, &mut t.seen);
-                let exact = &t.uses[i].exact;
-                let from = exact.partition_point(|e| e.0 < unit);
-                let to = from + exact[from..].iter().take_while(|e| e.0 == unit).count();
+                let (exact, occs) = (&t.uses[i].exact, &t.uses[i].occs);
+                let target = |e: &u32| target_unit(&occs[*e as usize]);
+                let from = exact.partition_point(|e| target(e) < unit);
+                let to = from
+                    + exact[from..]
+                        .iter()
+                        .take_while(|e| target(e) == unit)
+                        .count();
                 t.asks.push(Ask {
                     uses: i as u32,
                     own,
@@ -1715,8 +1724,8 @@ impl<'a> Walk<'a> {
                 let mut keep = start;
                 for p in start..start + left {
                     let k = pending.wild[p];
-                    while next < end && self.t.uses[i].exact[next].1 < k {
-                        self.step(i, self.t.uses[i].exact[next].1, &x, out);
+                    while next < end && self.t.uses[i].exact[next] < k {
+                        self.step(i, self.t.uses[i].exact[next], &x, out);
                         next += 1;
                     }
                     let pred = self.t.uses[i].occs[k as usize].pred;
@@ -1730,7 +1739,7 @@ impl<'a> Walk<'a> {
                 pending.left[r] = (keep - start) as u32;
             }
             while next < end {
-                self.step(i, self.t.uses[i].exact[next].1, &x, out);
+                self.step(i, self.t.uses[i].exact[next], &x, out);
                 next += 1;
             }
             self.pending[i] = Some(pending);

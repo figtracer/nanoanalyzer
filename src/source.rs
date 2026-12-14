@@ -152,6 +152,9 @@ struct Node {
     time: i64,
     date: String,
     subject: String,
+    /// `(path id, parent index, differs)`: whether the entry at a path, a directory or a
+    /// file, differs from that of a parent, as walks learnt it, sorted.
+    known: Vec<(u32, u32, bool)>,
 }
 
 /// What the walks of [`GitSource::path_log`] read: a session reads each commit and tree once.
@@ -166,13 +169,19 @@ struct Graph {
     /// The commits of `.git/shallow`, sorted.
     shallow: Vec<ObjectId>,
     nodes: Vec<Node>,
-    trees: Vec<(ObjectId, Vec<TreeEntry>)>,
+    /// Raw tree objects.
+    trees: Vec<(ObjectId, Vec<u8>)>,
     /// Paths by id, and the ids in path order.
     paths: Vec<String>,
     order: Vec<u32>,
     /// `(commit, path id, blob)` that walks looked up, sorted.
     blobs: Vec<(ObjectId, u32, Option<ObjectId>)>,
+    /// The last [`LOGS`] answers of [`GitSource::path_log`], by `(commit, path id, n)`.
+    logs: Vec<((ObjectId, u32, usize), Vec<LogEntry>)>,
 }
+
+/// The answers of [`GitSource::path_log`] that a [`Graph`] keeps.
+const LOGS: usize = 256;
 
 /// The sort key of an entry of [`Graph::blobs`].
 fn blob_key(b: &(ObjectId, u32, Option<ObjectId>)) -> (&str, u32) {
@@ -477,8 +486,25 @@ impl GitSource {
                 paths: Vec::new(),
                 order: Vec::new(),
                 blobs: Vec::new(),
+                logs: Vec::new(),
             });
         }
+        let key = (commit.to_string(), self.graph().path_id(path), n);
+        let g = self.graph();
+        if let Some(l) = g.logs.iter().find(|l| l.0 == key) {
+            return Ok(l.1.clone());
+        }
+        let out = self.walk_log(commit, path, n)?;
+        let g = self.graph();
+        if g.logs.len() >= LOGS {
+            g.logs.remove(0);
+        }
+        g.logs.push((key, out.clone()));
+        Ok(out)
+    }
+
+    /// [`GitSource::path_log`], walked.
+    fn walk_log(&mut self, commit: &str, path: &str, n: usize) -> io::Result<Vec<LogEntry>> {
         // `(time, commit)`, newest first; a commit goes after those of the same time, as
         // git's `commit_list_insert_by_date` puts it.
         let mut queue: Vec<(i64, ObjectId)> = Vec::new();
@@ -502,10 +528,8 @@ impl GitSource {
                 },
                 false => {
                     let mut same = None;
-                    for (k, p) in parents.iter().enumerate() {
-                        let p = self.node(p)?;
-                        let old = self.graph().nodes[p].tree.clone();
-                        if !self.differs(&old, &tree, path)? {
+                    for k in 0..parents.len() {
+                        if !self.differs(&at, k, &tree, path)? {
                             same = Some(Some(k));
                             break;
                         }
@@ -592,14 +616,34 @@ impl GitSource {
         Ok(k)
     }
 
-    /// Whether the blob at `path` differs between two trees: one is a blob there and the
-    /// entries differ, as [`changed_paths`] would list it. Equal subtrees are not read.
-    fn differs(&mut self, old: &str, new: &str, path: &str) -> io::Result<bool> {
-        let (mut a, mut b) = (Some(old.to_string()), Some(new.to_string()));
-        let mut parts = path.split('/').peekable();
-        while let Some(part) = parts.next() {
+    /// Whether the blob at `path` differs between a commit, whose tree is `new`, and its
+    /// parent `k`: one is a blob there and the entries differ, as [`changed_paths`] would list
+    /// it. Equal subtrees are not read, and what a walk learnt of each directory of the path
+    /// is kept, so a walk of another path under it reads no tree there.
+    fn differs(&mut self, commit: &str, k: usize, new: &str, path: &str) -> io::Result<bool> {
+        let ends = path.match_indices('/').map(|(i, _)| i).chain([path.len()]);
+        let ids: Vec<u32> = ends.map(|e| self.graph().path_id(&path[..e])).collect();
+        let node = self.node(commit)?;
+        let known = &self.graph().nodes[node].known;
+        for (i, &id) in ids.iter().enumerate() {
+            let key = (id, k as u32);
+            match known.binary_search_by_key(&key, |s| (s.0, s.1)) {
+                Ok(j) if !known[j].2 => return Ok(false),
+                Ok(_) if i + 1 == ids.len() => return Ok(true),
+                Ok(_) => continue,
+                Err(_) => break,
+            }
+        }
+        let parent = self.graph().nodes[node].parents[k].clone();
+        let parent = self.node(&parent)?;
+        let old = self.graph().nodes[parent].tree.clone();
+        let (mut a, mut b) = (Some(old), Some(new.to_string()));
+        let mut learnt = Vec::new();
+        let mut parts = path.split('/').enumerate().peekable();
+        let mut differs = false;
+        while let Some((i, part)) = parts.next() {
             if a == b {
-                return Ok(false);
+                break;
             }
             let (x, y) = (
                 self.child(a.as_deref(), part)?,
@@ -608,12 +652,23 @@ impl GitSource {
             if parts.peek().is_none() {
                 let blob =
                     |e: &Option<TreeEntry>| e.as_ref().is_some_and(|e| e.kind == EntryKind::Blob);
-                return Ok((blob(&x) || blob(&y)) && x != y);
+                differs = (blob(&x) || blob(&y)) && x != y;
+                learnt.push((ids[i], differs));
+                break;
             }
+            learnt.push((ids[i], x != y));
             let tree = |e: Option<TreeEntry>| e.filter(|e| e.kind == EntryKind::Tree).map(|e| e.id);
             (a, b) = (tree(x), tree(y));
         }
-        Ok(false)
+        let node = self.node(commit)?;
+        let known = &mut self.graph().nodes[node].known;
+        for (id, d) in learnt {
+            let key = (id, k as u32);
+            if let Err(j) = known.binary_search_by_key(&key, |s| (s.0, s.1)) {
+                known.insert(j, (id, k as u32, d));
+            }
+        }
+        Ok(differs)
     }
 
     /// The entry `name` of a tree that a walk reads, if the tree and the entry are there.
@@ -622,16 +677,26 @@ impl GitSource {
         let g = self.graph();
         let mut k = g.trees.partition_point(|t| t.0.as_str() < tree);
         if g.trees.get(k).is_none_or(|t| t.0 != tree) {
-            let entries = self.tree(tree)?;
+            let raw = self.object(tree, "tree")?;
             let g = self.graph();
             if g.trees.len() >= GRAPH_NODES {
                 g.trees.clear();
             }
             k = g.trees.partition_point(|t| t.0.as_str() < tree);
-            g.trees.insert(k, (tree.to_string(), entries));
+            g.trees.insert(k, (tree.to_string(), raw));
         }
-        let entries = &self.graph().trees[k].1;
-        Ok(entries.iter().find(|e| e.name == name).cloned())
+        let mut found = None;
+        raw_entries(&self.graph().trees[k].1, tree.len() / 2, |kind, raw, id| {
+            if name_is(raw, name) {
+                found = Some(TreeEntry {
+                    name: name.to_string(),
+                    kind,
+                    id: hex(id),
+                });
+            }
+            found.is_none()
+        })?;
+        Ok(found)
     }
 
     /// The blob at `path` in a commit of the graph.
@@ -765,6 +830,7 @@ fn parse_commit(id: ObjectId, raw: &[u8]) -> io::Result<Node> {
         parents,
         time: time.ok_or_else(bad)?,
         date: date.ok_or_else(bad)?,
+        known: Vec::new(),
         subject: String::from_utf8_lossy(&subject).into_owned(),
         id,
     })
@@ -823,36 +889,16 @@ fn promisor_remotes(repo: &Path) -> io::Result<Vec<String>> {
 
 impl ObjectSource for GitSource {
     fn tree(&mut self, id: &str) -> io::Result<Vec<TreeEntry>> {
-        // Raw tree format: `<octal mode> <name>\0<binary id>`, repeated.
         let raw = self.object(id, "tree")?;
-        let id_len = id.len() / 2;
         let mut entries = Vec::new();
-        let mut rest = raw.as_slice();
-        while !rest.is_empty() {
-            let bad = || crate::codec::invalid("malformed tree object");
-            let sp = rest.iter().position(|&b| b == b' ').ok_or_else(bad)?;
-            let nul = rest.iter().position(|&b| b == 0).ok_or_else(bad)?;
-            if nul < sp || rest.len() < nul + 1 + id_len {
-                return Err(bad());
-            }
-            let mode = &rest[..sp];
-            let name = name_text(&rest[sp + 1..nul]);
-            let oid = hex(&rest[nul + 1..nul + 1 + id_len]);
-            rest = &rest[nul + 1 + id_len..];
-            // As git's `canon_mode`: the file type bits decide, so the zero-padded `040000`
-            // of some old tools is a directory and the `100664` of early git is a file.
-            // Symlinks (120000) and submodules (160000) are not followed.
-            let kind = match octal(mode).ok_or_else(bad)? & 0o170000 {
-                0o040000 => EntryKind::Tree,
-                0o100000 => EntryKind::Blob,
-                _ => continue,
-            };
+        raw_entries(&raw, id.len() / 2, |kind, name, oid| {
             entries.push(TreeEntry {
-                name,
+                name: name_text(name),
                 kind,
-                id: oid,
+                id: hex(oid),
             });
-        }
+            true
+        })?;
         Ok(entries)
     }
 
@@ -934,6 +980,43 @@ impl ObjectSource for GitSource {
 }
 
 /// A tree entry mode: octal digits only, as git's tree parser requires.
+/// Calls `each` with `(kind, name, id)` of the entries of a raw tree object, as written, until
+/// it returns false. Symlinks and submodules are left out.
+fn raw_entries(
+    raw: &[u8],
+    id_len: usize,
+    mut each: impl FnMut(EntryKind, &[u8], &[u8]) -> bool,
+) -> io::Result<()> {
+    // Raw tree format: `<octal mode> <name>\0<binary id>`, repeated.
+    let mut rest = raw;
+    while !rest.is_empty() {
+        let bad = || crate::codec::invalid("malformed tree object");
+        let sp = rest.iter().position(|&b| b == b' ').ok_or_else(bad)?;
+        let nul = rest.iter().position(|&b| b == 0).ok_or_else(bad)?;
+        if nul < sp || rest.len() < nul + 1 + id_len {
+            return Err(bad());
+        }
+        let (mode, name, id) = (
+            &rest[..sp],
+            &rest[sp + 1..nul],
+            &rest[nul + 1..nul + 1 + id_len],
+        );
+        rest = &rest[nul + 1 + id_len..];
+        // As git's `canon_mode`: the file type bits decide, so the zero-padded `040000` of
+        // some old tools is a directory and the `100664` of early git is a file. Symlinks
+        // (120000) and submodules (160000) are not followed.
+        let kind = match octal(mode).ok_or_else(bad)? & 0o170000 {
+            0o040000 => EntryKind::Tree,
+            0o100000 => EntryKind::Blob,
+            _ => continue,
+        };
+        if !each(kind, name, id) {
+            break;
+        }
+    }
+    Ok(())
+}
+
 fn octal(mode: &[u8]) -> Option<u32> {
     if mode.is_empty() || !mode.iter().all(|b| (b'0'..=b'7').contains(b)) {
         return None;
@@ -1000,6 +1083,14 @@ fn fetch(repo: &Path, remote: &str, ids: &[&str]) -> io::Result<Option<String>> 
 /// that the name itself has before `x` and two hex digits becomes `\x5c`, so such a name
 /// cannot read as an escape: every `\xNN` in the text is an escape, and the spelling is
 /// one-to-one.
+/// Whether [`name_text`] of `raw` is `name`, without building it for a plain name.
+fn name_is(raw: &[u8], name: &str) -> bool {
+    match std::str::from_utf8(raw) {
+        Ok(plain) if !plain.contains('\\') => plain == name,
+        _ => name_text(raw) == name,
+    }
+}
+
 pub fn name_text(bytes: &[u8]) -> String {
     let mut name = String::with_capacity(bytes.len());
     for chunk in bytes.utf8_chunks() {
