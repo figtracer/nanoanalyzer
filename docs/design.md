@@ -199,7 +199,17 @@ What resolves:
   items of the module. The braces are read as items in a scope of their own, and the
   resolver takes the scope only after it has checked the macro;
 - `mod name;` at the top of the braces of any macro call, as `cfg_unix! { mod sys; }`, if its
-  file is where a declaration at that place puts it.
+  file is where a declaration at that place puts it;
+- what a call of a `macro_rules!` of the repository writes, if the call expands
+  (`src/macros.rs`): its name alone (`m!`) gives the macro for certain in rustc's textual
+  scope (the last definition before it in the module or a parent, or in a `#[macro_use]`
+  module before it, with no `cfg` twin and no module whose macros cannot be read), the
+  expander matches it, and the expansion parses at the call with no local of the macro
+  named like a name of the call. The expansion replaces the call in the file's text, round
+  by round (8 at most; a macro's calls of itself expand in the same round), and the file's
+  facts and API rows are read from that text. A token from the call keeps its place; a
+  token that the macro writes has none, and a site that names an item it names is unknown.
+  serde_core's `crate_root!` declares its module tree this way.
 
 What is unknown, never guessed, each with its reason in the output:
 
@@ -239,8 +249,9 @@ Limits:
   that is named like a `macro_rules!` of the repository, and brought in by `#[macro_use]`,
   is read as that one. A macro statement of another crate is taken to declare no item in its
   block (`thread_local!` does).
-- Module trees that a macro builds elsewhere are not followed (serde's `crate_root!`): their
-  files are in no crate.
+- A macro call by path (`$crate::m!`, `crate::m!`), of a macro of another crate, or with a
+  `cfg` twin of its macro (serde's `crate_root!` in `serde`) does not expand: the modules it
+  declares are not followed and their files are in no crate.
 - A type has at least the references of its value, not always the same number. `self` has
   those of its parameter (`&self`), and one more in an impl for `&Type`.
 - `callers` lists the calls, and as unknown a function that is named as a value (`map(f)`,
