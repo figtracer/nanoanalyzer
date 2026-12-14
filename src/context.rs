@@ -361,7 +361,7 @@ impl Found {
                 if !(2..=far).contains(&distance) {
                     continue;
                 }
-                let path = side.unit_path(unit);
+                let path = side.unit_path(unit).to_string();
                 if listed.contains(&path) {
                     continue;
                 }

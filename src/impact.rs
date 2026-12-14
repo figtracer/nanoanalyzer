@@ -58,6 +58,8 @@ pub struct Side {
     blob_of: Vec<u32>,
     /// The first global unit of each file, and after the last file the number of units.
     base: Vec<u32>,
+    /// The file of each global unit.
+    file_of: Vec<u32>,
     /// `(hash of a name, file, symbol)` for each name in a file's marks, sorted: a lookup
     /// hashes no name again.
     by_name: Vec<(u64, u32, u32)>,
@@ -108,6 +110,8 @@ struct Memo {
     readers: Vec<OnceCell<Vec<u32>>>,
     /// For each unit, [`Side::macro_call`].
     macros: Vec<OnceCell<MacroTraits>>,
+    /// For each unit, [`Side::unit_path`].
+    paths: Vec<OnceCell<String>>,
 }
 
 /// The work of one walk, for `--stats`: plain counters.
@@ -415,6 +419,7 @@ impl Side {
             marks,
             blob_of,
             base: Vec::new(),
+            file_of: Vec::new(),
             by_name: Vec::new(),
             definers: Vec::new(),
             aliases: Vec::new(),
@@ -435,6 +440,7 @@ impl Side {
                 modules: Vec::new(),
                 readers: Vec::new(),
                 macros: Vec::new(),
+                paths: Vec::new(),
             },
         };
         side.index();
@@ -569,7 +575,9 @@ impl Side {
         let mut next = 0u32;
         for file in 0..files {
             self.base.push(next);
-            next += self.marks(file).units.len() as u32;
+            let units = self.marks(file).units.len() as u32;
+            next += units;
+            self.file_of.extend((0..units).map(|_| file));
         }
         self.base.push(next);
         // A name is hashed once per distinct blob.
@@ -642,7 +650,7 @@ impl Side {
 
     /// The file and the local index of a global unit.
     pub fn place(&self, unit: u32) -> (u32, u32) {
-        let file = self.base.partition_point(|&b| b <= unit) as u32 - 1;
+        let file = self.file_of[unit as usize];
         (file, unit - self.base[file as usize])
     }
 
@@ -726,6 +734,7 @@ impl Side {
             modules: vec![OnceCell::new(); files],
             readers: vec![OnceCell::new(); files],
             macros: vec![OnceCell::new(); self.units() as usize],
+            paths: vec![OnceCell::new(); self.units() as usize],
         };
     }
 
@@ -895,7 +904,11 @@ impl Side {
 
     /// `krate::module::Type::name`, as `callers` shows a definition; a file in no crate by
     /// its path.
-    pub fn unit_path(&self, unit: u32) -> String {
+    pub fn unit_path(&self, unit: u32) -> &str {
+        self.memo.paths[unit as usize].get_or_init(|| self.find_unit_path(unit))
+    }
+
+    fn find_unit_path(&self, unit: u32) -> String {
         let (file, _) = self.place(unit);
         let mut parts = match self.module_paths(file).iter().next().cloned() {
             Some((krate, mut parts)) => {
@@ -2262,7 +2275,7 @@ impl Side {
         let mut parts = Vec::new();
         let mut at = unit;
         while parts.len() < 32 {
-            parts.push(self.unit_path(at));
+            parts.push(self.unit_path(at).to_string());
             match reached.next[at as usize] {
                 NONE => return parts.join(" -> "),
                 next => at = next,
@@ -2324,7 +2337,7 @@ impl Side {
             let path = &self.world.files()[file as usize].path;
             let crates = self.module_paths(file);
             if u.flags & marks::STARTUP != 0 {
-                let w = Widen::Startup(self.unit_path(unit));
+                let w = Widen::Startup(self.unit_path(unit).to_string());
                 widened.push((w, self.reach_of(path), new_side));
             }
             let mut tests = u.flags & marks::TEST != 0;
@@ -2333,7 +2346,7 @@ impl Side {
                 tests |= traits.tests;
                 // An associated item that a macro declares reaches whoever names the impl.
                 if traits.names && !self.associated(unit) {
-                    let w = Widen::Foreign(self.unit_path(unit));
+                    let w = Widen::Foreign(self.unit_path(unit).to_string());
                     widened.push((w, self.reach_of(path), new_side));
                 }
             }
@@ -2344,7 +2357,7 @@ impl Side {
                     || (layout.packages[c.package as usize].proc_macro && !self.test_code(unit));
                 if builds && !built.contains(&c.package) {
                     built.push(c.package);
-                    let w = Widen::Builds(self.unit_path(unit));
+                    let w = Widen::Builds(self.unit_path(unit).to_string());
                     widened.push((w, Reach::Dependents(c.package), new_side));
                 }
             }

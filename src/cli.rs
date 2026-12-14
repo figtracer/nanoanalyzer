@@ -1800,7 +1800,7 @@ fn unit_text(side: &Side, unit: u32) -> String {
 fn unit_json(side: &Side, unit: u32) -> String {
     format!(
         "\"item\":{},\"kind\":{},\"path\":{},\"line\":{}",
-        js(&side.unit_path(unit)),
+        js(side.unit_path(unit)),
         js(side.unit(unit).kind.as_str()),
         js(side.path_of(unit)),
         side.unit_line(unit)
@@ -1834,7 +1834,7 @@ fn new_paths(s: &Selection) -> Vec<String> {
     let [_, (side, _, reached, _)] = impact_sides(s);
     let mut paths: Vec<String> = (0..reached.level.len() as u32)
         .filter(|&u| reached.level[u as usize] != Level::No)
-        .map(|u| side.unit_path(u))
+        .map(|u| side.unit_path(u).to_string())
         .collect();
     paths.sort_unstable();
     paths.dedup();
@@ -1905,7 +1905,10 @@ fn write_impact_text(out: &mut impl Write, from: &str, to: &str, s: &Selection) 
     let sides = impact_sides(s);
     let known = new_paths(s);
     let seen = |side: &Side, unit: u32, tag: &str| {
-        tag == "old" && known.binary_search(&side.unit_path(unit)).is_ok()
+        tag == "old"
+            && known
+                .binary_search_by(|k| k.as_str().cmp(side.unit_path(unit)))
+                .is_ok()
     };
     let mut changed = Vec::new();
     let mut lines = Vec::new();
@@ -1993,7 +1996,12 @@ fn write_impact_json(
     let known = new_paths(s);
     let (mut changed, mut reach) = (Vec::new(), Vec::new());
     for (side, seeds, reached, tag) in impact_sides(s) {
-        let seen = |unit: u32| tag == "old" && known.binary_search(&side.unit_path(unit)).is_ok();
+        let seen = |unit: u32| {
+            tag == "old"
+                && known
+                    .binary_search_by(|k| k.as_str().cmp(side.unit_path(unit)))
+                    .is_ok()
+        };
         for seed in seeds.iter().filter(|x| !seen(x.unit)) {
             changed.push(format!(
                 "{{{},\"why\":{},\"side\":\"{tag}\"}}",
@@ -2009,7 +2017,7 @@ fn write_impact_json(
             reach.push(format!(
                 "{{{},\"certain\":{certain},\"side\":\"{tag}\",\"next\":{},\"step\":{}}}",
                 unit_json(side, unit),
-                js(&side.unit_path(reached.next[unit as usize])),
+                js(side.unit_path(reached.next[unit as usize])),
                 js(&impact::step_text(side, unit, reached.step[unit as usize]))
             ));
         }
