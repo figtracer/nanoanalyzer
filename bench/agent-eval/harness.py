@@ -12,6 +12,7 @@ usage:
   harness.py warm   --tasks loc-tasks.json                       warm the store for each base
   harness.py verify --cands fixcand-R.jsonl --repo R --take N    keep fixes whose tests fail at
                                                                  the parent; print fix tasks
+  harness.py selfcheck --tasks fix-tasks.json                    the evaluator on parent and fix
   harness.py run    --tasks T.json --reps N [--only id,..] [--arms with,without] [--seed S]
 
 Scratch layout (under $EVAL_SCRATCH, default ~/.cache/claude-swarm/na-eval):
@@ -136,7 +137,8 @@ RUNNING = re.compile(r"^\s*(?:Running|Doc-tests)\s+(\S+)", re.M)
 
 
 def test_results(out):
-    """`{binary::test: passed}` from `cargo test` output, keyed by the test binary's name."""
+    """`{binary::test: passed}` from `cargo test` output. The binary is `?` when the output
+    comes as stdout then stderr, which loses the `Running` lines; tasks keep that form."""
     res, binary = {}, "?"
     for line in out.splitlines():
         m = RUNNING.match(line)
@@ -145,7 +147,9 @@ def test_results(out):
             continue
         m = TEST_LINE.match(line)
         if m and m.group(2) != "ignored":
-            res[f"{binary}::{m.group(1)}"] = m.group(2) == "ok"
+            # A name in two binaries passes only if it passes in both.
+            k = f"{binary}::{m.group(1)}"
+            res[k] = res.get(k, True) and m.group(2) == "ok"
     return res
 
 
@@ -340,6 +344,26 @@ def evaluate_fix(t, repo):
                 diff_lines=len(diff.splitlines()), untracked=untracked.split())
 
 
+def selfcheck(args):
+    """The evaluator on the untouched parent must fail with no regressions, and on the fix
+    itself must succeed."""
+    bad = 0
+    for t in json.load(open(args.tasks))["tasks"]:
+        for name, rev, want in (("parent", t["base"], False), ("fix", t["commit"], True)):
+            d = os.path.join(S, "selfcheck", f"{t['id']}.{name}")
+            shutil.rmtree(d, ignore_errors=True)
+            checkout(t["repo"], rev, d)
+            clone_dir(os.path.join(S, "targets", t["repo"]), os.path.join(d, "target"))
+            r = evaluate_fix(t, d)
+            ok = r["success"] == want and r["n_regressions"] == 0
+            bad += not ok
+            print(f"{t['id']} {name}: success {r['success']}, truth failed {len(r['truth_failed'])}, "
+                  f"regressions {r['n_regressions']} {r['regressions'][:3]}  {'ok' if ok else 'WRONG'}",
+                  flush=True)
+            shutil.rmtree(d)
+    sys.exit(1 if bad else 0)
+
+
 def one_run(t, kind, arm, rep, slot, out_dir):
     rid = f"{t['id']}.{arm}.{rep}"
     res_path = os.path.join(out_dir, f"{rid}.json")
@@ -431,6 +455,8 @@ def main():
     p.add_argument("--repo", required=True)
     p.add_argument("--take", type=int, default=8)
     p.add_argument("--only")
+    p = sub.add_parser("selfcheck")
+    p.add_argument("--tasks", required=True)
     p = sub.add_parser("run")
     p.add_argument("--tasks", required=True)
     p.add_argument("--reps", type=int, default=2)
@@ -439,7 +465,7 @@ def main():
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--out", default=os.path.join(S, "results"))
     args = ap.parse_args()
-    {"warm": warm, "verify": verify, "run": run}[args.cmd](args)
+    {"warm": warm, "verify": verify, "selfcheck": selfcheck, "run": run}[args.cmd](args)
 
 
 if __name__ == "__main__":
