@@ -23,7 +23,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 RESULTS = os.path.join(HERE, "results.jsonl")
 BASELINE = os.path.join(HERE, "baseline.json")
-KEEP = ("id", "task", "kind", "arm", "rep", "slot", "agent", "model", "effort", "wall_s", "lock_wait_s",
+KEEP = ("id", "task", "kind", "arm", "rep", "slot", "agent", "model", "effort", "na_commit", "wall_s", "lock_wait_s",
         "work_s", "rc", "timed_out", "input_tokens", "cached_input_tokens", "output_tokens",
         "reasoning_tokens", "turns", "commands", "mcp_calls", "mcp_errors", "mcp_bytes", "mcp_tools",
         "test_runs", "tests_run", "outside_reads", "spawns", "patches", "answer", "success",

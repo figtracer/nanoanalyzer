@@ -378,6 +378,7 @@ def one_run(t, kind, arm, rep, slot, out_dir):
     if kind == "fix":
         clone_dir(os.path.join(S, "targets", t["repo"]), os.path.join(repo, "target"))
     p = prompt(t, kind, arm, repo)
+    na_commit = open(NA + ".commit").read().strip() if os.path.exists(NA + ".commit") else None
     with open(os.path.join(rd, "log", "prompt.txt"), "w") as f:
         f.write(p)
     env = dict(os.environ, PATH=f"{SHIM}:{os.environ['PATH']}", CARGO_HOME=os.path.join(S, "cargo-home"),
@@ -393,7 +394,7 @@ def one_run(t, kind, arm, rep, slot, out_dir):
     last = open(os.path.join(rd, "log", "last.txt")).read() if os.path.exists(
         os.path.join(rd, "log", "last.txt")) else ""
     rec = dict(id=rid, task=t["id"], kind=kind, arm=arm, rep=rep, slot=slot, agent="codex",
-               model=MODEL, effort=EFFORT, started=t0, wall_s=round(wall, 1),
+               model=MODEL, effort=EFFORT, started=t0, na_commit=na_commit, wall_s=round(wall, 1),
                lock_wait_s=round(wait, 1), work_s=round(wall - wait, 1), rc=rc,
                timed_out=rc in (124, 137) or wall >= DEADLINE[kind] - 1, cargo=calls,
                load=os.getloadavg()[0], **events_summary(events, repo))
