@@ -110,3 +110,22 @@ syn	2.0.119..3.0.0	missed constructible_struct_adds_field: field ExprClosure.inp
 syn	2.0.119..3.0.0	missed constructible_struct_adds_field: field TraitBound.maybe	scope: declared inside syn's ast_struct!/ast_enum! macros, which rewrite their input; not read without expansion (the crate gets an `unread` unknown)
 syn	2.0.119..3.0.0	missed constructible_struct_adds_field: field ForeignItemStatic.safety	scope: declared inside syn's ast_struct!/ast_enum! macros, which rewrite their input; not read without expansion (the crate gets an `unread` unknown)
 syn	2.0.119..3.0.0	missed constructible_struct_adds_field: field Signature.safety	scope: declared inside syn's ast_struct!/ast_enum! macros, which rewrite their input; not read without expansion (the crate gets an `unread` unknown)
+axum	0.7.9..0.8.0	extra bound-added: axum::routing::connect_service (added `$0: Sync`)	their limit: a bound added to a function's generic parameter breaks callers; no lint for it
+axum	0.7.9..0.8.0	extra bound-added: axum::routing::delete_service (added `$0: Sync`)	their limit: a bound added to a function's generic parameter breaks callers; no lint for it
+axum	0.7.9..0.8.0	extra bound-added: axum::routing::get_service (added `$0: Sync`)	their limit: a bound added to a function's generic parameter breaks callers; no lint for it
+axum	0.7.9..0.8.0	extra bound-added: axum::routing::head_service (added `$0: Sync`)	their limit: a bound added to a function's generic parameter breaks callers; no lint for it
+axum	0.7.9..0.8.0	extra bound-added: axum::routing::method_routing::connect_service (added `$0: Sync`)	their limit: a bound added to a function's generic parameter breaks callers; no lint for it
+axum	0.7.9..0.8.0	extra bound-added: axum::routing::method_routing::delete_service (added `$0: Sync`)	their limit: a bound added to a function's generic parameter breaks callers; no lint for it
+axum	0.7.9..0.8.0	extra bound-added: axum::routing::method_routing::get_service (added `$0: Sync`)	their limit: a bound added to a function's generic parameter breaks callers; no lint for it
+axum	0.7.9..0.8.0	extra bound-added: axum::routing::method_routing::head_service (added `$0: Sync`)	their limit: a bound added to a function's generic parameter breaks callers; no lint for it
+axum	0.7.9..0.8.0	extra bound-added: axum::routing::method_routing::options_service (added `$0: Sync`)	their limit: a bound added to a function's generic parameter breaks callers; no lint for it
+axum	0.7.9..0.8.0	extra bound-added: axum::routing::method_routing::patch_service (added `$0: Sync`)	their limit: a bound added to a function's generic parameter breaks callers; no lint for it
+axum	0.7.9..0.8.0	extra bound-added: axum::routing::method_routing::post_service (added `$0: Sync`)	their limit: a bound added to a function's generic parameter breaks callers; no lint for it
+axum	0.7.9..0.8.0	extra bound-added: axum::routing::method_routing::put_service (added `$0: Sync`)	their limit: a bound added to a function's generic parameter breaks callers; no lint for it
+axum	0.7.9..0.8.0	extra bound-added: axum::routing::method_routing::trace_service (added `$0: Sync`)	their limit: a bound added to a function's generic parameter breaks callers; no lint for it
+axum	0.7.9..0.8.0	extra bound-added: axum::routing::options_service (added `$0: Sync`)	their limit: a bound added to a function's generic parameter breaks callers; no lint for it
+axum	0.7.9..0.8.0	extra bound-added: axum::routing::patch_service (added `$0: Sync`)	their limit: a bound added to a function's generic parameter breaks callers; no lint for it
+axum	0.7.9..0.8.0	extra bound-added: axum::routing::post_service (added `$0: Sync`)	their limit: a bound added to a function's generic parameter breaks callers; no lint for it
+axum	0.7.9..0.8.0	extra bound-added: axum::routing::put_service (added `$0: Sync`)	their limit: a bound added to a function's generic parameter breaks callers; no lint for it
+axum	0.7.9..0.8.0	extra bound-added: axum::routing::trace_service (added `$0: Sync`)	their limit: a bound added to a function's generic parameter breaks callers; no lint for it
+itertools	0.12.1..0.13.0	extra removed: itertools::ConsTuples: DoubleEndedIterator (removed, renamed or hidden)	their limit: the impl of a trait for some generic arguments, written by a macro, is removed; no lint for it
