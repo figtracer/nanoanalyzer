@@ -61,8 +61,11 @@ class Graph(mcp.Tool):
         data = json.loads(text)
         if "error" in data:
             return None
-        if data.get("limit_hit") or data.get("budget", {}).get("omitted"):
-            raise ValueError(f"incomplete caller traversal for {name}")
+        # get_call_graph caps traversal at 200 rows and offers no next page.
+        if data.get("limit_hit"):
+            print("caller row limit", self.kind, name, path, line, len(data["callers"]))
+        if data.get("budget", {}).get("omitted"):
+            raise ValueError(f"caller output budget exhausted for {name}")
         return {span(json.loads(checked(server, "get_ast_node", node_id=c["node_id"],
                                         compact=True))) for c in data["callers"]}
 
