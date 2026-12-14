@@ -46,6 +46,17 @@ const MAX_ROUNDS: u32 = 8;
 /// is 128 for the whole chain.
 const MAX_DEPTH: u32 = 64;
 
+/// Whether a revision's world expands the calls of the repository's `macro_rules!`: the
+/// `--macros` switch of the CLI and the `macros` argument of the MCP tools. Off by default:
+/// expansion parses each file with expanded calls again, round by round. The records of an
+/// expanded file have keys of their own, so a world built one way never reads the other's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Macros {
+    #[default]
+    Off,
+    On,
+}
+
 /// A call to expand: the file and [`Mark`] of the call, and of the `macro_rules!`; and the
 /// [`Decided::scopes`] entry of the other macros that a call written by its expansion names
 /// for certain.

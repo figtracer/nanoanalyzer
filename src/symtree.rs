@@ -262,6 +262,8 @@ pub struct Index<S> {
     pub mark_stats: FactStats,
     /// As `fact_stats`, for API surface records.
     pub api_stats: FactStats,
+    /// Whether worlds built through this index expand macro calls.
+    pub macros: crate::macros::Macros,
     /// The work of `macro_rules!` expansion, see [`crate::macros`].
     pub macro_stats: crate::macros::MacroStats,
     pub reads: Reads,
@@ -294,6 +296,7 @@ impl<S: ObjectSource> Index<S> {
             fact_stats: FactStats::default(),
             mark_stats: FactStats::default(),
             api_stats: FactStats::default(),
+            macros: Default::default(),
             macro_stats: Default::default(),
             reads: Reads::default(),
             roots: Vec::new(),

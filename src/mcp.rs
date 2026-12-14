@@ -17,6 +17,7 @@ use crate::{
     cli::{Command, Request, Session},
     context::DEFAULT_BUDGET,
     json::{self, Value, js},
+    macros::Macros,
 };
 
 /// The bytes of store records that a server keeps in memory.
@@ -307,6 +308,15 @@ fn error(id: &Id, code: i32, message: &str) -> String {
 type Arg = (&'static str, &'static str, bool, &'static str);
 
 const REV: Arg = ("rev", "string", false, "git revision; default HEAD");
+
+/// The argument of every tool that asks for expanded macro calls.
+const MACROS: Arg = (
+    "macros",
+    "boolean",
+    false,
+    "expand the calls of the repository's macro_rules!, so that what they write resolves; \
+     slower on a cold store; default false",
+);
 const ITEM: Arg = (
     "item",
     "string",
@@ -456,7 +466,7 @@ fn tools_list() -> String {
     let tools: Vec<String> = TOOLS
         .iter()
         .map(|(name, description, args)| {
-            let common: [Arg; 2] = [
+            let common: [Arg; 3] = [
                 (
                     "format",
                     "string",
@@ -469,6 +479,7 @@ fn tools_list() -> String {
                     false,
                     "tokens of text to return, 4 bytes each; default 8000",
                 ),
+                MACROS,
             ];
             let all: Vec<&Arg> = args.iter().chain(&common).collect();
             let props: Vec<String> = all
@@ -513,6 +524,7 @@ pub fn request(tool: &str, args: &Value) -> Result<Request, String> {
             .chain(&[
                 ("format", "string", false, ""),
                 ("budget", "integer", false, ""),
+                MACROS,
             ])
             .find(|a| a.0 == k)
             .map(|a| a.1)
@@ -634,10 +646,15 @@ pub fn request(tool: &str, args: &Value) -> Result<Request, String> {
         }
         _ => unreachable!("listed in TOOLS"),
     };
+    let macros = match args.get("macros") {
+        Some(Value::Bool(true)) => Macros::On,
+        _ => Macros::Off,
+    };
     Request {
         command,
         json,
         stats: false,
+        macros,
         budget,
     }
     .check()

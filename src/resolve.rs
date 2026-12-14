@@ -26,6 +26,7 @@ use crate::{
     },
     layout::{self, DepTarget, File, Layout, resolve_path},
     macros::Expanded,
+    macros::Macros,
     outline::Kind,
     source::ObjectSource,
     symtree::{Index, join},
@@ -1061,6 +1062,7 @@ impl Laid {
         by_decl.sort_unstable_by_key(|&m| self.modules[m as usize].decl);
         World {
             laid: self,
+            macros: Macros::Off,
             impls,
             by_trait,
             by_decl,
@@ -1076,6 +1078,8 @@ impl Laid {
 /// [`Laid`], with the impls of every type: the state that answers queries.
 pub struct World {
     pub laid: Laid,
+    /// Whether macro calls were expanded.
+    pub macros: Macros,
     impls: Vec<ImplRow>,
     /// Indices of the impls of repository traits, sorted by trait.
     by_trait: Vec<u32>,
@@ -1099,7 +1103,13 @@ pub struct World {
 
 impl World {
     pub fn build<S: ObjectSource>(ix: &mut Index<S>, tree: &str) -> io::Result<World> {
-        Ok(Loaded::read(ix, tree)?.lay().expand(ix)?.index())
+        let laid = Loaded::read(ix, tree)?.lay();
+        let mut world = match ix.macros {
+            Macros::Off => laid.index(),
+            Macros::On => laid.expand(ix)?.index(),
+        };
+        world.macros = ix.macros;
+        Ok(world)
     }
 
     pub fn files(&self) -> &[File] {

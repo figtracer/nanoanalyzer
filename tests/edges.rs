@@ -6,6 +6,7 @@ use std::{fs, process::Command};
 use nanoanalyzer::{
     edges,
     facts::{self, Facts},
+    macros::Macros,
     resolve::{Outcome, World},
     source::GitSource,
     store::Store,
@@ -520,7 +521,7 @@ fn calls_in_macro_arguments() {
 
 #[test]
 fn an_argument_that_a_macro_writes_in_place_is_code() {
-    let w = typed(
+    let (w, m) = typed_both(
         "macro_rules! same { ($a:expr, $b:expr $(,)?) => { if $a != $b { panic!() } }; }\n\
          macro_rules! each { ($($x:expr),*) => { [$($x),*] }; }\n\
          macro_rules! made { ($name:ident, $body:expr) => { fn $name() { $body; } }; }\n\
@@ -540,12 +541,14 @@ fn an_argument_that_a_macro_writes_in_place_is_code() {
     assert_eq!(calls(&w, "go"), vec!["k::A::go"; 3]);
     assert_eq!(calls(&w, "free"), vec!["k::free"; 2]);
     assert_eq!(calls(&w, "me"), vec!["k::A::me"; 3]);
-    // Expanded where the expansion is certain: `held!`, `rules!`, `tokens!` and the outer
+    // Not written, not in place, not for certain an expression, or two macros of the name.
+    assert_eq!(calls(&w, "b"), vec!["unknown: macro arguments"; 9]);
+    // With --macros, expanded where the expansion is certain: `held!`, `rules!`, `tokens!` and the outer
     // `two!` (the one of `inner` is not in scope) call `A::b`; `moved!` puts it where `x` is
     // not; `dropped!` drops it. `text!` gives it to `stringify!`, and `nowhere!` and the
     // `same!` that matches no rule are not expanded.
     assert_eq!(
-        calls(&w, "b"),
+        calls(&m, "b"),
         [
             "unknown: macro arguments",
             "k::A::b",
@@ -905,13 +908,28 @@ fn method_calls_on_declared_receivers() {
 
 /// A crate whose `lib.rs` is the common types of the receiver tests, then `body`.
 fn typed(body: &str) -> World {
-    let common = "pub struct A;\npub struct B { pub a: A }\npub struct T(pub A);\n\
+    let common = typed_common();
+    Repo::krate(&[("lib.rs", &format!("{common}{body}"))]).world()
+}
+
+/// The items that [`typed`] puts before its body.
+fn typed_common() -> &'static str {
+    "pub struct A;\npub struct B { pub a: A }\npub struct T(pub A);\n\
                   impl A {\n  pub fn new() -> Self { A }\n  pub fn go(&self) {}\n\
                     pub fn b(&self) -> B { B { a: A } }\n  pub fn me(&self) -> &A { self }\n}\n\
                   impl B { pub fn make() -> B { B { a: A } } pub fn hit(&self) {} }\n\
                   fn free() -> A { A }\nfn opt() -> Option<A> { None }\n\
-                  fn res() -> Result<A, ()> { Err(()) }\nfn list() -> Vec<A> { Vec::new() }\n";
-    Repo::krate(&[("lib.rs", &format!("{common}{body}"))]).world()
+                  fn res() -> Result<A, ()> { Err(()) }\nfn list() -> Vec<A> { Vec::new() }\n"
+}
+
+/// The world of [`typed`], and the one that `--macros` gives.
+fn typed_both(body: &str) -> (World, World) {
+    let w = typed(body);
+    let common = typed_common();
+    let repo = Repo::krate(&[("lib.rs", &format!("{common}{body}"))]);
+    let mut ix = repo.index();
+    ix.macros = Macros::On;
+    (w, repo.world_of(&mut ix))
 }
 
 /// The outcomes of the method calls `name` in the body of [`typed`].
@@ -1059,7 +1077,7 @@ fn deref_aliases_async_and_what_stays_unknown() {
 fn a_method_that_a_macro_may_declare_is_not_external() {
     // tokio declares `AsyncBufReadExt` in the braces of `cfg_io_util!`: `rd.lines()` on a
     // `&[u8]` is its method.
-    let w = typed(
+    let (w, m) = typed_both(
         "macro_rules! cfg_x { ($($i:item)*) => { $($i)* } }\n\
          cfg_x! { pub trait Ext { fn lines(self); } impl Ext for &[u8] { fn lines(self) {} } }\n\
          macro_rules! any { ($($t:tt)*) => { $($t)* } }\n\
@@ -1070,8 +1088,10 @@ fn a_method_that_a_macro_may_declare_is_not_external() {
     );
     assert_eq!(calls(&w, "lines"), ["unknown: method call"]);
     assert_eq!(calls(&w, "len"), ["external"]);
-    // `any!` gives its impl back in place: `P` has `go`.
-    assert_eq!(calls(&w, "go"), ["k::P::go"]);
+    // `P` may have `go` from the macro's impl: it is not taken from `A`.
+    assert_eq!(calls(&w, "go"), ["unknown: method call"]);
+    // With --macros, `any!` gives its impl back in place: `P` has `go`.
+    assert_eq!(calls(&m, "go"), ["k::P::go"]);
     assert_eq!(calls(&w, "me"), ["k::A::me"]);
 }
 
@@ -1537,13 +1557,20 @@ fn a_macro_statement_may_bind_the_names_that_it_is_given() {
     // rustc: `mk!(free)` expands to `let free = || A;`, so `free()` calls the closure;
     // `rebind!(x)` to `let x = B { .. };`, so `x.go()` has no method of `A`. A name that
     // the macro is not given stays: the macro's own `let` is hygienic.
-    let w = typed(
+    let (w, m) = typed_both(
         "macro_rules! mk { ($n:ident) => { let $n = || A; } }\n\
          macro_rules! rebind { ($n:ident) => { let $n = B { a: A }; } }\n\
          fn f() { mk!(free); free(); let x = A; rebind!(x); x.go(); let y = A; y.go(); }\n",
     );
-    // `mk!(free)` binds `free`: no call.
-    assert_eq!(calls(&w, "free"), ["unknown: generic parameter or local"]);
+    assert_eq!(
+        calls(&w, "free"),
+        [
+            "unknown: macro arguments",
+            "unknown: generic parameter or local"
+        ]
+    );
+    // With --macros, `mk!(free)` binds `free`: no call.
+    assert_eq!(calls(&m, "free"), ["unknown: generic parameter or local"]);
     assert_eq!(calls(&w, "go"), ["unknown: method call", "k::A::go"]);
 }
 
@@ -1551,15 +1578,19 @@ fn a_macro_statement_may_bind_the_names_that_it_is_given() {
 fn an_item_of_a_macro_statement_is_in_the_block_of_the_call() {
     // rustc: `beside!(free())` in a body declares `fn free` in the block of the call, and
     // the argument calls it. At the top of a module, the same call is code of the module.
-    let w = typed(
+    let (w, m) = typed_both(
         "macro_rules! beside { ($x:expr) => { fn free() -> A { A } let _ = $x; }; }\n\
          macro_rules! at_top { ($x:expr) => { fn made() -> A { $x } }; }\n\
          macro_rules! twice { ($x:expr) => { fn other() -> A { A } fn made2() -> A { $x } }; }\n\
          fn f() { beside!(free()); }\nat_top!(free());\ntwice!(free());\n",
     );
-    // The `fn free` that the macro writes has no place in the file.
     assert_eq!(
         calls(&w, "free"),
+        ["unknown: macro arguments", "k::free", "k::free"]
+    );
+    // With --macros: the `fn free` that the macro writes has no place in the file.
+    assert_eq!(
+        calls(&m, "free"),
         ["unknown: item written by a macro", "k::free", "k::free"]
     );
 }
@@ -1568,12 +1599,13 @@ fn an_item_of_a_macro_statement_is_in_the_block_of_the_call() {
 fn a_macro_of_the_repository_named_like_a_standard_one_is_not_read_as_it() {
     // rustc: the `assert!` of the crate declares `fn free` beside its argument, which calls
     // that one.
-    let w = typed(
+    let (w, m) = typed_both(
         "macro_rules! assert { ($x:expr) => { { fn free() -> A { A } $x } }; }\n\
          fn f() { assert!(free()); println!(\"{:?}\", free()); }\n",
     );
+    assert_eq!(calls(&w, "free"), ["unknown: macro arguments", "k::free"]);
     assert_eq!(
-        calls(&w, "free"),
+        calls(&m, "free"),
         ["unknown: item written by a macro", "k::free"]
     );
 }
@@ -1635,13 +1667,22 @@ fn an_impl_for_a_reference_is_not_one_for_the_type() {
 fn an_item_of_a_macro_statement_is_in_the_whole_block() {
     // rustc: `mk!();` declares `fn lone` in the block of `f`, so the call before it, and
     // the one after it, call that function, not the imported one. `g` has no such call.
-    let w = typed(
+    let (w, m) = typed_both(
         "macro_rules! mk { () => { fn lone() {} }; }\n\
          mod m { pub fn lone() {} }\nuse m::lone;\n\
          fn f() { lone(); mk!(); lone(); }\nfn g() { lone(); }\n",
     );
     assert_eq!(
         calls(&w, "lone"),
+        [
+            "unknown: macro in scope",
+            "unknown: macro in scope",
+            "k::m::lone",
+            "k::m::lone"
+        ]
+    );
+    assert_eq!(
+        calls(&m, "lone"),
         [
             "unknown: item written by a macro",
             "unknown: item written by a macro",
@@ -1680,13 +1721,14 @@ fn a_clone_of_a_type_that_is_not_clone_is_one_of_its_deref_target() {
 #[test]
 fn a_macro_statement_with_attributes_is_one_of_the_block() {
     // rustc: `#[cfg(all())] mk!();` declares `fn lone` in the block of `f`.
-    let w = typed(
+    let (w, m) = typed_both(
         "macro_rules! mk { () => { fn lone() {} }; }\n\
          mod m { pub fn lone() {} }\nuse m::lone;\n\
          fn f() { lone(); #[cfg(all())] mk!(); }\n",
     );
+    assert_eq!(calls(&w, "lone"), ["unknown: macro in scope", "k::m::lone"]);
     assert_eq!(
-        calls(&w, "lone"),
+        calls(&m, "lone"),
         ["unknown: item written by a macro", "k::m::lone"]
     );
 }

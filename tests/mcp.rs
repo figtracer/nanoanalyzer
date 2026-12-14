@@ -1041,20 +1041,26 @@ fn the_macros_argument_expands_per_call_and_keeps_its_world_apart() {
     repo.commit(
         &[(
             "src/made.rs",
-            "macro_rules! mk { () => { pub fn made() {} }; }\nmk!();\npub fn f() { made(); }\n",
+            "macro_rules! mk { () => { pub fn made() {} }; }\nmk!();\npub fn calls_made() { made(); }\n",
         )],
         "made",
     );
     repo.commit(&[("src/lib.rs", &format!("{LIB}pub mod made;\n"))], "mod");
     let mut s = repo.server();
     s.initialize();
-    let off = s.call("callers", r#"{"item":"made"}"#);
-    let on = s.call("callers", r#"{"item":"made","macros":true}"#);
+    let off = s.call("callees", r#"{"item":"calls_made"}"#);
+    let on = s.call("callees", r#"{"item":"calls_made","macros":true}"#);
     assert!(!off.1 && !on.1, "{off:?} {on:?}");
     assert!(on.0.contains("item written by a macro"), "{}", on.0);
     assert!(!off.0.contains("item written by a macro"), "{}", off.0);
     // The same revision again, each way: the world held for one is not the other's.
-    assert_eq!(s.call("callers", r#"{"item":"made","macros":false}"#), off);
-    assert_eq!(s.call("callers", r#"{"item":"made","macros":true}"#), on);
+    assert_eq!(
+        s.call("callees", r#"{"item":"calls_made","macros":false}"#),
+        off
+    );
+    assert_eq!(
+        s.call("callees", r#"{"item":"calls_made","macros":true}"#),
+        on
+    );
     s.finish();
 }

@@ -15,6 +15,7 @@ use crate::{
     history,
     impact::{self, Level, Selection, Side, What},
     json::js,
+    macros::Macros,
     outline::{Item, Kind, UseEdge},
     query::{self, Change, FileStatus, ItemDiff},
     resolve::{DefId, Outcome, World},
@@ -26,7 +27,8 @@ use crate::{
 };
 
 const USAGE: &str =
-    "usage: nanoanalyzer [-C <repo>] [--stats] [--format text|json] [--budget N] <command> [args]
+    "usage: nanoanalyzer [-C <repo>] [--stats] [--macros] [--format text|json] [--budget N]
+                    <command> [args]
 
 commands:
   index <rev>                         derive the symbol tree, print its root digest
@@ -76,6 +78,8 @@ tree, and `<a>...<b>` starts at the merge base.
 --format json prints one JSON object for index, defs, refs, callers, callees, item-diff,
 swarm, impact, tests, api, context, history and coverage.
 --budget N cuts text output to N tokens (4 bytes each) at a line, and says what it cut.
+--macros expands the calls of the repository's macro_rules! where their macro is certain, so
+that what they write resolves; a cold run takes longer and the store grows.
 The store is $NANOANALYZER_STORE, else ~/.nanoanalyzer/store.";
 
 /// Stack of the thread that runs a command. Deriving and querying recurse once per directory
@@ -220,6 +224,8 @@ pub struct Request {
     pub command: Command,
     pub json: bool,
     pub stats: bool,
+    /// Whether the worlds that the command builds expand macro calls (`--macros`).
+    pub macros: Macros,
     /// For `context`, the tokens to pack; for the others, where to cut the text output.
     pub budget: Option<usize>,
 }
@@ -258,6 +264,7 @@ pub enum Parsed {
 pub fn parse(mut args: Vec<OsString>) -> io::Result<Parsed> {
     let mut repo = PathBuf::from(".");
     let mut stats = false;
+    let mut macros = Macros::Off;
     let mut json = false;
     let mut budget = None;
     let mut limit = 100usize;
@@ -282,6 +289,7 @@ pub fn parse(mut args: Vec<OsString>) -> io::Result<Parsed> {
                 repo = PathBuf::from(args.remove(0))
             }
             "--stats" => stats = true,
+            "--macros" => macros = Macros::On,
             "--format" => {
                 json = match value().as_deref() {
                     Some("json") => true,
@@ -328,7 +336,9 @@ pub fn parse(mut args: Vec<OsString>) -> io::Result<Parsed> {
     let rev = || raw[1].clone();
     let n = args.len();
     let command = match (cmd.as_str(), n) {
-        ("mcp", 0) if !stats && !json && budget.is_none() => return Ok(Parsed::Mcp { repo }),
+        ("mcp", 0) if !stats && !json && budget.is_none() && macros == Macros::Off => {
+            return Ok(Parsed::Mcp { repo });
+        }
         ("index", 1) => Command::Index { rev: rev() },
         ("edges", 1) => Command::Edges { rev: rev() },
         ("outline", 2) => Command::Outline {
@@ -433,6 +443,7 @@ pub fn parse(mut args: Vec<OsString>) -> io::Result<Parsed> {
             command,
             json,
             stats,
+            macros,
             budget,
         }
         .check()?,
@@ -495,6 +506,7 @@ impl Session {
     /// counters go to stderr.
     pub fn respond(&mut self, req: &Request, out: &mut impl Write) -> io::Result<()> {
         let ix = &mut self.ix;
+        ix.macros = req.macros;
         (ix.stats, ix.reads) = Default::default();
         (ix.fact_stats, ix.mark_stats, ix.api_stats) = Default::default();
         self.io_at_start = (
@@ -1124,7 +1136,7 @@ pub struct LoadCounters {
 /// of its tree, so one in memory is as good as one built again.
 pub struct Loads {
     cap: usize,
-    held: Vec<(ObjectId, Load)>,
+    held: Vec<(ObjectId, Macros, Load)>,
     pub counters: LoadCounters,
 }
 
@@ -1138,24 +1150,29 @@ impl Loads {
         }
     }
 
-    fn find(&mut self, tree: &str) -> Option<(ObjectId, Load)> {
-        let i = self.held.iter().position(|(t, _)| t == tree)?;
+    /// The load of `tree` built with `macros`, out of the cache.
+    fn find(&mut self, tree: &str, macros: Macros) -> Option<Load> {
+        let i = (self.held.iter()).position(|(t, m, _)| t == tree && *m == macros)?;
         self.counters.reused += 1;
-        Some(self.held.remove(i))
+        Some(self.held.remove(i).2)
     }
 
     fn hold(&mut self, tree: ObjectId, load: Load) -> &Load {
         if self.held.len() >= self.cap {
             self.held.remove(0);
         }
-        self.held.push((tree, load));
-        &self.held.last().expect("pushed").1
+        let macros = match &load {
+            Load::World(w) => w.macros,
+            Load::Side(s) => s.world.macros,
+        };
+        self.held.push((tree, macros, load));
+        &self.held.last().expect("pushed").2
     }
 
     /// The resolver's world of `tree`.
     pub fn world(&mut self, ix: &mut Index<GitSource>, tree: &str) -> io::Result<&World> {
-        let load = match self.find(tree) {
-            Some((_, load)) => load,
+        let load = match self.find(tree, ix.macros) {
+            Some(load) => load,
             None => {
                 self.counters.built += 1;
                 Load::World(Box::new(World::build(ix, tree)?))
@@ -1169,9 +1186,9 @@ impl Loads {
 
     /// The side of `tree` for a walk, out of the cache until [`Loads::give_back`].
     pub fn take_side(&mut self, ix: &mut Index<GitSource>, tree: &str) -> io::Result<Side> {
-        match self.find(tree) {
-            Some((_, Load::Side(side))) => Ok(*side),
-            Some((_, Load::World(world))) => Side::of_world(ix, tree, *world),
+        match self.find(tree, ix.macros) {
+            Some(Load::Side(side)) => Ok(*side),
+            Some(Load::World(world)) => Side::of_world(ix, tree, *world),
             None => {
                 self.counters.built += 1;
                 Side::load(ix, tree)
@@ -1190,7 +1207,8 @@ impl Loads {
         let sides = cone.scoped.sides;
         for side in [sides.old, sides.new] {
             let tree = side.tree.clone();
-            if !self.held.iter().any(|(t, _)| *t == tree) {
+            let macros = side.world.macros;
+            if !self.held.iter().any(|(t, m, _)| *t == tree && *m == macros) {
                 self.hold(tree, Load::Side(Box::new(side)));
             }
         }

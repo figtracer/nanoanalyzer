@@ -384,9 +384,9 @@ fn macros_expand_only_when_asked_and_each_way_keeps_its_own_records() {
     // Off again: the store's expanded records are not read.
     assert_eq!(world(Macros::Off), off);
     // The CLI: `--macros` asks for it, its absence does not.
-    let plain = repo.cli(&["callers", "HEAD", "made"]);
-    let expanded = repo.cli(&["--macros", "callers", "HEAD", "made"]);
+    let plain = repo.cli(&["callees", "HEAD", "f"]);
+    let expanded = repo.cli(&["--macros", "callees", "HEAD", "f"]);
     assert!(expanded.contains("item written by a macro"), "{expanded}");
     assert!(!plain.contains("item written by a macro"), "{plain}");
-    assert_eq!(repo.cli(&["callers", "HEAD", "made"]), plain);
+    assert_eq!(repo.cli(&["callees", "HEAD", "f"]), plain);
 }

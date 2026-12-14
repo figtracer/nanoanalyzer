@@ -1,8 +1,13 @@
 # Commands
 
 ```text
-nanoanalyzer [-C <repo>] [--stats] [--format text|json] [--budget N] <command> [args]
+nanoanalyzer [-C <repo>] [--stats] [--macros] [--format text|json] [--budget N] <command> [args]
 ```
+
+`--macros` (and the `macros` argument of the MCP tools) expands the calls of the
+repository's `macro_rules!` where rustc's textual scope gives the macro for certain, so that
+the items, modules, imports and calls that they write resolve. It is off by default: a cold
+run takes longer and the store grows ([results](results.md#resolved-edges)).
 
 `<rev>` is any git revision of the repository in `-C` (default: the current directory). Each
 command except `item-diff` and the [resolved edge commands](#resolved-edges) first derives the
