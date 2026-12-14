@@ -672,10 +672,25 @@ fn splice(
     let origins = out.origins.as_ref().expect("built");
     let mut new = facts::parse_expanded(&out.text, origins, &out.lines).ok()?;
     let surface = api::parse_expanded(&out.text, origins, &out.lines).ok()?;
-    // The calls that did not expand are not tried again: their marks go.
-    let mut gone: Vec<u32> = failed.iter().map(|&at| moved(&done, at)).collect();
-    gone.sort_unstable();
-    new.marks
-        .retain(|m| !(matches!(m.kind, MarkKind::Call(_)) && gone.binary_search(&m.start).is_ok()));
+    // A call keeps its mark if it is written by an expansion, or kept its mark before and did
+    // not fail now: a call that did not expand is not tried again.
+    failed.sort_unstable();
+    let mut kept: Vec<u32> = (facts.marks.iter())
+        .filter(|m| matches!(m.kind, MarkKind::Call(_)) && failed.binary_search(&m.start).is_err())
+        .filter(|m| !done.iter().any(|p| p.start <= m.start && m.start < p.end))
+        .map(|m| moved(&done, m.start))
+        .collect();
+    kept.sort_unstable();
+    let written: Vec<(u32, u32)> = (done.iter())
+        .map(|p| {
+            let start = moved(&done, p.start);
+            (start, start + p.text.len() as u32)
+        })
+        .collect();
+    new.marks.retain(|m| {
+        !matches!(m.kind, MarkKind::Call(_))
+            || kept.binary_search(&m.start).is_ok()
+            || written.iter().any(|&(a, b)| a <= m.start && m.start < b)
+    });
     Some((out, new, surface))
 }
