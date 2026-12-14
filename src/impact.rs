@@ -1082,9 +1082,9 @@ struct Walk<'a> {
     side: &'a Side,
     t: Tables,
     out: Reached,
-    /// `(hash of a name, indices into its uses)`: the uses of the name with no exact answer
-    /// whose unit this walk has not reached when it last looked, in order, sorted by name.
-    pending: Vec<(u64, Vec<u32>)>,
+    /// For each [`Tables::uses`], the indices of its uses with no exact answer whose unit
+    /// this walk had not reached when it last looked, in order; None before it looks.
+    pending: Vec<Option<Vec<u32>>>,
 }
 
 /// The uses of a name, in the order that the walk takes them.
@@ -1118,8 +1118,9 @@ struct Tables {
     site_at: Vec<Option<Vec<(u32, u32, u32)>>>,
     /// For each file that was asked, its tokens by offset.
     by_at: Vec<Option<Vec<marks::Tok>>>,
-    /// The uses of each name that was asked, by the hash of the name, sorted.
-    occs: Vec<(u64, Uses)>,
+    /// `(hash of a name, index into uses)` of each name that was asked, sorted.
+    occs: Vec<(u64, u32)>,
+    uses: Vec<Uses>,
     /// The foreign items, once asked.
     foreign: Option<Vec<u32>>,
     /// `(package, units)`: the expansion sites of each procedural macro package that was
@@ -1226,8 +1227,8 @@ impl<'a> Walk<'a> {
     /// The uses of a name in every file: the index of its entry in `occs`.
     fn occs(&mut self, name: u64) -> usize {
         let i = self.t.occs.partition_point(|o| o.0 < name);
-        if self.t.occs.get(i).is_some_and(|o| o.0 == name) {
-            return i;
+        if let Some(o) = self.t.occs.get(i).filter(|o| o.0 == name) {
+            return o.1 as usize;
         }
         self.out.counters.names += 1;
         let side = self.side;
@@ -1290,8 +1291,10 @@ impl<'a> Walk<'a> {
                 }
             }
         }
-        self.t.occs.insert(i, (name, Uses::new(list)));
-        i
+        let id = self.t.uses.len();
+        self.t.uses.push(Uses::new(list));
+        self.t.occs.insert(i, (name, id as u32));
+        id
     }
 
     /// The tokens of a file from `from` to `to`, by offset.
@@ -1461,13 +1464,12 @@ impl<'a> Walk<'a> {
                 let i = self.occs(spelling);
                 // The exact uses of this unit and the pending ones with no exact answer, in
                 // the order of the uses: the others cannot step to it.
-                let uses = &self.t.occs[i].1;
-                let p = self.pending.partition_point(|p| p.0 < spelling);
-                if self.pending.get(p).is_none_or(|q| q.0 != spelling) {
-                    self.pending.insert(p, (spelling, uses.wild.clone()));
+                let uses = &self.t.uses[i];
+                if self.pending.len() <= i {
+                    self.pending.resize(i + 1, None);
                 }
                 let level = &self.out.level;
-                let pending = &mut self.pending[p].1;
+                let pending = self.pending[i].get_or_insert_with(|| uses.wild.clone());
                 pending.retain(|&k| level[uses.occs[k as usize].pred as usize] == Level::No);
                 let from = uses.exact.partition_point(|e| e.0 < unit);
                 let mine = uses.exact[from..].iter().take_while(|e| e.0 == unit);
@@ -1475,7 +1477,7 @@ impl<'a> Walk<'a> {
                 order.extend_from_slice(pending);
                 order.sort_unstable();
                 for k in order {
-                    let occ = self.t.occs[i].1.occs[k as usize];
+                    let occ = self.t.uses[i].occs[k as usize];
                     if occ.pred == unit || (!own && occ.local) {
                         continue;
                     }
