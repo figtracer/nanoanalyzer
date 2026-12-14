@@ -456,6 +456,7 @@ pub fn on_parse_stacks<I: Sync, R: Send>(
 ) -> io::Result<Vec<R>> {
     let n = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
     let n = n.min(items.len()).max(1);
+    more_arenas(n);
     let f = &f;
     std::thread::scope(|s| {
         let mut threads = Vec::with_capacity(n);
@@ -470,6 +471,25 @@ pub fn on_parse_stacks<I: Sync, R: Send>(
             .filter_map(|i| runs[i % n].next())
             .collect())
     })
+}
+
+/// Lets glibc malloc give each of `n` threads that allocate at once an arena of its own.
+/// `main` starts with one arena for all threads (see there); threads that parse at once and
+/// share it wait on its lock: cold `callers` on syn took 1.49 s with 4 threads on one arena,
+/// 1.06 s with one thread, 0.79 s with 4 arenas. An arena that cannot be mapped (`ulimit -v`)
+/// is not made: malloc takes an existing one.
+fn more_arenas(n: usize) {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn mallopt(param: std::ffi::c_int, value: std::ffi::c_int) -> std::ffi::c_int;
+        }
+        const M_ARENA_MAX: std::ffi::c_int = -8;
+        // SAFETY: `mallopt` only sets a malloc parameter, under malloc's own lock.
+        unsafe { mallopt(M_ARENA_MAX, n as std::ffi::c_int) };
+    }
+    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+    let _ = n;
 }
 
 /// A scoped thread with a [`PARSE_STACK`] stack that runs `f`.

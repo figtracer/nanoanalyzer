@@ -80,9 +80,9 @@ unsafe extern "C" {
 
 fn main() -> ExitCode {
     // glibc gives each thread that allocates an arena of its own, and reserves 64 MB of address
-    // space for each. The threads here never allocate at the same time, and under an
+    // space for each. Most threads here never allocate at the same time, and under an
     // address-space limit (`ulimit -v`) those reservations took the room of the heap. One arena
-    // for all threads.
+    // for all threads; `outline::on_parse_stacks` allows one per thread that it starts.
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
         const M_ARENA_MAX: std::ffi::c_int = -8;
