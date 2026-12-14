@@ -1147,3 +1147,59 @@ fn context_history_does_not_fetch_in_a_partial_clone() {
     );
     assert_eq!(p.fetches(), 0, "{out}");
 }
+
+/// A repository whose `src/lib.rs` changes in its first two commits, then `n` commits that
+/// touch only `other.txt`; with git's commit-graph and its changed-path filters if `graph`.
+fn long_history(n: usize, graph: bool) -> TempDir {
+    let dir = TempDir::new().unwrap();
+    let d = dir.path();
+    git(d, &["init", "-q", "-b", "main"]);
+    fs::write(
+        d.join("Cargo.toml"),
+        "[package]\nname = \"k\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    fs::create_dir_all(d.join("src")).unwrap();
+    for k in 0..n {
+        if k < 2 {
+            let lib = format!("pub fn f() -> u32 {{\n    {k}\n}}\n\npub fn g() {{}}\n");
+            fs::write(d.join("src/lib.rs"), lib).unwrap();
+        }
+        fs::write(d.join("other.txt"), format!("{k}\n")).unwrap();
+        git(d, &["add", "-A"]);
+        git(d, &["commit", "-q", "-m", &format!("c{k}")]);
+    }
+    if graph {
+        git(
+            d,
+            &["commit-graph", "write", "--reachable", "--changed-paths"],
+        );
+    }
+    dir
+}
+
+/// The `git objects read` of a command's counters.
+fn objects_read(stderr: &[u8]) -> u64 {
+    let text = String::from_utf8_lossy(stderr);
+    let at = text.find("git objects read ").expect("counters") + "git objects read ".len();
+    text[at..].split(' ').next().unwrap().parse().unwrap()
+}
+
+/// With git's commit-graph and its changed-path filters, the history walk of `context` reads
+/// no commit object and no tree for the commits that did not change the file: the objects it
+/// reads follow the file's commits, not the repository's.
+#[test]
+fn history_walk_reads_the_commit_graph() {
+    let repo = long_history(202, true);
+    let store = TempDir::new().unwrap();
+    let out = cli(
+        repo.path(),
+        store.path(),
+        &[("NANOANALYZER_COUNTERS", "1")],
+        &["context", "HEAD", "src/lib.rs:1"],
+    );
+    let text = stdout(&out);
+    assert!(text.contains("## history"), "{text}");
+    let read = objects_read(&out.stderr);
+    assert!(read < 100, "{read} objects read for 202 commits");
+}
