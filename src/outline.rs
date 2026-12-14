@@ -455,6 +455,14 @@ pub fn on_parse_stacks<I: Sync, R: Send>(
     f: impl Fn(&I) -> R + Sync,
 ) -> io::Result<Vec<R>> {
     let n = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+    // glibc malloc has one arena here (see `main`): threads that parse at once wait on its
+    // lock. On a 4-core Linux runner, cold `callers` on syn took 1.49 s with 4 threads and
+    // 1.06 s with one.
+    let n = if cfg!(all(target_os = "linux", target_env = "gnu")) {
+        1
+    } else {
+        n
+    };
     let n = n.min(items.len()).max(1);
     let f = &f;
     std::thread::scope(|s| {
