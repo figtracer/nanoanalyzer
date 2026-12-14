@@ -1,35 +1,35 @@
 {
  "axum": {
-  "nano_covered": 571,
-  "nano_entities_right": 395,
+  "nano_covered": 652,
+  "nano_entities_right": 475,
   "nano_refuted": 0,
-  "nano_silent": 4,
-  "truth_sites": 749
+  "nano_silent": 2,
+  "truth_sites": 1024
  },
  "ripgrep": {
-  "nano_covered": 913,
-  "nano_entities_right": 339,
+  "nano_covered": 1226,
+  "nano_entities_right": 522,
   "nano_refuted": 0,
-  "nano_silent": 1,
-  "truth_sites": 1015
+  "nano_silent": 0,
+  "truth_sites": 1281
  },
  "serde": {
-  "nano_covered": 229,
-  "nano_entities_right": 129,
+  "nano_covered": 265,
+  "nano_entities_right": 165,
   "nano_refuted": 0,
-  "nano_silent": 6,
-  "truth_sites": 462
+  "nano_silent": 0,
+  "truth_sites": 458
  },
  "syn": {
-  "nano_covered": 283,
-  "nano_entities_right": 188,
+  "nano_covered": 331,
+  "nano_entities_right": 232,
   "nano_refuted": 0,
   "nano_silent": 0,
   "truth_sites": 409
  },
  "tokio": {
-  "nano_covered": 587,
-  "nano_entities_right": 444,
+  "nano_covered": 590,
+  "nano_entities_right": 447,
   "nano_refuted": 0,
   "nano_silent": 5,
   "truth_sites": 742
