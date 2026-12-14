@@ -60,6 +60,8 @@ pub struct Side {
     base: Vec<u32>,
     /// The file of each global unit.
     file_of: Vec<u32>,
+    /// For each distinct blob, the hash of each name of its marks.
+    hashes: Vec<Vec<u64>>,
     /// `(hash of a name, file, symbol)` for each name in a file's marks, sorted: a lookup
     /// hashes no name again.
     by_name: Vec<(u64, u32, u32)>,
@@ -420,6 +422,7 @@ impl Side {
             blob_of,
             base: Vec::new(),
             file_of: Vec::new(),
+            hashes: Vec::new(),
             by_name: Vec::new(),
             definers: Vec::new(),
             aliases: Vec::new(),
@@ -581,11 +584,12 @@ impl Side {
         }
         self.base.push(next);
         // A name is hashed once per distinct blob.
-        let hashes: Vec<Vec<u64>> = self
+        self.hashes = self
             .marks
             .iter()
             .map(|m| m.names.iter().map(|n| id_hash(n)).collect())
             .collect();
+        let hashes = &self.hashes;
         let (mut by_name, mut definers, mut aliases) = (Vec::new(), Vec::new(), Vec::new());
         for file in 0..files {
             let m = self.marks(file);
@@ -657,6 +661,11 @@ impl Side {
     pub fn unit(&self, unit: u32) -> &Unit {
         let (file, local) = self.place(unit);
         &self.marks(file).units[local as usize]
+    }
+
+    /// The hash of a name of a file's marks.
+    fn hash(&self, file: u32, sym: u32) -> u64 {
+        self.hashes[self.blob_of[file as usize] as usize][sym as usize]
     }
 
     pub fn global(&self, file: u32, local: u32) -> u32 {
@@ -779,14 +788,14 @@ impl Side {
             let m = self.marks(file);
             for u in m.units.iter().filter(|u| u.flags & marks::PROC_MACRO != 0) {
                 if u.name != NONE {
-                    names.push(id_hash(m.name(u.name)));
+                    names.push(self.hash(file, u.name));
                 }
                 // The names in its attributes: a derive's and its helpers'.
                 let attrs = m
                     .toks
                     .iter()
                     .filter(|t| t.class == Class::Loose && u.start <= t.at && t.at < u.name_at);
-                names.extend(attrs.map(|t| id_hash(m.name(t.name))));
+                names.extend(attrs.map(|t| self.hash(file, t.name)));
             }
         }
         let users = layout.dependents(&[package]);
@@ -1326,7 +1335,7 @@ impl<'a> Walk<'a> {
                     Target::Unit(u) => found.push(u),
                     Target::Wild(_) | Target::WildIn(_) | Target::WildPat => {
                         // The unit's crate names only what it can see.
-                        let name = id_hash(m.name(tok.name));
+                        let name = side.hash(file, tok.name);
                         let seen = side.definers_of(name).filter(|&d| {
                             side.can_name(file, side.place(d).0) && self.admits(*t, d, true)
                         });
@@ -1408,19 +1417,19 @@ impl<'a> Walk<'a> {
             UnitKind::File | UnitKind::Mod | UnitKind::Impl | UnitKind::Doc | UnitKind::MacroCall
         );
         if named && u.name != NONE {
-            names.push((id_hash(m.name(u.name)), true));
+            names.push((side.hash(file, u.name), true));
         }
         match u.kind {
             UnitKind::Enum => {
                 let mine = m.variants.iter().filter(|v| v.1 == local);
-                names.extend(mine.map(|v| (id_hash(m.name(v.0)), false)));
+                names.extend(mine.map(|v| (side.hash(file, v.0), false)));
             }
             UnitKind::MacroCall | UnitKind::MacroDef => {
                 for t in self.toks_in(file, u.start, u.end) {
                     let declares = declares(&t)
                         && (u.kind == UnitKind::MacroCall || t.flags & marks::DEFINES != 0);
                     if declares && m.unit_at(t.at) == local {
-                        names.push((id_hash(m.name(t.name)), false));
+                        names.push((side.hash(file, t.name), false));
                     }
                 }
             }
