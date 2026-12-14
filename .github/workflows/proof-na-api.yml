@@ -1,0 +1,37 @@
+name: proof-na-api
+
+# Ground truth for `api`: cargo-semver-checks on the release pairs of bench/api/releases.tsv.
+# Push a `proof/na-api-*` branch to start it.
+on:
+  push:
+    branches: ["proof/na-api-*"]
+
+permissions:
+  contents: read
+
+env:
+  SEMVER_CHECKS: v0.52.0
+
+jobs:
+  semver-checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        crate: [itertools, indexmap, syn, regex, serde, axum, anyhow, bytes]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal && rustup default stable && rustc -vV && nproc
+      - name: cargo-semver-checks ${{ env.SEMVER_CHECKS }}
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/csc.tgz" "https://github.com/obi1kenobi/cargo-semver-checks/releases/download/$SEMVER_CHECKS/cargo-semver-checks-x86_64-unknown-linux-gnu.tar.gz"
+          sha256sum "$RUNNER_TEMP/csc.tgz"
+          tar -xzf "$RUNNER_TEMP/csc.tgz" -C "$HOME/.cargo/bin"
+          cargo semver-checks --version
+      - run: python3 bench/api/fetch.py --out "$RUNNER_TEMP/rel" --crate ${{ matrix.crate }} --dirs
+      - run: python3 bench/api/truth.py --rel "$RUNNER_TEMP/rel" --out "$RUNNER_TEMP/truth" --crate ${{ matrix.crate }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: truth-${{ matrix.crate }}
+          path: ${{ runner.temp }}/truth
