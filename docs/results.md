@@ -434,3 +434,39 @@ group that git merges). `impact` does not change which pairs git merges, so the 
 at 465 of 755 clean pairs and 172 of 173 conflicts (run 49143555925). Confirming the
 heuristic signature-use class by one step of `impact` cut it from 254 to 244 pairs and made
 swarm 15 times slower; it was reverted ([proofs](proofs/na-impact.md#rejected)).
+
+## api, history and coverage
+
+[Proofs](proofs/na-api.md). Linux runs: truth 49198350673, api 49201520601, final {{FINAL}}.
+
+`api` against cargo-semver-checks v0.52.0, 78 release pairs of 8 crates:
+
+| Measure | `api` | cargo-semver-checks v0.52.0 |
+| --- | --- | --- |
+| Breaking changes found (of 209 it lists) | 118, and 19 unknown | 209 |
+| Breaking changes in scope found | 118 of 130 (0.908) | |
+| Majors that are breaking, per review | 119 of 119 | |
+| Majors it also lists | 99 of 119 (0.832); 20 are its limits | |
+| Verdict per pair agrees | 78 of 78 | |
+| Time, 78 pairs, same runner | 7.81 s | 467.1 s |
+
+Per crate (breaking / found / unknown / missed / precision): itertools 35/25/10/0/0.889,
+indexmap 7/6/1/0/1.000, syn 120/48/6/66/0.958, axum 19/11/2/6/0.423, bytes 28/28/0/0/1.000;
+regex, serde and anyhow have none and we say none. syn's 66 misses are items declared by
+its own macros, counted as `unread`; axum's 15 extra majors are `Sync` bounds that
+cargo-semver-checks has no lint for.
+
+`history` on ripgrep, 26 functions, 51 commits that change one (git oracle):
+
+| Tool | Found | Missed | Extra | First call | Median call |
+| --- | --- | --- | --- | --- | --- |
+| nanoanalyzer | 51 | 0 | 0 | 431 ms (363 with a commit-graph) | 172 ms (114) |
+| sem 0.30.1 | 48 | 3 | 0 | 32 ms | 47 ms |
+
+First `context` of a session on reth, Linux, blobless clone, warm store:
+
+{{RETH}}
+
+`coverage` on ripgrep (cargo llvm-cov, Linux):
+
+{{COVERAGE}}

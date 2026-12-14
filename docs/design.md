@@ -321,6 +321,38 @@ key. A changed file outside every crate reaches the units whose string literals 
 first reached, and when a certain chain reaches a unit that was possible. Both sides are
 walked, so a test that used a removed item is selected by its old place if it still exists.
 
+## api, history and coverage
+
+**api.** One record per blob (space `api`, format `NAAP` 1) holds what a file adds to a
+public API: its items with visibility, signature parts (generics, bounds, params, return,
+receiver, ABI, qualifiers), attributes that matter to semver (`non_exhaustive`, `repr`,
+`must_use`, `deprecated`, `doc(hidden)`), fields and variants, trait items with or without
+defaults, and the trait impls and derives of each type. A side loads the records of every
+library crate of a revision and walks its public paths from the crate root through the
+resolver's world: `pub mod`, `pub use` (globs and renames), and the associated items of each
+public type. Two sides are compared path by path; each finding is a rule with a class. A
+change that the rules cannot decide (a re-export through a macro, a changed type that may
+still coerce, an impl that a blanket impl may give) is `unknown` with its reason, not a guess.
+The verdict counts certain findings only. Removed or changed holders (a type that is gone)
+hide the findings of their children, so one removal is one finding.
+
+**history.** The walk is git's `log -- <path>` with first-parent simplification, in process:
+a commit is read when the file's blob differs from the first parent's. With a commit-graph
+file (or a split chain), parents, root trees and times come from it by position, and a
+changed-path Bloom filter (v1 for ASCII paths, v2) answers "not changed" for a commit
+without reading its trees. A filter's "maybe" reads the trees as before, so the answer is the
+same with or without the graph (`history_is_the_same_with_the_commit_graph`). Subjects and
+dates are read from a commit object only for the steps shown. The item is followed by
+outline: same name and kind in the parent's blob, else a rename (same kind, container and
+body hash under another name), else a move (a file changed in the same commit that lost an
+item of that body).
+
+**coverage.** Line coverage is imported, not derived, so its record (space `coverage`,
+format `NACV` 1) is keyed by the file's blob: `(line, count)` pairs, and per named test the
+lines it ran. An item's coverage is computed at read time from its outline span, so a change
+in how items are cut needs no import again. Any revision where the file has the same blob sees
+the same coverage.
+
 ## Limits
 
 - A file or directory name that is not UTF-8 is shown with `\xNN` for each byte that is not
