@@ -1,0 +1,17 @@
+[package]
+name = "reuse-bench"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+nanoanalyzer = { path = "../.." }
+nanorust-syntax = { git = "https://github.com/nanocodexyz/nanorust", rev = "990d8f31b56024f92b9fc4c84b629ecf2fe984c2" }
+ra_ap_parser = "=0.0.370"
+ra_ap_syntax = "=0.0.370"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
