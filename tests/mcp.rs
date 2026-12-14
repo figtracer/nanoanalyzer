@@ -420,6 +420,18 @@ fn every_tool_answers_as_its_command() {
             &["context", "HEAD~1..HEAD"],
         ),
         (
+            "context",
+            r#"{"target":"helper","part":"callers"}"#,
+            &["context", "HEAD", "helper", "--part", "callers"],
+        ),
+        (
+            "context",
+            r#"{"target":"helper","part":"all","budget":8000}"#,
+            &[
+                "context", "HEAD", "helper", "--part", "all", "--budget", "8000",
+            ],
+        ),
+        (
             "callers",
             r#"{"item":"helper","format":"json"}"#,
             &["--format", "json", "callers", "HEAD", "helper"],
@@ -1063,4 +1075,104 @@ fn the_macros_argument_expands_per_call_and_keeps_its_world_apart() {
         on
     );
     s.finish();
+}
+
+/// The first answer is small: the target's signature, its direct callers and callees as
+/// signatures, the names of the tests that reach it, and a line that says what is left and
+/// how to ask for it.
+#[test]
+fn context_brief_by_default() {
+    let repo = Repo::new();
+    let text = repo.cli(&["context", "HEAD", "helper"]);
+    let has = |s: &str| assert!(text.contains(s), "{s:?} in\n{text}");
+    let lacks = |s: &str| assert!(!text.contains(s), "{s:?} in\n{text}");
+    has("## helper  src/lib.rs:6\npub fn helper(s: &Shape) -> u32\n");
+    lacks("s.w + s.w");
+    has("## callers\n  k::run  (fn, src/lib.rs:10)  `pub fn run() -> u32`  calls at 11:5\n");
+    has("## tests\n  k lib tests::uses_outer  src/lib.rs:21\n");
+    // No chains, farther callers, types or history in the first answer.
+    lacks("k::tests::uses_outer -> k::outer");
+    lacks("-> k::run");
+    lacks("## types");
+    lacks("## history");
+    let last = text.lines().last().unwrap();
+    assert!(last.starts_with("# more: "), "{text}");
+    for part in ["source 1", "callers 1", "callees 1", "history 2"] {
+        assert!(last.contains(part), "{part:?} in {last}");
+    }
+    assert!(last.contains("part"), "{last}");
+    assert!(tokens(text.as_bytes()) <= 800, "{text}");
+    // The same from a line in the body.
+    assert_eq!(repo.cli(&["context", "HEAD", "src/lib.rs:7"]), text);
+}
+
+/// Many callers: the first answer lists a few, and counts the rest.
+#[test]
+fn context_brief_stays_small() {
+    let repo = Repo::new();
+    let mut lib = LIB.replace("s.w * 2", "s.w + s.w");
+    for i in 0..30 {
+        lib += &format!("\npub fn caller_{i}() -> u32 {{\n    helper(&Shape {{ w: {i} }})\n}}\n");
+    }
+    repo.commit(&[("src/lib.rs", &lib)], "callers");
+    let text = repo.cli(&["context", "HEAD", "helper"]);
+    let listed = text.lines().filter(|l| l.contains("calls at")).count();
+    assert!((1..=6).contains(&listed), "{listed}: {text}");
+    let last = text.lines().last().unwrap();
+    assert!(last.contains(&format!("callers {}", 32 - listed)), "{last}");
+    // The callers part lists every one.
+    let callers = repo.cli(&["context", "HEAD", "helper", "--part", "callers"]);
+    assert_eq!(
+        callers.lines().filter(|l| l.contains("calls at")).count(),
+        31
+    );
+}
+
+/// `--part` (MCP `part`) gives one part in full: the source, callers, callees, tests or
+/// history; `all` is every part, ranked and cut to the budget.
+#[test]
+fn context_part_expands_one_part() {
+    let repo = Repo::new();
+    let part = |p: &str| repo.cli(&["context", "HEAD", "helper", "--part", p]);
+    let source = part("source");
+    assert!(
+        source.contains("## helper  src/lib.rs:6\n/// Doubles.\npub fn helper(s: &Shape) -> u32 {\n    s.w + s.w\n}\n"),
+        "{source}"
+    );
+    assert!(!source.contains("## callers"), "{source}");
+    let callers = part("callers");
+    assert!(
+        callers.contains("## callers\n  k::run  (fn, src/lib.rs:10)"),
+        "{callers}"
+    );
+    assert!(
+        callers.contains("  k::outer  (fn, src/lib.rs:14)  -> k::run\n"),
+        "{callers}"
+    );
+    assert!(!callers.contains("s.w + s.w"), "{callers}");
+    let callees = part("callees");
+    assert!(
+        callees.contains("## types\n  k::Shape  (struct, src/lib.rs:1)"),
+        "{callees}"
+    );
+    let tests = part("tests");
+    assert!(
+        tests.contains("      k::tests::uses_outer -> k::outer -> k::run -> k::helper\n"),
+        "{tests}"
+    );
+    let history = part("history");
+    assert!(history.contains("[body] helper: add"), "{history}");
+    assert!(!history.contains("## tests"), "{history}");
+    let all = part("all");
+    for s in [&source, &callers, &tests, &history] {
+        for line in s.lines().filter(|l| l.starts_with("  ")) {
+            assert!(all.contains(line), "{line:?} in\n{all}");
+        }
+    }
+    let out = repo
+        .command()
+        .args(["context", "HEAD", "helper", "--part", "bodies"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
 }
