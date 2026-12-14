@@ -544,3 +544,22 @@ fn a_body_that_calls_a_macro_that_may_implement_a_trait_is_not_ruled_out() {
         assert!(!out.contains("dropped  "), "{body}: {out}");
     }
 }
+
+#[test]
+fn a_suite_maps_only_the_files_of_the_repository() {
+    // A file of the same name elsewhere, as a dependency's, is not the repository's.
+    let s = Suite::new();
+    let list = s.reports.path().join("list");
+    let report = s.reports.path().join("t.info");
+    let lcov = "SF:/elsewhere/dep/src/t.rs\nDA:3,0\nDA:4,0\nend_of_record\n";
+    fs::write(&report, lcov).unwrap();
+    fs::write(&list, format!("k$tests::calls_t\t{}\n", report.display())).unwrap();
+    let out = s.run(&[
+        "coverage",
+        "import",
+        "HEAD",
+        "--suite",
+        list.to_str().unwrap(),
+    ]);
+    assert!(out.contains(": 0 blobs, 0 test rows"), "{out}");
+}
