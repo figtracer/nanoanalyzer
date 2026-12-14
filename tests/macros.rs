@@ -291,3 +291,24 @@ fn f() { made(); }
     .world();
     assert_eq!(one(&w, "src/lib.rs", "made"), "k::made");
 }
+
+#[test]
+fn a_call_that_does_not_expand_is_not_tried_again_in_later_rounds() {
+    // `outer!` writes a call of `inner!`, which the next round expands. `bad!` does not parse
+    // where it is called: it is tried once, so the file takes as many rounds, and records, as
+    // without it.
+    let defs = "macro_rules! inner { () => { pub fn made() {} }; }\n\
+                macro_rules! outer { () => { inner!(); }; }\n\
+                macro_rules! bad { () => { fn ( }; }\n";
+    let writes = |calls: &str| {
+        let repo = Repo::krate(&[("lib.rs", &format!("{defs}{calls}fn f() {{ made(); }}\n"))]);
+        let mut ix = repo.index();
+        let w = repo.world_of(&mut ix);
+        assert_eq!(
+            one(&w, "src/lib.rs", "made"),
+            "unknown: item written by a macro"
+        );
+        ix.store.io().writes
+    };
+    assert_eq!(writes("outer!();\nbad!();\n"), writes("outer!();\n"));
+}
