@@ -312,3 +312,24 @@ fn a_call_that_does_not_expand_is_not_tried_again_in_later_rounds() {
     };
     assert_eq!(writes("outer!();\nbad!();\n"), writes("outer!();\n"));
 }
+
+#[test]
+fn a_call_that_an_expansion_writes_of_another_macro_expands_in_the_same_round() {
+    // `outer!` writes a call of `inner!`, in scope where `outer!` is called: one round.
+    // `opaque!` also defines a macro, which may name `inner!` after it: a second round.
+    let defs = "macro_rules! inner { ($n:ident) => { pub fn $n() {} }; }\n\
+                macro_rules! outer { () => { inner!(made); }; }\n\
+                macro_rules! opaque { () => { macro_rules! other { () => {} } inner!(later); }; }\n";
+    let rounds = |calls: &str, name: &str| {
+        let repo = Repo::krate(&[("lib.rs", &format!("{defs}{calls}fn f() {{ {name}(); }}\n"))]);
+        let mut ix = repo.index();
+        let w = repo.world_of(&mut ix);
+        assert_eq!(
+            one(&w, "src/lib.rs", name),
+            "unknown: item written by a macro"
+        );
+        ix.macro_stats.rounds
+    };
+    assert_eq!(rounds("outer!();\n", "made"), 1);
+    assert_eq!(rounds("opaque!();\n", "later"), 2);
+}
