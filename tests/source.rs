@@ -1064,3 +1064,47 @@ fn damaged_outlines_are_listed_as_missing_once_per_command() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// `context` reads the old blobs of its file's history. In a blobless clone whose remote is
+/// gone, `git cat-file` dies trying to fetch one. The history says why it is missing, and the
+/// server's next call still answers.
+#[test]
+fn a_failed_fetch_in_a_context_does_not_end_the_mcp_session() {
+    let p = Partial::new();
+    fs::rename(&p.remote, p.remote.with_extension("gone")).unwrap();
+    let store = TempDir::new().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_nanoanalyzer"))
+        .arg("-C")
+        .arg(&p.clone)
+        .arg("mcp")
+        .env("NANOANALYZER_STORE", store.path())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let call = |id: u32, tool: &str, args: &str| {
+        format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"tools/call\",\"params\":{{\"name\":\"{tool}\",\"arguments\":{args}}}}}\n"
+        )
+    };
+    let input = [
+        "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"t\",\"version\":\"1\"}}}\n".to_string(),
+        "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n".to_string(),
+        call(1, "context", "{\"target\":\"lib1.rs:1\"}"),
+        call(2, "context", "{\"target\":\"lib2.rs:1\"}"),
+    ]
+    .concat();
+    use std::io::Write;
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(input.as_bytes()).unwrap();
+    drop(stdin);
+    let out = child.wait_with_output().unwrap();
+    let out = String::from_utf8(out.stdout).unwrap();
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 3, "{out}");
+    assert!(lines[1].contains("## history"), "{}", lines[1]);
+    assert!(lines[1].contains("unavailable: "), "{}", lines[1]);
+    assert!(!lines[2].contains("\"isError\":true"), "{}", lines[2]);
+    assert!(lines[2].contains("pub fn f4_2() {}"), "{}", lines[2]);
+}
