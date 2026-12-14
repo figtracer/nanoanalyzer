@@ -39,6 +39,14 @@ class Score(unittest.TestCase):
         self.assertTrue(covers("a.rs", 3, "new"))
         self.assertFalse(covers("other.rs", 3, "new"))
 
+    def test_axum_generates_a_second_test_for_nest_service(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "axum/src").mkdir(parents=True)
+            (root / "axum/src/lib.rs").write_text("mod tests { #[crate::test] fn check() {} }")
+            test = "axum::axum$tests::check_with_nest_service"
+            self.assertEqual(compare.mutants.test_file(root, test), "axum/src/lib.rs")
+
     def test_macro_test_and_inline_module(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
