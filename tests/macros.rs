@@ -5,6 +5,7 @@ use std::{fs, process::Command};
 
 use nanoanalyzer::{
     edges,
+    macros::Macros,
     resolve::{Outcome, World},
     source::GitSource,
     store::Store,
@@ -66,11 +67,37 @@ impl Repo {
         String::from_utf8(out.stdout).unwrap().trim().to_string()
     }
 
+    /// An index that expands macro calls, as `--macros` asks.
     fn index(&self) -> Index<GitSource> {
-        Index::new(
+        let mut ix = self.index_with(Macros::Off);
+        ix.macros = Macros::On;
+        ix
+    }
+
+    fn index_with(&self, macros: Macros) -> Index<GitSource> {
+        let mut ix = Index::new(
             GitSource::open(self.dir.path()).unwrap(),
             Store::open(self.store.path()),
-        )
+        );
+        ix.macros = macros;
+        ix
+    }
+
+    /// The CLI's output for `args`, on this repository and store.
+    fn cli(&self, args: &[&str]) -> String {
+        let out = Command::new(env!("CARGO_BIN_EXE_nanoanalyzer"))
+            .arg("-C")
+            .arg(self.dir.path())
+            .args(args)
+            .env("NANOANALYZER_STORE", self.store.path())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
     }
 
     fn world_of(&self, ix: &mut Index<GitSource>) -> World {
@@ -332,4 +359,34 @@ fn a_call_that_an_expansion_writes_of_another_macro_expands_in_the_same_round() 
     };
     assert_eq!(rounds("outer!();\n", "made"), 1);
     assert_eq!(rounds("opaque!();\n", "later"), 2);
+}
+
+#[test]
+fn macros_expand_only_when_asked_and_each_way_keeps_its_own_records() {
+    let repo = Repo::krate(&[(
+        "lib.rs",
+        "macro_rules! mk { () => { pub fn made() {} }; }\nmk!();\nfn f() { made(); }\n",
+    )]);
+    let world = |macros| {
+        let mut ix = repo.index_with(macros);
+        let w = repo.world_of(&mut ix);
+        (one(&w, "src/lib.rs", "made"), w.laid.loaded.expanded.len())
+    };
+    // Off, the default: nothing expands, as before macros were read.
+    let off = world(Macros::Off);
+    assert_ne!(off.0, "unknown: item written by a macro");
+    assert_eq!(off.1, 0);
+    // On, with the same store: the call expands.
+    assert_eq!(
+        world(Macros::On),
+        ("unknown: item written by a macro".to_string(), 1)
+    );
+    // Off again: the store's expanded records are not read.
+    assert_eq!(world(Macros::Off), off);
+    // The CLI: `--macros` asks for it, its absence does not.
+    let plain = repo.cli(&["callers", "HEAD", "made"]);
+    let expanded = repo.cli(&["--macros", "callers", "HEAD", "made"]);
+    assert!(expanded.contains("item written by a macro"), "{expanded}");
+    assert!(!plain.contains("item written by a macro"), "{plain}");
+    assert_eq!(repo.cli(&["callers", "HEAD", "made"]), plain);
 }

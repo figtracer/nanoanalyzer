@@ -1034,3 +1034,27 @@ fn stdout_holds_only_answers() {
     // The warning of `defs --from` goes to stderr, as on the command line.
     assert!(String::from_utf8_lossy(&out.stderr).contains("warning: no .rs file `src/none.rs`"));
 }
+
+#[test]
+fn the_macros_argument_expands_per_call_and_keeps_its_world_apart() {
+    let repo = Repo::new();
+    repo.commit(
+        &[(
+            "src/made.rs",
+            "macro_rules! mk { () => { pub fn made() {} }; }\nmk!();\npub fn f() { made(); }\n",
+        )],
+        "made",
+    );
+    repo.commit(&[("src/lib.rs", &format!("{LIB}pub mod made;\n"))], "mod");
+    let mut s = repo.server();
+    s.initialize();
+    let off = s.call("callers", r#"{"item":"made"}"#);
+    let on = s.call("callers", r#"{"item":"made","macros":true}"#);
+    assert!(!off.1 && !on.1, "{off:?} {on:?}");
+    assert!(on.0.contains("item written by a macro"), "{}", on.0);
+    assert!(!off.0.contains("item written by a macro"), "{}", off.0);
+    // The same revision again, each way: the world held for one is not the other's.
+    assert_eq!(s.call("callers", r#"{"item":"made","macros":false}"#), off);
+    assert_eq!(s.call("callers", r#"{"item":"made","macros":true}"#), on);
+    s.finish();
+}
