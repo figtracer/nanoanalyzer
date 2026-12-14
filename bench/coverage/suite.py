@@ -222,7 +222,8 @@ def collect(a, base=None):
         summary["import_secs"] = round(time.monotonic() - t3, 1)
     if not a.keep:
         shutil.rmtree(profiles, ignore_errors=True)
-        shutil.rmtree(reports, ignore_errors=True)
+        if a.bin:
+            shutil.rmtree(reports, ignore_errors=True)
     summary["secs"] = round(time.monotonic() - t0, 1)
     return summary
 
@@ -237,7 +238,8 @@ def main():
     ap.add_argument("--bin", help="nanoanalyzer: import the suite into --store")
     ap.add_argument("--store")
     ap.add_argument("--jobs", type=int, default=os.cpu_count() or 2)
-    ap.add_argument("--keep", action="store_true", help="keep the profiles and reports")
+    ap.add_argument("--keep", action="store_true",
+                    help="keep the profiles, and the reports once imported")
     a = ap.parse_args()
     if a.bin and not a.store:
         sys.exit("--bin needs --store")

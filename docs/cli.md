@@ -217,13 +217,55 @@ hidden file such as `.env` and a `.rs` file in no crate, which select their pack
 doc comments select the doc tests of their module; `#![doc(..)]` selects the package. Only
 members of the root workspace are selected.
 
+### `tests --coverage <rev>`
+
+With the per-test coverage of the suite at `<rev>` (`coverage import <rev> --suite`), `tests`
+drops a test only if all of these hold:
+
+1. The suite has the test, by nextest's name `<binary id>$<test>`.
+2. Every pick that selects it is possible, and its package is not selected whole.
+3. Every change that reaches it is soft: a change of a function's body only, in a crate's
+   code, where the function is not a `const fn` or generated, has no attribute macro or
+   `#[no_mangle]`/startup attribute (nor does what holds it), holds no item but functions,
+   and calls no macro that may implement a trait (another crate's unknown macro, or one with
+   `impl` in its tokens). The walk runs again without the soft changes; what it reaches
+   stays.
+4. Coverage checks each soft change: the changed file's blob at `<from>` is the blob that the
+   suite has at `<rev>` (else the coverage is stale for the file, and the change counts as not
+   soft), its items are the same, and the function has an instrumented line. The test ran no
+   line of the old function.
+5. If `<rev>` is not `<from>`, the same holds for `<rev>..<from>`: the commits since the
+   coverage may have changed what the test runs.
+
+```text
+$ nanoanalyzer tests HEAD~1..HEAD --coverage HEAD~1
+# tests HEAD~1..HEAD: 2 selected (0 certain, 2 possible), 0 whole packages
+...
+coverage at HEAD~1: 1 of 2 tests that picks select dropped; the suite has 2
+  checked    src/lib.rs: S::a
+  kept     k$tests::calls_s: ran src/lib.rs: S::a
+  dropped  k$tests::calls_t: ran none of the changed functions
+run:
+  cargo nextest run -E '... | (package(=k) & (kind(=lib) | kind(=proc-macro)) & (test(=tests::calls_t) | test(/^tests::calls_t::/)) & !(test(=tests::calls_t)))'
+  cargo test -p k --lib -- 'tests::calls_s'
+```
+
+The nextest filter leaves the dropped tests out of each pick, so a test the suite does not
+have still runs. A `cargo test` name filter cannot leave a test out of a module, so only a
+pick of one dropped test leaves the `cargo` commands. The rule assumes what the suite run
+had: one process per test (nextest), the same features and build, tests whose path does
+not depend on the run, and child processes that keep `LLVM_PROFILE_FILE`.
+
 `impact --format json` has `changed` and `reached` (`item`, `kind`, `path`, `line`,
 `certain`, `side`, `next`, `step`), `all` and `whole`. `tests --format json` has `tests`
 (`package`, `target`, `select`: `all`, `under` or `test`, `name`, `certain`, `place`,
 `reason`), `all`, `whole`, `nextest` and `cargo`. `--stats` prints the walk's counters: names
 looked up, tokens, sites, edges, the marks and facts records parsed and reused, the test
 functions known and selected, and `why`: for each cause, how many selected tests have it on
-their chain (`exact` when none).
+their chain (`exact` when none). With `--coverage`, each pick has `dropped` (test names), and
+`coverage` has `rev`, `suite_tests`, `selected`, `dropped`, `changes` (`change`,
+`since_coverage`, `unchecked`: why coverage cannot check it, or null) and `tests` (`test`,
+`dropped`, `kept`: why it runs, or null); `nextest` and `cargo` leave the dropped tests out.
 
 ## swarm output
 
@@ -541,7 +583,22 @@ it), those run, and the tests that ran one. `context` shows the target's, and `t
 with the coverage at the old revision of each changed or removed item.
 
 JSON (`coverage`): `rev`, `path`, `blob` (null without a record) and `items`, each `name`,
-`kind`, `line`, `first`, `last`, `instrumented`, `covered` and `tests`.
+`kind`, `line`, `first`, `last`, `instrumented`, `covered` and `tests`, and `suite_tests` if a
+suite was imported at `<rev>`.
+
+`coverage import <rev> --suite <list>` imports the per-test coverage of a whole suite at once:
+each line of `<list>` is `<binary id>$<test>\t<report>`. A report path must be under the
+repository root or a path of the tree. Each blob gets one record: for each test that ran one
+of its items, a bitset over the items. `bench/coverage/suite.py` makes the list: it runs
+`cargo nextest run` with `-C instrument-coverage` and itself as the target runner, so each
+test and the processes it starts write their profiles to a directory of the test, then
+exports one lcov report per test with `llvm-cov` and imports them.
+
+```text
+$ python3 bench/coverage/suite.py --repo . --rev HEAD --work /tmp/cov
+$ nanoanalyzer coverage import HEAD --suite /tmp/cov/suite.tsv
+imported 3 tests at HEAD: 3 blobs, 6 test rows, 118 bytes stored from 1779 bytes of reports
+```
 
 ## mcp
 
