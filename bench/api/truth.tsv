@@ -1,0 +1,331 @@
+# crate	old	new	status	seconds	lint	item (empty: no finding)
+itertools	0.10.0	0.10.1	0	18.03		
+itertools	0.10.1	0.10.3	100	1.14	trait_method_marked_deprecated	method fold1 in trait itertools::Itertools
+itertools	0.10.3	0.10.4	100	1.19	function_marked_deprecated	function itertools::zip
+itertools	0.10.4	0.10.5	0	2.21		
+itertools	0.10.5	0.11.0	100	1.81	enum_tuple_variant_changed_kind	variant Position::First
+itertools	0.10.5	0.11.0	100	1.81	enum_tuple_variant_changed_kind	variant Position::Middle
+itertools	0.10.5	0.11.0	100	1.81	enum_tuple_variant_changed_kind	variant Position::Last
+itertools	0.10.5	0.11.0	100	1.81	enum_tuple_variant_changed_kind	variant Position::Only
+itertools	0.10.5	0.11.0	100	1.81	function_requires_different_generic_type_params	function merge_join_by (3 -> 4 generic types)
+itertools	0.10.5	0.11.0	100	1.81	inherent_method_missing	itertools::Position::into_inner
+itertools	0.10.5	0.11.0	100	1.81	trait_method_requires_different_generic_type_params	Itertools::merge_join_by (2 -> 3 generic types)
+itertools	0.10.5	0.11.0	100	1.81	type_allows_fewer_generic_type_params	Enum Position allows 1 -> 0 generic types
+itertools	0.11.0	0.12.0	100	1.53	struct_missing	struct itertools::structs::MergeJoinBy
+itertools	0.11.0	0.12.0	100	1.53	struct_missing	struct itertools::MergeJoinBy
+itertools	0.11.0	0.12.0	100	1.53	struct_must_use_added	struct RcIter
+itertools	0.11.0	0.12.0	100	1.53	struct_must_use_added	struct RcIter
+itertools	0.11.0	0.12.0	100	1.53	struct_must_use_added	struct MultiPeek
+itertools	0.11.0	0.12.0	100	1.53	struct_must_use_added	struct MultiPeek
+itertools	0.11.0	0.12.0	100	1.53	struct_must_use_added	struct CombinationsWithReplacement
+itertools	0.11.0	0.12.0	100	1.53	struct_must_use_added	struct CombinationsWithReplacement
+itertools	0.11.0	0.12.0	100	1.53	struct_must_use_added	struct PutBack
+itertools	0.11.0	0.12.0	100	1.53	struct_must_use_added	struct PutBack
+itertools	0.11.0	0.12.0	100	1.53	struct_must_use_added	struct PutBackN
+itertools	0.11.0	0.12.0	100	1.53	struct_must_use_added	struct PutBackN
+itertools	0.11.0	0.12.0	100	1.53	struct_must_use_added	struct PeekNth
+itertools	0.11.0	0.12.0	100	1.53	struct_must_use_added	struct PeekNth
+itertools	0.11.0	0.12.0	100	1.53	trait_method_receiver_mut_ref_became_owned	itertools::Itertools::take_while_inclusive now takes Self, not &mut Self
+itertools	0.11.0	0.12.0	100	1.53	type_mismatched_generic_lifetimes	Struct TakeWhileInclusive (1 -> 0 lifetime params)
+itertools	0.11.0	0.12.0	100	1.53	type_mismatched_generic_lifetimes	Struct TakeWhileInclusive (1 -> 0 lifetime params)
+itertools	0.12.0	0.12.1	0	1.29		
+itertools	0.12.1	0.13.0	100	1.78	function_marked_deprecated	function itertools::unfold
+itertools	0.12.1	0.13.0	100	1.78	function_missing	function itertools::repeat_call
+itertools	0.12.1	0.13.0	100	1.78	inherent_method_missing	itertools::structs::TakeWhileInclusive::new
+itertools	0.12.1	0.13.0	100	1.78	inherent_method_missing	itertools::TakeWhileInclusive::new
+itertools	0.12.1	0.13.0	100	1.78	struct_missing	struct itertools::structs::RepeatCall
+itertools	0.12.1	0.13.0	100	1.78	struct_missing	struct itertools::RepeatCall
+itertools	0.12.1	0.13.0	100	1.78	struct_missing	struct itertools::structs::Step
+itertools	0.12.1	0.13.0	100	1.78	struct_missing	struct itertools::Step
+itertools	0.12.1	0.13.0	100	1.78	trait_method_marked_deprecated	method group_by in trait itertools::Itertools
+itertools	0.12.1	0.13.0	100	1.78	trait_method_marked_deprecated	method tree_fold1 in trait itertools::Itertools
+itertools	0.12.1	0.13.0	100	1.78	trait_method_missing	method step of trait Itertools
+itertools	0.12.1	0.13.0	100	1.78	trait_method_missing	method map_results of trait Itertools
+itertools	0.12.1	0.13.0	100	1.78	trait_method_missing	method foreach of trait Itertools
+itertools	0.12.1	0.13.0	100	1.78	trait_method_missing	method fold_results of trait Itertools
+itertools	0.12.1	0.13.0	100	1.78	type_marked_deprecated	Struct Unfold
+itertools	0.12.1	0.13.0	100	1.78	type_marked_deprecated	Struct Unfold
+itertools	0.13.0	0.14.0	100	1.25	function_requires_different_generic_type_params	function cons_tuples (2 -> 1 generic types)
+itertools	0.13.0	0.14.0	100	1.25	struct_missing	struct itertools::structs::ConsTuples
+itertools	0.13.0	0.14.0	100	1.25	struct_missing	struct itertools::ConsTuples
+itertools	0.13.0	0.14.0	100	1.25	struct_missing	struct itertools::structs::Combinations
+itertools	0.13.0	0.14.0	100	1.25	struct_missing	struct itertools::Combinations
+itertools	0.14.0	0.15.0	100	1.63	enum_changed_kind	enum itertools::Position became struct
+itertools	0.14.0	0.15.0	100	1.63	struct_missing	struct itertools::structs::CombinationsWithReplacement
+itertools	0.14.0	0.15.0	100	1.63	struct_missing	struct itertools::CombinationsWithReplacement
+itertools	0.14.0	0.15.0	100	1.63	trait_method_marked_deprecated	method tuple_combinations in trait itertools::Itertools
+itertools	0.15.0	0.16.0	100	1.67	copy_impl_added	itertools::EitherOrBoth
+itertools	0.15.0	0.16.0	100	1.67	struct_missing	struct itertools::structs::Update
+itertools	0.15.0	0.16.0	100	1.67	struct_missing	struct itertools::Update
+itertools	0.15.0	0.16.0	100	1.67	trait_method_marked_deprecated	method while_some in trait itertools::Itertools
+itertools	0.15.0	0.16.0	100	1.67	trait_method_marked_deprecated	method fold_while in trait itertools::Itertools
+indexmap	1.8.0	1.8.1	0	9.17		
+indexmap	1.8.1	1.8.2	0	4.65		
+indexmap	1.8.2	1.9.0	0	4.50		
+indexmap	1.9.0	1.9.1	0	4.38		
+indexmap	1.9.1	1.9.2	0	4.83		
+indexmap	1.9.2	1.9.3	0	4.54		
+indexmap	1.9.3	2.0.0	100	4.60	feature_missing	feature test_low_transition_point in the package's Cargo.toml
+indexmap	1.9.3	2.0.0	100	4.60	feature_missing	feature serde-1 in the package's Cargo.toml
+indexmap	1.9.3	2.0.0	100	4.60	function_missing	function indexmap::serde_seq::serialize
+indexmap	1.9.3	2.0.0	100	4.60	function_missing	function indexmap::serde_seq::deserialize
+indexmap	1.9.3	2.0.0	100	4.60	module_missing	mod indexmap::serde_seq
+indexmap	1.9.3	2.0.0	100	4.60	trait_method_missing	method __private_marker of trait MutableKeys
+indexmap	1.9.3	2.0.0	100	4.60	trait_missing	trait indexmap::Equivalent
+indexmap	2.0.0	2.0.1	0	4.53		
+indexmap	2.0.1	2.0.2	0	4.45		
+indexmap	2.0.2	2.1.0	0	4.32		
+indexmap	2.1.0	2.2.1	100	4.86	type_method_marked_deprecated	method indexmap::map::OccupiedEntry::remove
+indexmap	2.1.0	2.2.1	100	4.86	type_method_marked_deprecated	method indexmap::map::OccupiedEntry::remove_entry
+indexmap	2.2.1	2.2.2	0	4.57		
+syn	2.0.113	2.0.114	0	16.47		
+syn	2.0.114	2.0.115	0	3.80		
+syn	2.0.115	2.0.116	0	3.39		
+syn	2.0.116	2.0.117	0	3.34		
+syn	2.0.117	2.0.118	0	3.84		
+syn	2.0.118	2.0.119	0	3.70		
+syn	2.0.119	3.0.0	100	3.68	constructible_struct_adds_field	field TypePath.attrs
+syn	2.0.119	3.0.0	100	3.68	constructible_struct_adds_field	field ItemFn.modifiers
+syn	2.0.119	3.0.0	100	3.68	constructible_struct_adds_field	field ExprConst.modifiers
+syn	2.0.119	3.0.0	100	3.68	constructible_struct_adds_field	field ExprConst.modifiers
+syn	2.0.119	3.0.0	100	3.68	constructible_struct_adds_field	field ItemType.modifiers
+syn	2.0.119	3.0.0	100	3.68	constructible_struct_adds_field	field ItemType.where_clause_placement
+syn	2.0.119	3.0.0	100	3.68	constructible_struct_adds_field	field Receiver.kind
+syn	2.0.119	3.0.0	100	3.68	constructible_struct_adds_field	field PredicateLifetime.attrs
+syn	2.0.119	3.0.0	100	3.68	constructible_struct_adds_field	field PredicateType.attrs
+syn	2.0.119	3.0.0	100	3.68	constructible_struct_adds_field	field Field.modifiers
+syn	2.0.119	3.0.0	100	3.68	constructible_struct_adds_field	field Field.default
+syn	2.0.119	3.0.0	100	3.68	constructible_struct_adds_field	field ImplItemType.modifiers
+syn	2.0.119	3.0.0	100	3.68	constructible_struct_adds_field	field File.frontmatter
+syn	2.0.119	3.0.0	100	3.68	constructible_struct_adds_field	field TypeTraitObject.attrs
+syn	2.0.119	3.0.0	100	3.68	constructible_struct_adds_field	field TypeImplTrait.attrs
+syn	2.0.119	3.0.0	100	3.68	constructible_struct_adds_field	field TypeGroup.attrs
+syn	2.0.119	3.0.0	100	3.68	constructible_struct_adds_field	field ExprClosure.modifiers
+syn	2.0.119	3.0.0	100	3.68	constructible_struct_adds_field	field ExprClosure.inputs_begin
+syn	2.0.119	3.0.0	100	3.68	constructible_struct_adds_field	field ExprClosure.inputs_end
+syn	2.0.119	3.0.0	100	3.68	constructible_struct_adds_field	field TypeParen.attrs
+syn	2.0.119	3.0.0	100	3.68	constructible_struct_adds_field	field TraitBound.modifiers
+syn	2.0.119	3.0.0	100	3.68	constructible_struct_adds_field	field TraitBound.maybe
+syn	2.0.119	3.0.0	100	3.68	constructible_struct_adds_field	field ForeignItemFn.modifiers
+syn	2.0.119	3.0.0	100	3.68	constructible_struct_adds_field	field ItemImpl.modifiers
+syn	2.0.119	3.0.0	100	3.68	constructible_struct_adds_field	field ForeignItemStatic.safety
+syn	2.0.119	3.0.0	100	3.68	constructible_struct_adds_field	field ForeignItemType.modifiers
+syn	2.0.119	3.0.0	100	3.68	constructible_struct_adds_field	field ItemConst.modifiers
+syn	2.0.119	3.0.0	100	3.68	constructible_struct_adds_field	field ExprTryBlock.modifiers
+syn	2.0.119	3.0.0	100	3.68	constructible_struct_adds_field	field Local.modifiers
+syn	2.0.119	3.0.0	100	3.68	constructible_struct_adds_field	field Signature.safety
+syn	2.0.119	3.0.0	100	3.68	constructible_struct_adds_field	field ItemTrait.modifiers
+syn	2.0.119	3.0.0	100	3.68	constructible_struct_adds_field	field TypeSlice.attrs
+syn	2.0.119	3.0.0	100	3.68	constructible_struct_adds_field	field TypeArray.attrs
+syn	2.0.119	3.0.0	100	3.68	constructible_struct_adds_field	field TypePtr.attrs
+syn	2.0.119	3.0.0	100	3.68	constructible_struct_adds_field	field ImplItemFn.modifiers
+syn	2.0.119	3.0.0	100	3.68	constructible_struct_adds_field	field TypeReference.attrs
+syn	2.0.119	3.0.0	100	3.68	constructible_struct_adds_field	field TraitItemConst.modifiers
+syn	2.0.119	3.0.0	100	3.68	constructible_struct_adds_field	field TypeNever.attrs
+syn	2.0.119	3.0.0	100	3.68	constructible_struct_adds_field	field TraitItemFn.modifiers
+syn	2.0.119	3.0.0	100	3.68	constructible_struct_adds_field	field TypeInfer.attrs
+syn	2.0.119	3.0.0	100	3.68	constructible_struct_adds_field	field TraitItemType.modifiers
+syn	2.0.119	3.0.0	100	3.68	constructible_struct_adds_field	field TypeTuple.attrs
+syn	2.0.119	3.0.0	100	3.68	constructible_struct_adds_field	field ImplItemConst.modifiers
+syn	2.0.119	3.0.0	100	3.68	constructible_struct_adds_field	field ExprAsync.modifiers
+syn	2.0.119	3.0.0	100	3.68	constructible_struct_adds_field	field TypeMacro.attrs
+syn	2.0.119	3.0.0	100	3.68	enum_missing	enum syn::FieldMutability
+syn	2.0.119	3.0.0	100	3.68	enum_missing	enum syn::ImplRestriction
+syn	2.0.119	3.0.0	100	3.68	enum_missing	enum syn::TraitBoundModifier
+syn	2.0.119	3.0.0	100	3.68	enum_variant_missing	variant Type::BareFn
+syn	2.0.119	3.0.0	100	3.68	function_missing	function syn::fold::fold_trait_bound_modifier
+syn	2.0.119	3.0.0	100	3.68	function_missing	function syn::fold::fold_bare_variadic
+syn	2.0.119	3.0.0	100	3.68	function_missing	function syn::visit::visit_trait_bound_modifier
+syn	2.0.119	3.0.0	100	3.68	function_missing	function syn::visit::visit_bare_variadic
+syn	2.0.119	3.0.0	100	3.68	function_missing	function syn::visit_mut::visit_trait_bound_modifier_mut
+syn	2.0.119	3.0.0	100	3.68	function_missing	function syn::visit_mut::visit_bare_variadic_mut
+syn	2.0.119	3.0.0	100	3.68	function_missing	function syn::fold::fold_bare_fn_arg
+syn	2.0.119	3.0.0	100	3.68	function_missing	function syn::fold::fold_impl_restriction
+syn	2.0.119	3.0.0	100	3.68	function_missing	function syn::fold::fold_type_bare_fn
+syn	2.0.119	3.0.0	100	3.68	function_missing	function syn::visit::visit_bare_fn_arg
+syn	2.0.119	3.0.0	100	3.68	function_missing	function syn::visit::visit_impl_restriction
+syn	2.0.119	3.0.0	100	3.68	function_missing	function syn::visit::visit_type_bare_fn
+syn	2.0.119	3.0.0	100	3.68	function_missing	function syn::visit_mut::visit_bare_fn_arg_mut
+syn	2.0.119	3.0.0	100	3.68	function_missing	function syn::visit_mut::visit_impl_restriction_mut
+syn	2.0.119	3.0.0	100	3.68	function_missing	function syn::visit_mut::visit_type_bare_fn_mut
+syn	2.0.119	3.0.0	100	3.68	function_missing	function syn::fold::fold_field_mutability
+syn	2.0.119	3.0.0	100	3.68	function_missing	function syn::fold::fold_span
+syn	2.0.119	3.0.0	100	3.68	function_missing	function syn::visit::visit_field_mutability
+syn	2.0.119	3.0.0	100	3.68	function_missing	function syn::visit::visit_span
+syn	2.0.119	3.0.0	100	3.68	function_missing	function syn::visit_mut::visit_field_mutability_mut
+syn	2.0.119	3.0.0	100	3.68	function_missing	function syn::visit_mut::visit_span_mut
+syn	2.0.119	3.0.0	100	3.68	inherent_method_missing	syn::Receiver::lifetime
+syn	2.0.119	3.0.0	100	3.68	struct_missing	struct syn::TypeBareFn
+syn	2.0.119	3.0.0	100	3.68	struct_missing	struct syn::BareVariadic
+syn	2.0.119	3.0.0	100	3.68	struct_missing	struct syn::BareFnArg
+syn	2.0.119	3.0.0	100	3.68	struct_pub_field_missing	field unsafety of struct Signature
+syn	2.0.119	3.0.0	100	3.68	struct_pub_field_missing	field eq_token of struct TypeParam
+syn	2.0.119	3.0.0	100	3.68	struct_pub_field_missing	field defaultness of struct ImplItemType
+syn	2.0.119	3.0.0	100	3.68	struct_pub_field_missing	field eq_token of struct ConstParam
+syn	2.0.119	3.0.0	100	3.68	struct_pub_field_missing	field auto_token of struct ItemTrait
+syn	2.0.119	3.0.0	100	3.68	struct_pub_field_missing	field restriction of struct ItemTrait
+syn	2.0.119	3.0.0	100	3.68	struct_pub_field_missing	field defaultness of struct ImplItemFn
+syn	2.0.119	3.0.0	100	3.68	struct_pub_field_missing	field modifier of struct TraitBound
+syn	2.0.119	3.0.0	100	3.68	struct_pub_field_missing	field guard of struct Arm
+syn	2.0.119	3.0.0	100	3.68	struct_pub_field_missing	field mutability of struct Field
+syn	2.0.119	3.0.0	100	3.68	struct_pub_field_missing	field const_token of struct TypePtr
+syn	2.0.119	3.0.0	100	3.68	struct_pub_field_missing	field reference of struct Receiver
+syn	2.0.119	3.0.0	100	3.68	struct_pub_field_missing	field colon_token of struct Receiver
+syn	2.0.119	3.0.0	100	3.68	struct_pub_field_missing	field ty of struct Receiver
+syn	2.0.119	3.0.0	100	3.68	struct_pub_field_missing	field movability of struct ExprClosure
+syn	2.0.119	3.0.0	100	3.68	struct_pub_field_missing	field or1_token of struct ExprClosure
+syn	2.0.119	3.0.0	100	3.68	struct_pub_field_missing	field or2_token of struct ExprClosure
+syn	2.0.119	3.0.0	100	3.68	struct_pub_field_missing	field defaultness of struct ImplItemConst
+syn	2.0.119	3.0.0	100	3.68	struct_pub_field_missing	field defaultness of struct ItemImpl
+syn	2.0.119	3.0.0	100	3.68	trait_added_supertrait	trait syn::parse::discouraged::Speculative gained Sealed
+syn	2.0.119	3.0.0	100	3.68	trait_method_missing	method fold_bare_fn_arg of trait Fold
+syn	2.0.119	3.0.0	100	3.68	trait_method_missing	method fold_bare_variadic of trait Fold
+syn	2.0.119	3.0.0	100	3.68	trait_method_missing	method fold_field_mutability of trait Fold
+syn	2.0.119	3.0.0	100	3.68	trait_method_missing	method fold_impl_restriction of trait Fold
+syn	2.0.119	3.0.0	100	3.68	trait_method_missing	method fold_span of trait Fold
+syn	2.0.119	3.0.0	100	3.68	trait_method_missing	method fold_trait_bound_modifier of trait Fold
+syn	2.0.119	3.0.0	100	3.68	trait_method_missing	method fold_type_bare_fn of trait Fold
+syn	2.0.119	3.0.0	100	3.68	trait_method_missing	method visit_bare_fn_arg of trait Visit
+syn	2.0.119	3.0.0	100	3.68	trait_method_missing	method visit_bare_variadic of trait Visit
+syn	2.0.119	3.0.0	100	3.68	trait_method_missing	method visit_field_mutability of trait Visit
+syn	2.0.119	3.0.0	100	3.68	trait_method_missing	method visit_impl_restriction of trait Visit
+syn	2.0.119	3.0.0	100	3.68	trait_method_missing	method visit_span of trait Visit
+syn	2.0.119	3.0.0	100	3.68	trait_method_missing	method visit_trait_bound_modifier of trait Visit
+syn	2.0.119	3.0.0	100	3.68	trait_method_missing	method visit_type_bare_fn of trait Visit
+syn	2.0.119	3.0.0	100	3.68	trait_method_missing	method visit_bare_fn_arg_mut of trait VisitMut
+syn	2.0.119	3.0.0	100	3.68	trait_method_missing	method visit_bare_variadic_mut of trait VisitMut
+syn	2.0.119	3.0.0	100	3.68	trait_method_missing	method visit_field_mutability_mut of trait VisitMut
+syn	2.0.119	3.0.0	100	3.68	trait_method_missing	method visit_impl_restriction_mut of trait VisitMut
+syn	2.0.119	3.0.0	100	3.68	trait_method_missing	method visit_span_mut of trait VisitMut
+syn	2.0.119	3.0.0	100	3.68	trait_method_missing	method visit_trait_bound_modifier_mut of trait VisitMut
+syn	2.0.119	3.0.0	100	3.68	trait_method_missing	method visit_type_bare_fn_mut of trait VisitMut
+syn	2.0.119	3.0.0	100	3.68	trait_newly_sealed	trait syn::parse::discouraged::Speculative
+syn	3.0.0	3.0.1	0	3.38		
+syn	3.0.1	3.0.2	100	3.41	method_requires_different_generic_type_params	syn::parse::Error::new takes 0 generic types instead of 1
+syn	3.0.1	3.0.2	100	3.41	method_requires_different_generic_type_params	syn::parse::Error::new_spanned takes 0 generic types instead of 2
+syn	3.0.1	3.0.2	100	3.41	method_requires_different_generic_type_params	syn::Error::new takes 0 generic types instead of 1
+syn	3.0.1	3.0.2	100	3.41	method_requires_different_generic_type_params	syn::Error::new_spanned takes 0 generic types instead of 2
+regex	1.10.4	1.10.5	101	4.54		
+regex	1.10.5	1.10.6	101	4.03		
+regex	1.10.6	1.11.0	0	3.46		
+regex	1.11.0	1.11.1	0	3.50		
+regex	1.11.1	1.11.2	0	3.75		
+regex	1.11.2	1.11.3	0	3.45		
+regex	1.11.3	1.12.1	0	3.52		
+regex	1.12.1	1.12.2	0	3.54		
+regex	1.12.2	1.12.3	0	3.45		
+regex	1.12.3	1.12.4	0	3.41		
+regex	1.12.4	1.13.0	0	3.47		
+serde	1.0.190	1.0.191	0	14.55		
+serde	1.0.191	1.0.192	0	4.33		
+serde	1.0.192	1.0.193	0	4.32		
+serde	1.0.193	1.0.194	0	4.42		
+serde	1.0.194	1.0.195	0	4.34		
+serde	1.0.195	1.0.196	0	4.28		
+serde	1.0.196	1.0.197	0	4.09		
+serde	1.0.197	1.0.198	0	4.25		
+serde	1.0.198	1.0.199	0	4.49		
+serde	1.0.199	1.0.200	0	4.40		
+axum	0.7.4	0.7.5	0	42.30		
+axum	0.7.5	0.7.6	0	16.85		
+axum	0.7.6	0.7.7	0	16.35		
+axum	0.7.7	0.7.8	0	16.74		
+axum	0.7.8	0.7.9	0	16.86		
+axum	0.7.9	0.8.0	100	16.79	auto_trait_impl_removed	type Route is no longer UnwindSafe
+axum	0.7.9	0.8.0	100	16.79	auto_trait_impl_removed	type Route is no longer RefUnwindSafe
+axum	0.7.9	0.8.0	100	16.79	auto_trait_impl_removed	type MethodRouter is no longer UnwindSafe
+axum	0.7.9	0.8.0	100	16.79	auto_trait_impl_removed	type MethodRouter is no longer RefUnwindSafe
+axum	0.7.9	0.8.0	100	16.79	auto_trait_impl_removed	type MethodRouter is no longer UnwindSafe
+axum	0.7.9	0.8.0	100	16.79	auto_trait_impl_removed	type MethodRouter is no longer RefUnwindSafe
+axum	0.7.9	0.8.0	100	16.79	enum_missing	enum axum::extract::rejection::HostRejection
+axum	0.7.9	0.8.0	100	16.79	function_requires_different_generic_type_params	function serve (2 -> 3 generic types)
+axum	0.7.9	0.8.0	100	16.79	function_requires_different_generic_type_params	function serve (2 -> 3 generic types)
+axum	0.7.9	0.8.0	100	16.79	inherent_method_missing	axum::serve::Serve::tcp_nodelay
+axum	0.7.9	0.8.0	100	16.79	inherent_method_missing	axum::serve::WithGracefulShutdown::tcp_nodelay
+axum	0.7.9	0.8.0	100	16.79	inherent_method_missing	axum::serve::IncomingStream::local_addr
+axum	0.7.9	0.8.0	100	16.79	inherent_method_must_use_added	method axum::extract::rejection::JsonSyntaxError::body_text
+axum	0.7.9	0.8.0	100	16.79	inherent_method_must_use_added	method axum::extract::rejection::JsonSyntaxError::status
+axum	0.7.9	0.8.0	100	16.79	inherent_method_must_use_added	method axum::extract::rejection::JsonDataError::body_text
+axum	0.7.9	0.8.0	100	16.79	inherent_method_must_use_added	method axum::extract::rejection::JsonDataError::status
+axum	0.7.9	0.8.0	100	16.79	inherent_method_must_use_added	method axum::extract::rejection::FailedToDeserializeQueryString::body_text
+axum	0.7.9	0.8.0	100	16.79	inherent_method_must_use_added	method axum::extract::rejection::FailedToDeserializeQueryString::status
+axum	0.7.9	0.8.0	100	16.79	inherent_method_must_use_added	method axum::extract::rejection::FailedToDeserializeForm::body_text
+axum	0.7.9	0.8.0	100	16.79	inherent_method_must_use_added	method axum::extract::rejection::FailedToDeserializeForm::status
+axum	0.7.9	0.8.0	100	16.79	inherent_method_must_use_added	method axum::extract::rejection::MissingExtension::body_text
+axum	0.7.9	0.8.0	100	16.79	inherent_method_must_use_added	method axum::extract::rejection::MissingExtension::status
+axum	0.7.9	0.8.0	100	16.79	inherent_method_must_use_added	method axum::extract::rejection::FailedToDeserializeFormBody::body_text
+axum	0.7.9	0.8.0	100	16.79	inherent_method_must_use_added	method axum::extract::rejection::FailedToDeserializeFormBody::status
+axum	0.7.9	0.8.0	100	16.79	inherent_method_must_use_added	method axum::extract::multipart::MultipartRejection::body_text
+axum	0.7.9	0.8.0	100	16.79	inherent_method_must_use_added	method axum::extract::multipart::MultipartRejection::status
+axum	0.7.9	0.8.0	100	16.79	inherent_method_must_use_added	method axum::extract::rejection::JsonRejection::body_text
+axum	0.7.9	0.8.0	100	16.79	inherent_method_must_use_added	method axum::extract::rejection::JsonRejection::status
+axum	0.7.9	0.8.0	100	16.79	inherent_method_must_use_added	method axum::extract::rejection::QueryRejection::body_text
+axum	0.7.9	0.8.0	100	16.79	inherent_method_must_use_added	method axum::extract::rejection::QueryRejection::status
+axum	0.7.9	0.8.0	100	16.79	inherent_method_must_use_added	method axum::extract::rejection::PathRejection::body_text
+axum	0.7.9	0.8.0	100	16.79	inherent_method_must_use_added	method axum::extract::rejection::PathRejection::status
+axum	0.7.9	0.8.0	100	16.79	inherent_method_must_use_added	method axum::extract::rejection::RawPathParamsRejection::body_text
+axum	0.7.9	0.8.0	100	16.79	inherent_method_must_use_added	method axum::extract::rejection::RawPathParamsRejection::status
+axum	0.7.9	0.8.0	100	16.79	inherent_method_must_use_added	method axum::extract::rejection::RawFormRejection::body_text
+axum	0.7.9	0.8.0	100	16.79	inherent_method_must_use_added	method axum::extract::rejection::RawFormRejection::status
+axum	0.7.9	0.8.0	100	16.79	inherent_method_must_use_added	method axum::extract::rejection::ExtensionRejection::body_text
+axum	0.7.9	0.8.0	100	16.79	inherent_method_must_use_added	method axum::extract::rejection::ExtensionRejection::status
+axum	0.7.9	0.8.0	100	16.79	inherent_method_must_use_added	method axum::extract::rejection::FormRejection::body_text
+axum	0.7.9	0.8.0	100	16.79	inherent_method_must_use_added	method axum::extract::rejection::FormRejection::status
+axum	0.7.9	0.8.0	100	16.79	inherent_method_must_use_added	method axum::extract::rejection::MatchedPathRejection::body_text
+axum	0.7.9	0.8.0	100	16.79	inherent_method_must_use_added	method axum::extract::rejection::MatchedPathRejection::status
+axum	0.7.9	0.8.0	100	16.79	inherent_method_must_use_added	method axum::extract::ws::rejection::WebSocketUpgradeRejection::body_text
+axum	0.7.9	0.8.0	100	16.79	inherent_method_must_use_added	method axum::extract::ws::rejection::WebSocketUpgradeRejection::status
+axum	0.7.9	0.8.0	100	16.79	struct_missing	struct axum::extract::Host
+axum	0.7.9	0.8.0	100	16.79	struct_missing	struct axum::extract::rejection::FailedToResolveHost
+axum	0.7.9	0.8.0	100	16.79	trait_added_supertrait	trait axum::handler::Handler gained Sync
+axum	0.7.9	0.8.0	100	16.79	type_mismatched_generic_lifetimes	Struct CloseFrame (1 -> 0 lifetime params)
+axum	0.7.9	0.8.0	100	16.79	type_requires_more_generic_type_params	Struct Serve (2 -> 3 required generic types)
+axum	0.7.9	0.8.0	100	16.79	type_requires_more_generic_type_params	Struct WithGracefulShutdown (3 -> 4 required generic types)
+axum	0.7.9	0.8.0	100	16.79	type_requires_more_generic_type_params	Struct IncomingStream (0 -> 1 required generic types)
+axum	0.8.0	0.8.1	0	15.66		
+axum	0.8.1	0.8.3	0	15.80		
+axum	0.8.3	0.8.4	0	15.87		
+anyhow	1.0.90	1.0.91	0	10.19		
+anyhow	1.0.91	1.0.92	0	4.24		
+anyhow	1.0.92	1.0.93	0	4.26		
+anyhow	1.0.93	1.0.94	0	4.28		
+anyhow	1.0.94	1.0.95	0	4.06		
+anyhow	1.0.95	1.0.96	0	4.04		
+anyhow	1.0.96	1.0.97	0	4.05		
+anyhow	1.0.97	1.0.98	0	4.31		
+anyhow	1.0.98	1.0.99	0	4.19		
+anyhow	1.0.99	1.0.100	0	4.05		
+bytes	0.5.6	0.6.0	100	6.16	inherent_method_missing	bytes::buf::IntoIter::new
+bytes	0.5.6	0.6.0	100	6.16	module_missing	mod bytes::buf::ext
+bytes	0.5.6	0.6.0	100	6.16	struct_missing	struct bytes::buf::ext::Reader
+bytes	0.5.6	0.6.0	100	6.16	struct_missing	struct bytes::buf::ext::Chain
+bytes	0.5.6	0.6.0	100	6.16	struct_missing	struct bytes::buf::ext::Limit
+bytes	0.5.6	0.6.0	100	6.16	struct_missing	struct bytes::buf::ext::Writer
+bytes	0.5.6	0.6.0	100	6.16	struct_missing	struct bytes::buf::IoSliceMut
+bytes	0.5.6	0.6.0	100	6.16	struct_missing	struct bytes::buf::ext::Take
+bytes	0.5.6	0.6.0	100	6.16	trait_method_missing	method bytes_vectored_mut of trait BufMut
+bytes	0.5.6	0.6.0	100	6.16	trait_method_missing	method bytes_vectored_mut of trait BufMut
+bytes	0.5.6	0.6.0	100	6.16	trait_method_missing	method to_bytes of trait Buf
+bytes	0.5.6	0.6.0	100	6.16	trait_method_missing	method to_bytes of trait Buf
+bytes	0.5.6	0.6.0	100	6.16	trait_missing	trait bytes::buf::ext::BufMutExt
+bytes	0.5.6	0.6.0	100	6.16	trait_missing	trait bytes::buf::BufMutExt
+bytes	0.5.6	0.6.0	100	6.16	trait_missing	trait bytes::buf::ext::BufExt
+bytes	0.5.6	0.6.0	100	6.16	trait_missing	trait bytes::buf::BufExt
+bytes	0.5.6	0.6.0	100	6.16	trait_unsafe_added	trait bytes::buf::BufMut
+bytes	0.5.6	0.6.0	100	6.16	trait_unsafe_added	trait bytes::BufMut
+bytes	0.6.0	1.0.0	100	2.37	trait_method_added	trait method bytes::buf::Buf::chunk
+bytes	0.6.0	1.0.0	100	2.37	trait_method_added	trait method bytes::Buf::chunk
+bytes	0.6.0	1.0.0	100	2.37	trait_method_added	trait method bytes::buf::BufMut::chunk_mut
+bytes	0.6.0	1.0.0	100	2.37	trait_method_added	trait method bytes::BufMut::chunk_mut
+bytes	0.6.0	1.0.0	100	2.37	trait_method_missing	method bytes of trait Buf
+bytes	0.6.0	1.0.0	100	2.37	trait_method_missing	method bytes_vectored of trait Buf
+bytes	0.6.0	1.0.0	100	2.37	trait_method_missing	method bytes of trait Buf
+bytes	0.6.0	1.0.0	100	2.37	trait_method_missing	method bytes_vectored of trait Buf
+bytes	0.6.0	1.0.0	100	2.37	trait_method_missing	method bytes_mut of trait BufMut
+bytes	0.6.0	1.0.0	100	2.37	trait_method_missing	method bytes_mut of trait BufMut
+bytes	1.0.0	1.0.1	0	2.39		
+bytes	1.0.1	1.1.0	0	2.92		
+bytes	1.1.0	1.2.0	0	2.37		
+bytes	1.2.0	1.2.1	0	2.30		
+bytes	1.2.1	1.3.0	0	2.39		
+bytes	1.3.0	1.4.0	0	2.36		
