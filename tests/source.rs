@@ -1379,3 +1379,41 @@ fn history_stops_at_a_blob_the_partial_clone_lacks() {
     );
     assert_eq!(p.fetches(), 0, "{out}");
 }
+
+/// `context` reads 5 commits of the target's file: when the file has them near the top, the
+/// walk stops there and does not go down the rest of the repository's history.
+#[test]
+fn context_history_stops_after_five_file_commits() {
+    let dir = TempDir::new().unwrap();
+    let d = dir.path();
+    git(d, &["init", "-q", "-b", "main"]);
+    fs::write(
+        d.join("Cargo.toml"),
+        "[package]\nname = \"k\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    fs::create_dir_all(d.join("src")).unwrap();
+    for k in 0..106 {
+        match k < 100 {
+            true => fs::write(d.join("other.txt"), format!("{k}\n")).unwrap(),
+            false => {
+                let lib = format!("pub fn f() -> u32 {{\n    {k}\n}}\n");
+                fs::write(d.join("src/lib.rs"), lib).unwrap()
+            }
+        }
+        git(d, &["add", "-A"]);
+        git(d, &["commit", "-q", "-m", &format!("c{k}")]);
+    }
+    let store = TempDir::new().unwrap();
+    let out = cli(
+        d,
+        store.path(),
+        &[("NANOANALYZER_COUNTERS", "1")],
+        &["context", "HEAD", "f"],
+    );
+    let read = objects_read(&out.stderr);
+    assert!(
+        read < 60,
+        "{read} objects read for 6 file commits on top of 100"
+    );
+}
