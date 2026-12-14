@@ -2226,8 +2226,9 @@ impl Side {
     }
 
     /// Whether a change of the body of `it`, which seeds `seeds`, is soft: a function in a
-    /// crate's code that is neither a `const fn` nor generated, and whose units and the units
-    /// around them are only functions and documentation tests without [`NOT_SOFT`] flags.
+    /// crate's code that is neither a `const fn` nor generated, whose units and the units
+    /// around them are only functions and documentation tests without [`NOT_SOFT`] flags, and
+    /// whose macro calls implement no trait.
     fn soft(&self, path: &str, it: &Item, seeds: &[Seed]) -> bool {
         let Some(file) = self.file(path) else {
             return false;
@@ -2262,7 +2263,18 @@ impl Side {
             let u = &m.units[local as usize];
             matches!(u.kind, UnitKind::Fn | UnitKind::Doc) && unit_ok(local)
         });
-        plain && code && !seeds.is_empty() && kinds
+        // A macro called in the body may implement a trait for all code to see.
+        let mut seen = Vec::new();
+        let impls = m
+            .toks
+            .iter()
+            .filter(|t| t.at >= it.start && t.at < it.end)
+            .any(|t| {
+                let text = m.name(t.name);
+                let called = t.class == Class::Macro || t.flags & marks::BANG != 0;
+                REGISTERS.contains(&text) || (called && self.macro_named(text, &mut seen).impls)
+            });
+        plain && code && !seeds.is_empty() && kinds && !impls
     }
 
     /// Whether the item's unit has a `#[cfg]`, and then what its change reaches.
