@@ -2,7 +2,8 @@
 
 `api <from>..<to>`, `coverage import`, and `history <item>` with a walk that reads git's
 commit-graph. Branch `swarm/na-api`, from `origin/main` e938e2c. Linux proof: workflow
-`.github/workflows/proof-na-api.yml` on `proof/na-api-*`: suite, every scorer's `--check`,
+`.github/workflows/proof-na-api.yml` on `proof/na-api-7`, run 49207225984 at e002cbc (later
+commits change docs only), all jobs green: suite, every scorer's `--check`,
 edges, callers and MCP scores against SCIP on 5 repositories, cargo-semver-checks v0.52.0 on
 8 crates, `bench/api/score.py --check`, `bench/history/score.py --check`,
 `bench/coverage/check.py` on ripgrep, and the first `context` on reth before and after.
@@ -69,11 +70,13 @@ First `context` of a session on reth bf41f74 (Linux, blobless clone, warm store)
 
 | Binary | First `context` | Warm `context` p50 | First `tests` | Peak RSS |
 | --- | --- | --- | --- | --- |
-| e938e2c (before) | 1369 ms | 42.6 ms | 2213 ms | 403 MB |
-| this branch, no commit-graph | 920 ms | 41.4 ms | 2086 ms | 404 MB |
-| this branch, `commit-graph write --reachable --changed-paths` | 276 ms | 42.1 ms | 2273 ms | 405 MB |
+| e938e2c (before) | 1144 ms | 34.2 ms | 2047 ms | 404 MB |
+| this branch, no commit-graph | 802 ms | 34.0 ms | 1844 ms | 404 MB |
+| this branch, `commit-graph write --reachable --changed-paths` | 229 ms | 31.3 ms | 1996 ms | 402 MB |
 
-Run 49205186491, `bench/mcp/latency.py --n 20`, reth bf41f74, load 1.3 to 1.6. The first
+Run 49207225984 at e002cbc, `bench/mcp/latency.py --n 20`, reth bf41f74, load 1.7 to 2.3
+(run 49205186491 before na-api-7: 1369 / 920 / 276 ms). tokio first `context` in the same
+run: 500 ms, e938e2c 477 ms. The first
 `context` was 826 ms before the last round (eb794b5) and 1773 ms after it (run 49196262068).
 
 ### coverage against llvm-cov
@@ -218,6 +221,5 @@ gone (unknown), modules whose macros declare items (`macro-items`), and the `unr
   feature set are taken as written, without evaluating `cfg`.
 - The first `tests` call on reth is unchanged (2.1 to 2.3 s); the walk work here helped
   `context` only.
-- One flaky latency check: tokio `context/first` 712.8 ms over its limit of 692 ms in run
-  49205186491, on a runner where every first call was 30 to 50% slower than in runs
-  49203246906 and 49203975875 (callers 527 against 391 to 409 ms).
+- The first `context` on tokio is 5% slower than e938e2c (500 against 477 ms, run
+  49207225984): the outlines of older blobs that the move and rename checks read.

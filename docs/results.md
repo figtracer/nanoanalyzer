@@ -437,7 +437,7 @@ swarm 15 times slower; it was reverted ([proofs](proofs/na-impact.md#rejected)).
 
 ## api, history and coverage
 
-[Proofs](proofs/na-api.md). Linux runs: truth 49198350673, api 49201520601, final {{FINAL}}.
+[Proofs](proofs/na-api.md). Linux runs: truth 49198350673, api 49201520601, final 49207225984 (e002cbc, all jobs green).
 
 `api` against cargo-semver-checks v0.52.0, 78 release pairs of 8 crates:
 
@@ -467,11 +467,13 @@ First `context` of a session on reth, Linux, blobless clone, warm store:
 
 | Binary | First `context` | Warm `context` p50 | First `tests` | Peak RSS |
 | --- | --- | --- | --- | --- |
-| e938e2c (before) | 1369 ms | 42.6 ms | 2213 ms | 403 MB |
-| this branch, no commit-graph | 920 ms | 41.4 ms | 2086 ms | 404 MB |
-| this branch, `commit-graph write --reachable --changed-paths` | 276 ms | 42.1 ms | 2273 ms | 405 MB |
+| e938e2c (before) | 1144 ms | 34.2 ms | 2047 ms | 404 MB |
+| this branch, no commit-graph | 802 ms | 34.0 ms | 1844 ms | 404 MB |
+| this branch, `commit-graph write --reachable --changed-paths` | 229 ms | 31.3 ms | 1996 ms | 402 MB |
 
-Run 49205186491, `bench/mcp/latency.py --n 20`, reth bf41f74, load 1.3 to 1.6. The first
+Run 49207225984 at e002cbc, `bench/mcp/latency.py --n 20`, reth bf41f74, load 1.7 to 2.3
+(run 49205186491 before na-api-7: 1369 / 920 / 276 ms). tokio first `context` in the same
+run: 500 ms, e938e2c 477 ms. The first
 `context` was 826 ms before the last round (eb794b5) and 1773 ms after it (run 49196262068).
 
 `coverage` on ripgrep (cargo llvm-cov, Linux):
