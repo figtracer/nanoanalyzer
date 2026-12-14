@@ -176,11 +176,17 @@ jobs:
           cd "$RUNNER_TEMP/rg" && git checkout --quiet 3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f
           cargo llvm-cov --workspace --lcov --output-path "$RUNNER_TEMP/rg.lcov"
           cargo llvm-cov report --json --output-path "$RUNNER_TEMP/rg.json"
-          mkdir -p "$RUNNER_TEMP/per-test"
-          for t in $(cargo test -p grep-searcher --lib -- --list 2>/dev/null | grep ': test$' | sed 's/: test$//' | head -10); do
-            cargo llvm-cov clean --workspace
-            cargo llvm-cov --no-report -p grep-searcher --lib -- --exact "$t" > /dev/null
-            cargo llvm-cov report --lcov --output-path "$RUNNER_TEMP/per-test/grep_searcher\$$t.info"
+          # One test at a time: the instrumented test binary of grep-searcher, one profile each.
+          source <(cargo llvm-cov show-env --export-prefix)
+          bin=$(cargo test -p grep-searcher --lib --no-run --message-format=json | jq -r 'select(.profile.test == true and .target.name == "grep_searcher") | .executable')
+          tools="$(rustc --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin"
+          mkdir -p "$RUNNER_TEMP/per-test" "$RUNNER_TEMP/prof"
+          for t in $("$bin" --list | grep ': test$' | sed 's/: test$//' | head -10); do
+            rm -f "$RUNNER_TEMP"/prof/*
+            LLVM_PROFILE_FILE="$RUNNER_TEMP/prof/%p.profraw" "$bin" --exact "$t" > /dev/null
+            "$tools/llvm-profdata" merge -sparse "$RUNNER_TEMP"/prof/*.profraw -o "$RUNNER_TEMP/t.profdata"
+            "$tools/llvm-cov" export -format=lcov -instr-profile="$RUNNER_TEMP/t.profdata" "$bin" \
+              -ignore-filename-regex '/rustc/|/\.cargo/registry/' > "$RUNNER_TEMP/per-test/grep_searcher\$$t.info"
           done
           ls "$RUNNER_TEMP/per-test" | wc -l
       - name: item coverage against line coverage
