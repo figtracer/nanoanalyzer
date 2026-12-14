@@ -251,8 +251,8 @@ run:
 ```
 
 The nextest filter leaves the dropped tests out of each pick (a pick of one dropped test
-keeps only the tests under its name), so a test the suite does not have still runs, and the
-filter is never longer than without `--coverage`. A `cargo test` name filter cannot leave a test out of a module, so only a
+keeps only the tests under its name), so a test the suite does not have still runs. A pick of a module
+names each dropped test under it. A `cargo test` name filter cannot leave a test out of a module, so only a
 pick of one dropped test leaves the `cargo` commands. The rule assumes what the suite run
 had: one process per test (nextest), the same features and build, tests whose path does
 not depend on the run, and child processes that keep `LLVM_PROFILE_FILE`.
