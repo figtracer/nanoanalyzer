@@ -1284,3 +1284,39 @@ fn history_is_the_same_with_the_commit_graph() {
         "{before}"
     );
 }
+
+/// A history entry of `context` is as far as its commit is down the file's log: a change of
+/// the item three file commits back ranks after one of the newest commit, as before the walk
+/// listed steps.
+#[test]
+fn context_history_distance_is_the_file_commit() {
+    let dir = TempDir::new().unwrap();
+    let d = dir.path();
+    git(d, &["init", "-q", "-b", "main"]);
+    fs::write(
+        d.join("Cargo.toml"),
+        "[package]\nname = \"k\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    fs::create_dir_all(d.join("src")).unwrap();
+    for (k, body) in ["1", "2", "2", "2"].iter().enumerate() {
+        let lib =
+            format!("pub fn f() -> u32 {{\n    {body}\n}}\n\npub fn g() -> u32 {{\n    {k}\n}}\n");
+        fs::write(d.join("src/lib.rs"), lib).unwrap();
+        git(d, &["add", "-A"]);
+        git(d, &["commit", "-q", "-m", &format!("c{k}")]);
+    }
+    let store = TempDir::new().unwrap();
+    let out = stdout(&cli(
+        d,
+        store.path(),
+        &[],
+        &["--format", "json", "context", "HEAD", "f"],
+    ));
+    let at = out
+        .find("\"section\":\"history\",\"distance\":")
+        .expect("a history entry")
+        + 33;
+    // `f` changed in c1, the third commit of the file from the newest: index 2.
+    assert!(out[at..].starts_with("4,"), "{out}");
+}
