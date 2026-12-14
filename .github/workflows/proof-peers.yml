@@ -1,0 +1,70 @@
+name: proof-peers
+
+on:
+  push:
+    branches: ["proof/na-peers-*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_HOME: ${{ github.workspace }}/../cargo-home
+  NANOANALYZER_STORE: ${{ github.workspace }}/../store
+  NANOCI_STORE: ${{ github.workspace }}/../nanoci
+
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal -c rustfmt,clippy
+      - run: cargo fmt --all --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+      - run: python3 bench/compare/test_edges.py
+
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - engine: nanoanalyzer
+            repo: ${{ github.repository }}
+            ref: ${{ github.sha }}
+            binary: target/release/nanoanalyzer
+          - engine: code-graph-mcp
+            repo: sdsrss/code-graph-mcp
+            ref: 531e0e9c955cbcf80bfeddd489b7c2962e1c7e15
+            binary: target/release/code-graph-mcp
+          - engine: codebase-memory-mcp
+            repo: DeusData/codebase-memory-mcp
+            ref: 6e4a1b2635c35af2c0cf4ec674bd6ba97d0f46f7
+            binary: build/c/codebase-memory-mcp
+    name: build (${{ matrix.engine }})
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ matrix.repo }}
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - run: |
+          test "$(git rev-parse HEAD)" = "${{ matrix.ref }}"
+          case "${{ matrix.engine }}" in
+            codebase-memory-mcp) scripts/build.sh ;;
+            code-graph-mcp)
+              rustup toolchain install 1.95.0 --profile minimal
+              cargo +1.95.0 build --release --locked ;;
+            nanoanalyzer) cargo +stable build --release --locked ;;
+          esac
+          sha256sum "${{ matrix.binary }}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: bin-${{ matrix.engine }}
+          path: ${{ matrix.binary }}
+          retention-days: 1
+          if-no-files-found: error
