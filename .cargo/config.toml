@@ -1,0 +1,5 @@
+# `ra_ap_syntax` frees each parse tree on a thread of its own that wakes every 100 ms, so the
+# trees parsed in between stay in memory. Macro expansion parses in this process, and its peak
+# RSS grew by the trees of 100 ms. With this cfg, a tree is freed where it is dropped.
+[build]
+rustflags = ["--cfg", "no_salsa_async_drops"]
