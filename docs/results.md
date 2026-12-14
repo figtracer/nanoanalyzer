@@ -254,6 +254,69 @@ Parsing follows the distinct blobs. Nodes and name records grow about 1.2 MB a r
 while outlines grow 80 KB: each changed directory stores summaries of its whole subtree. A
 cold reth index wrote 19.6 MB and peaked at 46 MB RSS.
 
+## Other engines
+
+| Repository | Engine | Targets answered / 100 | Caller recall by site | Precision by caller |
+| --- | --- | ---: | ---: | ---: |
+| tokio | nanoanalyzer | 97 | 589/742 (0.794) | 446/491 (0.908) |
+| tokio | code-graph-mcp | 90 | 309/742 (0.416) | 275/337 (0.816) |
+| tokio | codebase-memory-mcp | 94 | 565/742 (0.761) | 434/626 (0.693) |
+| axum | nanoanalyzer | 97 | 571/749 (0.762) | 395/396 (0.997) |
+| axum | code-graph-mcp | 92 | 182/749 (0.243) | 136/148 (0.919) |
+| axum | codebase-memory-mcp | 82 | 203/749 (0.271) | 155/224 (0.692) |
+| ripgrep | nanoanalyzer | 100 | 914/1015 (0.900) | 340/340 (1.000) |
+| ripgrep | code-graph-mcp | 98 | 312/1015 (0.307) | 229/230 (0.996) |
+| ripgrep | codebase-memory-mcp | 99 | 334/1015 (0.329) | 254/292 (0.870) |
+
+| Repository | Engine | MCP caller recall, 2k / 8k | Callee recall, 2k / 8k | Mean tokens, 2k / 8k | Warm p50, 2k (ms) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| tokio | nanoanalyzer | 0.567 / 0.567 | 0.678 / 0.678 | 1697 / 5839 | 16.28 |
+| tokio | code-graph-mcp | 0.577 / 0.577 | 0.628 / 0.628 | 268 / 268 | 0.34 |
+| tokio | codebase-memory-mcp | 0.648 / 0.648 | 0.705 / 0.705 | 198 / 198 | 11.90 |
+| axum | nanoanalyzer | 0.777 / 0.820 | 0.724 / 0.724 | 1702 / 6269 | 6.18 |
+| axum | code-graph-mcp | 0.641 / 0.668 | 0.524 / 0.524 | 328 / 493 | 0.20 |
+| axum | codebase-memory-mcp | 0.588 / 0.588 | 0.867 / 0.867 | 198 / 198 | 11.02 |
+| ripgrep | nanoanalyzer | 0.853 / 0.853 | 0.996 / 0.996 | 1784 / 6376 | 6.74 |
+| ripgrep | code-graph-mcp | 0.839 / 0.839 | 0.691 / 0.691 | 296 / 296 | 0.41 |
+| ripgrep | codebase-memory-mcp | 0.750 / 0.750 | 0.680 / 0.680 | 204 / 204 | 11.65 |
+
+| Repository | Engine | Mutants with a hit | Failures in affected files | Rust files per mutant |
+| --- | --- | ---: | ---: | ---: |
+| axum | nanoanalyzer | 6/6 | 870/870 (100.0%) | 296.8 |
+| axum | code-graph-mcp | 6/6 | 870/870 (100.0%) | 244.0 |
+| axum | codebase-memory-mcp | 6/6 | 86/870 (9.9%) | 3.2 |
+| ripgrep | nanoanalyzer | 17/21 | 1728/2509 (68.9%) | 74.1 |
+| ripgrep | code-graph-mcp | 21/21 | 2509/2509 (100.0%) | 90.2 |
+| ripgrep | codebase-memory-mcp | 15/21 | 635/2509 (25.3%) | 5.5 |
+
+On 300 functions, nanoanalyzer covered 2,074 of 2,506 reference sites (82.8%).
+code-graph-mcp covered 803 (32.0%) and codebase-memory-mcp covered 1,102 (44.0%).
+code-graph-mcp had the lowest warm latency on all three repositories.
+On tokio, codebase-memory-mcp returned the largest share of both callers and
+callees in the MCP sample.
+
+Run 49235329529 at 4679d17, Linux, tokio 33148bd, axum 7b4c83c and ripgrep 3e85c6c.
+Each engine got the same 100 targets per repository. Recall is the share of SCIP
+reference lines covered after excluding lines that start a `use` item. Precision
+is the share of returned callers that cover at least one such line.
+nanoanalyzer reports the call line. The peers report the enclosing range, so any
+truth site in it counts. A missing target earns no recall. code-graph-mcp reached
+its row limit on tokio's `spawn`. The table counts the 199 callers it returned.
+
+For MCP, each of 30 functions per repository has equal weight. The budgets are
+2,000 and 8,000 tokens at four bytes per token. The tools return different content.
+`context` includes tests and history, `get_ast_node` includes source and references,
+and `trace_path` gives the call neighborhood alone. Missing targets score zero.
+Warm latency is the median second call over three passes on the common targets,
+excluding indexing and target lookup.
+
+Impact measures file reach. Each failure counts once per mutant if the result
+includes its test's source file. Each result includes the changed file. A mutant
+has a hit if at least one failure counts. Tokio has no frozen mutants. These
+numbers do not measure which tests would run. For example, ripgrep integration
+tests launch a binary, so `tests` can select them even when `impact` never
+reaches their files. See `docs/proofs/na-peers.md` for the commands and limits.
+
 ## MCP and context
 
 `context` against sem 0.30.1's context (`sem_find`, mode `context`), both over MCP, at the
