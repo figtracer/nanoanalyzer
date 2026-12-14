@@ -34,9 +34,15 @@ def test_file(repo, test):
 
 
 def verify(repo, file, name):
-    if not re.search(r"\b" + re.escape(name) + r"\b", (repo / file).read_text()):
-        raise ValueError(f"{name} missing in {file}")
-    return str(file)
+    source = (repo / file).read_text()
+    if re.search(r"\b" + re.escape(name) + r"\b", source):
+        return str(file)
+    # axum-macros/src/axum_test.rs emits a second test for calls to Router::nest.
+    original = name.removesuffix("_with_nest_service")
+    if (file.parts[0] == "axum" and original != name
+            and re.search(r"\bfn\s+" + re.escape(original) + r"\b", source)):
+        return str(file)
+    raise ValueError(f"{name} missing in {file}")
 
 
 def impact(tool, commit, path):
