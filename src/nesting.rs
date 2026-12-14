@@ -48,7 +48,7 @@
 //! `union` or `yeet` is a name here, as the parser reads it wherever a name may be. Comments
 //! and doc comments add nothing.
 
-use ra_ap_parser::{LexedStr, SyntaxKind, SyntaxKind::*};
+use ra_ap_parser::{SyntaxKind, SyntaxKind::*};
 
 /// The largest nesting bound that [`outline::parse`](crate::outline::parse) accepts. The
 /// largest bound of the 123798 files of the cargo registry, reth and stateless is 815 (see
@@ -66,7 +66,7 @@ pub fn nesting(text: &str) -> (u32, usize) {
     {
         return (n, 0);
     }
-    let lexed = LexedStr::new(crate::outline::EDITION, text);
+    let lexed = crate::outline::lex(text);
     let mut s = Scan {
         stack: vec![Group::new(Kind::Root, 0)],
         brackets: 0,

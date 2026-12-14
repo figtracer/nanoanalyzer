@@ -1,6 +1,9 @@
 //! Per-file outline: a pure function of a `.rs` file's bytes.
 
-use std::io;
+use std::{
+    io,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use ra_ap_syntax::{
     AstNode, Edition, NodeOrToken, SourceFile, SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken,
@@ -442,6 +445,27 @@ pub fn parse_text(text: &str) -> io::Result<Outline> {
     on_parse_stack(|| build(text))
 }
 
+/// Lexes that the outline path made in this process: the nesting bound's and the parser's.
+/// A counter for tests.
+static LEXES: AtomicU64 = AtomicU64::new(0);
+
+/// The lexes counted so far, see [`LEXES`].
+pub fn lexes() -> u64 {
+    LEXES.load(Ordering::Relaxed)
+}
+
+/// Lexes `text` with [`EDITION`], counted in [`lexes`].
+pub fn lex(text: &str) -> ra_ap_parser::LexedStr<'_> {
+    LEXES.fetch_add(1, Ordering::Relaxed);
+    ra_ap_parser::LexedStr::new(EDITION, text)
+}
+
+/// Parses `text`, which lexes it again, counted in [`lexes`].
+fn parse_file(text: &str) -> ra_ap_syntax::Parse<SourceFile> {
+    LEXES.fetch_add(1, Ordering::Relaxed);
+    SourceFile::parse(text, EDITION)
+}
+
 /// Runs `f` on a thread with a [`PARSE_STACK`] stack.
 pub fn on_parse_stack<T: Send>(f: impl FnOnce() -> T + Send) -> io::Result<T> {
     // A stack of its own, so that parsing needs nothing of the caller's thread.
@@ -457,7 +481,7 @@ pub fn on_parse_stack<T: Send>(f: impl FnOnce() -> T + Send) -> io::Result<T> {
 }
 
 fn build(text: &str) -> Outline {
-    let file = SourceFile::parse(text, EDITION).tree();
+    let file = parse_file(text).tree();
     let mut b = Builder {
         line_starts: line_starts(text),
         out: Outline::default(),
@@ -876,7 +900,7 @@ impl Builder {
         if nesting(&text).0 > MAX_NESTING {
             return;
         }
-        let parse = SourceFile::parse(&text, EDITION);
+        let parse = parse_file(&text);
         if !parse.errors().is_empty() {
             return;
         }
