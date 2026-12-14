@@ -2,7 +2,10 @@
 
 `nanoanalyzer mcp`, `context` and `--budget`: the commands as MCP tools for coding agents.
 Branch `swarm/na-mcp`, from `origin/main` 0ba427c. Linux proof: workflow
-`.github/workflows/proof-mcp.yml` on `proof/na-mcp-*`.
+`.github/workflows/proof-mcp.yml` on `proof/na-mcp-2`, run 49181754829, at b1a272b (later
+commits change docs only): suite, every scorer's `--check` (compare, itemdiff, queries,
+holdout, impact, swarm), edges and callers against SCIP on 5 repositories, and
+`bench/mcp/score.py --check` on axum, tokio and ripgrep, with the same numbers as on macOS.
 
 ## Results
 
@@ -15,6 +18,7 @@ Branch `swarm/na-mcp`, from `origin/main` 0ba427c. Linux proof: workflow
 | Warm `callers` p50 | 0.14 to 0.40 ms vs 6.2 to 9.4 ms |
 | Warm context p50 | 27 to 92 ms vs 0.6 to 1.2 ms |
 | Warm calls on reth, p50 | `defs` 0.17 ms, `callers` 0.47 ms, `context` 193 ms, `tests` 557 ms; 390 MB |
+| Same on Linux (run 49181754829, bf41f744) | `defs` 0.23 ms, `callers` 0.76 ms, `context` 395 ms, `tests` 744 ms; 387 MB |
 
 Tables and method: [results](../results.md#mcp-and-context).
 
