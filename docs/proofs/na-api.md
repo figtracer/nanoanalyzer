@@ -100,6 +100,7 @@ Each was committed test-only first, then fixed.
 | na-api-3 | `context` ranked a history entry by its index among the item's changes, not by its commit's place in the file's log, so an old change ranked as if it were the newest (MCP `failing_listed` on axum fell from 0.246 to 0.205, run 49203246906) | `context_history_distance_is_the_file_commit` (`tests/source.rs`) | 2358e70 | cbb482d |
 | na-api-4 | A `context` with no coverage imported counted a store miss for the coverage record | `warm_calls_reuse_records_and_revisions` (`tests/mcp.rs`, from before this branch) | e938e2c (test predates the defect) | 552ed83 |
 | na-api-5 | The history walk checked its file-commit limit only after a commit that changed the item, so `context` read 8 file commits, not 5, and in a blobless clone failed on an old blob (axum 9d0c417f, fc420412: the history entries became `unavailable`) | `context_history_reads_five_file_commits` (`tests/source.rs`) | 4c298da | 756e6dd |
+| na-api-7 | The walk asked git's log for 8 commits of the file even when `context` reads 5, so for a file with 5 to 7 commits near the top it went down the whole repository's history (tokio first `context` 203 -> 290 ms, local; failed `latency.py --check` on Linux, runs 49205186491 and 49206113864) | `context_history_stops_after_five_file_commits` (`tests/source.rs`) | b33f208 | ad0a98b |
 | na-api-6 | `history` failed as a whole at the first blob a blobless clone lacks, losing the changes it had found | `history_stops_at_a_blob_the_partial_clone_lacks` (`tests/source.rs`) | 4c298da | 756e6dd |
 
 ### na-api-1
@@ -176,6 +177,20 @@ steps found and says why (`stopped` in text and JSON); `context` keeps those ste
 `bench/mcp/mutants.tsv` give the same `context` entries at 2000 tokens as e938e2c, except one
 history line that now says `moved from axum/src/serve/mod.rs` where e938e2c said `added`
 (local, `ctxcmp` of before and after binaries).
+
+### na-api-7
+
+```text
+cargo test --locked --test source context_history_stops_after
+thread 'context_history_stops_after_five_file_commits' panicked at tests/source.rs:1415:5:
+231 objects read for 6 file commits on top of 100
+```
+
+Each log request is now capped at the commits the walk may still read, so the walk never
+asks for a commit it will not look at. tokio 33148bd, `bench/mcp/latency.py --n 20`, warm
+store, local, before and after alternated 3 times (load 1.2 to 1.5): first `context` e938e2c
+202 to 204 ms, this branch 216 to 220 ms (290 ms before the fix); git objects read for the
+first 3 functions 565 / 13320 / 859 at e938e2c, 385 / 9262 / 628 now.
 
 ## Development iterations of api
 
