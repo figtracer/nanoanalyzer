@@ -118,7 +118,10 @@ pub fn walk(
     let mut read = 0;
     let mut n = 8;
     while out.steps.len() < limit && out.file_commits < file_commits {
-        let log = s.ix.source.path_log(&at.commit, &at.path, n)?;
+        // No more commits than the limit lets the walk read: a log of more goes on down the
+        // repository's history to find commits that are never read.
+        let want = n.min(read + file_commits - out.file_commits);
+        let log = s.ix.source.path_log(&at.commit, &at.path, want)?;
         if log.len() <= read {
             out.complete = true;
             break;
