@@ -373,18 +373,24 @@ impl Laid {
             }
             for (file, key, facts) in read {
                 let loaded = &mut self.loaded;
-                loaded.blob_of[file as usize] = loaded.by_blob.len() as u32;
-                loaded.by_blob.push(facts);
                 keys[file as usize] = key.clone();
                 match loaded.expanded.binary_search_by_key(&file, |e| e.file) {
-                    Ok(i) => loaded.expanded[i].key = key.clone(),
-                    Err(i) => loaded.expanded.insert(
-                        i,
-                        Expanded {
-                            file,
-                            key: key.clone(),
-                        },
-                    ),
+                    // The file's facts of the round before are its own: they go.
+                    Ok(i) => {
+                        loaded.by_blob[loaded.blob_of[file as usize] as usize] = facts;
+                        loaded.expanded[i].key = key.clone();
+                    }
+                    Err(i) => {
+                        loaded.blob_of[file as usize] = loaded.by_blob.len() as u32;
+                        loaded.by_blob.push(facts);
+                        loaded.expanded.insert(
+                            i,
+                            Expanded {
+                                file,
+                                key: key.clone(),
+                            },
+                        )
+                    }
                 }
             }
             self = self.loaded.lay();
