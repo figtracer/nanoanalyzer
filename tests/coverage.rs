@@ -331,12 +331,13 @@ fn a_test_that_ran_none_of_the_changed_functions_is_dropped() {
             "dropped  k$tests::calls_t: ran none of the changed functions",
         ]
     );
+    // A pick of one dropped test keeps only the tests under its name, so the filter does
+    // not grow with the dropped tests: one `-E` argument holds at most 128 KiB on Linux.
     assert!(
-        out.contains(
-            "(test(=tests::calls_t) | test(/^tests::calls_t::/)) & !(test(=tests::calls_t)))"
-        ),
+        out.contains("(kind(=lib) | kind(=proc-macro)) & test(/^tests::calls_t::/))"),
         "{out}"
     );
+    assert!(!out.contains("!(test(=tests::calls_t))"), "{out}");
     assert!(
         out.ends_with("  cargo test -p k --lib -- 'tests::calls_s'\n"),
         "{out}"
