@@ -3,8 +3,11 @@
 
 Each seed gives a small crate: modules, imports, structs, traits, impls (inherent, for a
 reference, for a box, blanket, for some arguments of a generic type, `Deref`, `Iterator`),
-macros, and calls (methods, paths, in closures, patterns, loops and macro arguments). Every function that a call can reach is
-`#[deprecated(note = "Dn")]`, so rustc names the function that it picked at each call. A
+macros, `macro_rules!` that declare functions, impls and modules (directly, through another
+macro, from a `#[macro_use]` module, or with `cfg` twins), and calls (methods, paths, in
+closures, patterns, loops and macro arguments). Every function that a call can reach is
+`#[deprecated(note = "Dn")]`, so rustc names the function that it picked at each call; a
+macro is given the note and the name, so the function is at its name in the call. A
 certain answer of `nanoanalyzer edges` (resolved, dispatch or external) that differs from it
 is wrong.
 
@@ -28,6 +31,10 @@ import tempfile
 METHODS = ["m", "go", "len", "into", "clone", "next", "count", "get"]
 SELVES = ["self", "&self", "&mut self"]
 FREE = ["f", "g", "h"]
+# Names that only `macro_rules!` declare: functions, methods and modules.
+MADE = ["p", "q", "r"]
+MADE_METHODS = ["mx", "my"]
+MADE_MODS = ["ma", "mb"]
 
 
 class Crate:
@@ -38,11 +45,21 @@ class Crate:
         self.lines = []
         self.ids = {}  # line of a deprecated fn -> its note
         self.impl_of = {}  # line of a trait impl's fn -> line of the trait's fn
+        self.named = {}  # line of a macro call -> the name of the fn that it declares
         self.n = 0
 
     def emit(self, text):
         self.lines.append(text)
         return len(self.lines)
+
+    def made(self, text, name):
+        """A call of a macro that declares the deprecated fn `name`, given its note: `{}` in
+        `text`. Other items that the call declares, as a module, are on the same line."""
+        self.n += 1
+        line = self.emit(text.format(f'"D{self.n}"'))
+        self.ids[line] = f"D{self.n}"
+        self.named[line] = name
+        return line
 
     def dep(self, text):
         """A deprecated fn on its own line."""
@@ -156,9 +173,51 @@ def generate(seed):
     c.beside = rng.choice(FREE)
     c.emit(f"macro_rules! beside {{ ($e:expr) => {{ fn {c.beside}() -> {r} {{ {ctor(r, structs)} }} "
            "let _ = $e; }; }")
+    rules(c, names, structs)
     for k in range(rng.randint(2, 4)):
         callers(c, k, names, traits, structs, mods)
     return c
+
+
+def rules(c, names, structs):
+    """`macro_rules!` that declare functions, impls and modules, and their calls."""
+    rng = c.rng
+    s = rng.choice(names)
+    defs = [
+        "macro_rules! mkfn { ($note:literal, $n:ident, $r:ident, $v:expr) => { "
+        "#[deprecated(note = $note)] pub fn $n() -> $r { $v } }; }",
+        "macro_rules! mkimpl { ($note:literal, $t:ty, $m:ident) => { impl $t { #[deprecated(note = $note)] "
+        "pub fn $m(&self) -> u8 { 0 } } }; }",
+        "macro_rules! mkmod { ($note:literal, $m:ident, $f:ident) => { pub mod $m { use super::*; "
+        "#[deprecated(note = $note)] pub fn $f() -> u8 { 0 } } }; }",
+        "macro_rules! fwd { ($($t:tt)*) => { mkfn! { $($t)* } }; }",
+    ]
+    where = rng.choice(["top", "top", "macro_use", "twins"])
+    if where == "macro_use":
+        c.emit("#[macro_use] mod defs {")
+        for d in defs:
+            c.emit("    " + d)
+        c.emit("}")
+    else:
+        for d in defs:
+            c.emit(d)
+    if where == "twins":
+        # Two `mkfn!` under two `cfg`s: rustc takes the one whose condition holds.
+        c.emit("#[cfg(any())] macro_rules! mkfn { ($note:literal, $n:ident, $r:ident, $v:expr) => { "
+               "pub fn other() {} }; }")
+    c.made_fns, c.made_methods, c.made_mods = [], [], {}
+    for f in rng.sample(MADE, rng.randint(1, len(MADE))):
+        r = rng.choice(names)
+        macro = rng.choice(["mkfn", "mkfn", "fwd"])
+        c.made(f"{macro}!({{}}, {f}, {r}, {ctor(r, structs)});", f)
+        c.made_fns.append(f)
+    for m in rng.sample(MADE_METHODS, rng.randint(0, len(MADE_METHODS))):
+        c.made(f"mkimpl!({{}}, {rng.choice(names)}, {m});", m)
+        c.made_methods.append(m)
+    for m in rng.sample(MADE_MODS, rng.randint(0, len(MADE_MODS))):
+        f = rng.choice(FREE)
+        c.made(f"mkmod!({{}}, {m}, {f});", f)
+        c.made_mods[m] = f
 
 
 def callers(c, k, names, traits, structs, mods):
@@ -176,7 +235,8 @@ def callers(c, k, names, traits, structs, mods):
     bound = " + ".join(rng.sample(list(traits), rng.randint(1, len(traits))))
     c.emit(f"pub fn c{k}<X: {bound}>(a: {s[0]}, b: &{s[1]}, mut c: &mut {s[2]}, d: Box<{s[3]}>, "
            f"o: Option<{s[4]}>, v: Vec<{s[0]}>, x: X) {{")
-    recvs = ["a", "b", "c", "d", "x", "(&a)", "(&&a)", "*b", "*d", "o.unwrap()", "v[0]", "&v[0]",
+    made = [f"{f}()" for f in c.made_fns] + [f"{m}::{f}()" for m, f in c.made_mods.items()]
+    recvs = made + ["a", "b", "c", "d", "x", "(&a)", "(&&a)", "*b", "*d", "o.unwrap()", "v[0]", "&v[0]",
              f"{rng.choice(names)}::new()", "Box::new(a)", f"{rng.choice(FREE)}()",
              f"{m}::{rng.choice(c.free[m])}()", "a.0", "b.0", "d.0", "(&mut a)", "W(a)", "W(&a)",
              f"W({rng.choice(names)}::new())"]
@@ -190,7 +250,7 @@ def callers(c, k, names, traits, structs, mods):
     besides = False
     for _ in range(rng.randint(8, 16)):
         r = rng.choice(recvs)
-        call = f"{r}.{rng.choice(METHODS)}()"
+        call = f"{r}.{rng.choice(METHODS + c.made_methods)}()"
         if rng.random() < 0.3:
             call += f".{rng.choice(METHODS)}()"
         stmt = f"{call};"
@@ -307,7 +367,7 @@ def case(args, seed):
         if na.returncode:
             return {"seed": seed, "valid": True, "error": na.stderr[-500:]}
         fn_lines = set(c.ids) | set(c.impl_of)
-        res = {"seed": seed, "valid": True, "sites": 0, "certain": 0, "wrong": []}
+        res = {"seed": seed, "valid": True, "sites": 0, "certain": 0, "made": 0, "wrong": []}
         seen = set()
         for row in na.stdout.splitlines():
             at, kind, name, outcome, place = (row.split("\t") + [""] * 5)[:5]
@@ -320,10 +380,11 @@ def case(args, seed):
             want = truth.get(key)
             if outcome in ("resolved", "dispatch"):
                 line = int(place.rsplit(":", 2)[1]) if place.startswith("src/lib.rs:") else 0
-                if line not in fn_lines:
+                if line not in fn_lines or c.named.get(line, name) != name:
                     continue
                 got = c.ids.get(c.impl_of.get(line, line))
                 res["certain"] += 1
+                res["made"] += line in c.named
                 if got != want:
                     res["wrong"].append({"at": at, "name": name, "na": f"{outcome} {got}", "rustc": want})
             elif outcome == "external":
@@ -351,7 +412,8 @@ def main():
     if args.out:
         os.makedirs(args.out, exist_ok=True)
     a, b = map(int, args.seeds.split(":"))
-    totals = {"cases": 0, "valid": 0, "sites": 0, "certain": 0, "wrong": 0, "na_errors": 0}
+    # made: certain answers that name a function a macro declares.
+    totals = {"cases": 0, "valid": 0, "sites": 0, "certain": 0, "made": 0, "wrong": 0, "na_errors": 0}
     why = {}
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
         for r in pool.map(lambda s: case(args, s), range(a, b)):
@@ -366,6 +428,7 @@ def main():
                 continue
             totals["sites"] += r["sites"]
             totals["certain"] += r["certain"]
+            totals["made"] += r["made"]
             totals["wrong"] += len(r["wrong"])
             for w in r["wrong"]:
                 print("WRONG", r["seed"], json.dumps(w), flush=True)
