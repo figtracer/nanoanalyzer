@@ -2803,12 +2803,20 @@ impl Cone {
         });
         picks.dedup_by(|b, a| (&a.package, &a.bin, &a.what) == (&b.package, &b.bin, &b.what));
         let mut kept: Vec<Found> = Vec::new();
+        // Where the kept picks of the package and binary of `p` start: only they can hide it.
+        let mut group = 0;
         for p in picks {
+            if kept
+                .get(group)
+                .is_some_and(|k| (&k.package, &k.bin) != (&p.package, &p.bin))
+            {
+                group = kept.len();
+            }
             let hidden = |k: &Found| {
                 covers(&k.package, &k.bin, &k.what, &p.package, &p.bin, &p.what)
                     && k.certain >= p.certain
             };
-            if !kept.iter().any(hidden) {
+            if !kept[group..].iter().any(hidden) {
                 kept.push(p);
             }
         }
