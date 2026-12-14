@@ -49,19 +49,30 @@ FN_NAME = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\(\)\.$")
 IMPORT = re.compile(r"^\s*(pub(\([^)]*\))?\s+)?use\s")
 
 
+def use_lines(text):
+    """The 1-based lines of `text` that a `use` item spans."""
+    out, inside = set(), False
+    for i, line in enumerate(text, 1):
+        inside = inside or bool(IMPORT.match(line))
+        if inside:
+            out.add(i)
+            inside = ";" not in line
+    return out
+
+
 def samples(truth, repo, n):
     """`(symbol, name, (path, line), truth sites)` of up to `n` functions."""
     refs = defaultdict(set)
     for (path, line, _), syms in truth.at.items():
         for s in syms:
             refs[s].add((path, line))
-    text = {}
+    imports = {}
 
     def imported(path, line):
-        if path not in text:
+        if path not in imports:
             with open(os.path.join(repo, path), encoding="utf-8", errors="replace") as f:
-                text[path] = f.read().split("\n")
-        return bool(IMPORT.match(text[path][line - 1]))
+                imports[path] = use_lines(f.read().split("\n"))
+        return line in imports[path]
 
     out = []
     for sym in sorted(truth.defined):
