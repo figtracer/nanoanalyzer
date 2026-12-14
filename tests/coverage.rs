@@ -255,7 +255,10 @@ impl Suite {
             });
         }
         git(self.repo.path(), &["add", "-A"]);
-        git(self.repo.path(), &["commit", "-q", "-m", "c"]);
+        git(
+            self.repo.path(),
+            &["commit", "-q", "--allow-empty", "-m", "c"],
+        );
     }
 
     fn run(&self, args: &[&str]) -> String {
@@ -520,4 +523,24 @@ fn a_report_of_other_content_is_not_stored() {
         out.contains("report lines past the end of the file: src/t.rs"),
         "{out}"
     );
+}
+
+#[test]
+fn a_body_that_calls_a_macro_that_may_implement_a_trait_is_not_ruled_out() {
+    // A macro in a body can declare an impl that all code sees: one of another crate, or one
+    // of the repository with `impl` in its tokens. The definition stays on line 2.
+    let local = "pub use t::*; macro_rules! imp { ($t:ident) => { impl Clone for $t { fn clone(&self) -> Self { $t } } }; }\n";
+    for (line, body) in [
+        ("pub use t::*;\n", "other::declare!(S);"),
+        (local, "imp!(S);"),
+    ] {
+        let s = Suite::new();
+        let lib = SUITE_LIB.replace("pub use t::*;\n", line);
+        s.commit(&[("src/lib.rs", &lib)]);
+        s.import_both("HEAD");
+        let changed = lib.replace("        1\n", &format!("        {body} 1\n"));
+        s.commit(&[("src/lib.rs", &changed)]);
+        let out = s.run(&["tests", "HEAD~1..HEAD", "--coverage", "HEAD~1"]);
+        assert!(!out.contains("dropped  "), "{body}: {out}");
+    }
 }
