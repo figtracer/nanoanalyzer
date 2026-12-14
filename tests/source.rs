@@ -1065,12 +1065,30 @@ fn damaged_outlines_are_listed_as_missing_once_per_command() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// `context` reads the old blobs of its file's history. In a blobless clone whose remote is
-/// gone, `git cat-file` dies trying to fetch one. The history says why it is missing, and the
-/// server's next call still answers.
+/// Two commits that change only the manifest: a blobless clone lacks the first manifest, and
+/// has every `.rs` blob.
+fn manifest_history(dir: &Path) {
+    git(dir, &["init", "-q", "-b", "main"]);
+    fs::create_dir(dir.join("src")).unwrap();
+    fs::write(
+        dir.join("src/lib.rs"),
+        "pub fn f() {}\npub fn g() { f() }\n",
+    )
+    .unwrap();
+    for edition in ["2018", "2021"] {
+        let manifest = format!("[package]\nname = \"k\"\nedition = \"{edition}\"\n");
+        fs::write(dir.join("Cargo.toml"), manifest).unwrap();
+        git(dir, &["add", "-A"]);
+        git(dir, &["commit", "-q", "-m", edition]);
+    }
+}
+
+/// In a blobless clone whose remote is gone, `git cat-file` dies trying to fetch the old
+/// manifest that `callers` at the old revision reads. That call fails; the server's next call
+/// answers.
 #[test]
-fn a_failed_fetch_in_a_context_does_not_end_the_mcp_session() {
-    let p = Partial::new();
+fn a_failed_fetch_does_not_end_the_mcp_session() {
+    let p = Partial::with(manifest_history);
     fs::rename(&p.remote, p.remote.with_extension("gone")).unwrap();
     let store = TempDir::new().unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_nanoanalyzer"))
@@ -1091,8 +1109,8 @@ fn a_failed_fetch_in_a_context_does_not_end_the_mcp_session() {
     let input = [
         "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"t\",\"version\":\"1\"}}}\n".to_string(),
         "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n".to_string(),
-        call(1, "context", "{\"target\":\"lib1.rs:1\"}"),
-        call(2, "context", "{\"target\":\"lib2.rs:1\"}"),
+        call(1, "callers", "{\"rev\":\"HEAD~1\",\"item\":\"f\"}"),
+        call(2, "context", "{\"target\":\"src/lib.rs:1\"}"),
     ]
     .concat();
     use std::io::Write;
@@ -1103,10 +1121,9 @@ fn a_failed_fetch_in_a_context_does_not_end_the_mcp_session() {
     let out = String::from_utf8(out.stdout).unwrap();
     let lines: Vec<&str> = out.lines().collect();
     assert_eq!(lines.len(), 3, "{out}");
-    assert!(lines[1].contains("## history"), "{}", lines[1]);
-    assert!(lines[1].contains("unavailable: "), "{}", lines[1]);
+    assert!(lines[1].contains("git cat-file exited"), "{}", lines[1]);
     assert!(!lines[2].contains("\"isError\":true"), "{}", lines[2]);
-    assert!(lines[2].contains("pub fn f4_2() {}"), "{}", lines[2]);
+    assert!(lines[2].contains("pub fn f() {}"), "{}", lines[2]);
 }
 
 /// The history of a `context` reads old blobs, which a blobless clone lacks. It must not fetch
