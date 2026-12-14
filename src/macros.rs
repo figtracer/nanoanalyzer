@@ -1,0 +1,681 @@
+//! Expands the calls of `macro_rules!` of the repository whose macro rustc's textual scope
+//! gives for certain, so that the items, modules, imports, impls and calls that they write are
+//! facts and API rows like written ones.
+//!
+//! A round has three steps. [`Laid::decide`] walks each crate in text order, as rustc's
+//! textual scope does: a `macro_rules!` is in scope after it in its module and the modules in
+//! it, a `#[macro_use]` module keeps its macros in scope after it, and a call takes the last
+//! one of its name. Then each file with calls to expand gets a new text with each call
+//! replaced by [`MacroRules::expand_code`], with [`Origins`] that give every token from the file
+//! its place there. Its facts and API surface are read from that text. The module tree is laid
+//! again, and the next round expands the calls that the expansions wrote.
+//!
+//! A call does not expand, and stays as before, where the macro is not certain (a module whose
+//! macros cannot be read, a `cfg` on the last of two definitions), where the expander declines,
+//! or where the expansion does not parse in place. Nor where a name in the call's tokens may
+//! meet a local of the macro: rustc keeps those apart (hygiene) and the text does not.
+//!
+//! The facts and surfaces of an expanded file are stored by a key of the file's blob and the
+//! calls that expanded in it, round by round. A warm run reads them; a run that misses one
+//! reads every text again.
+
+use std::io;
+
+use ra_ap_syntax::{
+    AstNode, SourceFile, SyntaxKind, SyntaxNode, TextRange,
+    ast::{self, HasName},
+};
+
+use crate::{
+    api::{self, Surface},
+    expand::{Code, MacroRules},
+    facts::{self, CFG, CallKind, Facts, Mark, MarkKind, NONE, Origins},
+    nesting::{MAX_NESTING, nesting},
+    outline::{EDITION, MacroUse, checked_text, line_starts, on_parse_stack},
+    resolve::Laid,
+    source::ObjectSource,
+    store::Space,
+    symtree::{Index, hex},
+};
+
+/// Rounds of expansion: calls that expansions write, nested this deep.
+const MAX_ROUNDS: u32 = 8;
+
+/// A call to expand: the file and [`Mark`] of the call, and of the `macro_rules!`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Decision {
+    pub file: u32,
+    pub call: u32,
+    pub def_file: u32,
+    pub def: u32,
+}
+
+/// A file whose calls were expanded, and the key of its facts and surface in the store.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Expanded {
+    pub file: u32,
+    pub key: String,
+}
+
+/// A `macro_rules!` in textual scope, or, with no `mark`, a module whose macros are not known
+/// (any name).
+#[derive(Clone, Copy, Debug)]
+struct Entry<'a> {
+    name: &'a str,
+    /// The file and scope where it is in scope; another file's are in scope everywhere in this
+    /// one.
+    file: u32,
+    scope: u32,
+    /// The definition: its file and mark.
+    def_file: u32,
+    mark: u32,
+    cfg: bool,
+}
+
+/// Whether `scope` is `outer` or inside it.
+fn within(facts: &Facts, mut scope: u32, outer: u32) -> bool {
+    loop {
+        if scope == outer {
+            return true;
+        }
+        match facts.scopes.get(scope as usize) {
+            Some(s) if s.parent != NONE => scope = s.parent,
+            _ => return false,
+        }
+    }
+}
+
+/// The walk of one crate in text order.
+struct Walk<'a> {
+    laid: &'a Laid,
+    krate: u32,
+    /// For each file walked, the calls that it decided.
+    out: Vec<(u32, Vec<Decision>)>,
+}
+
+impl<'a> Walk<'a> {
+    fn visible(&self, e: &Entry, file: u32, scope: u32) -> bool {
+        e.file != file || within(self.laid.loaded.facts(file), scope, e.scope)
+    }
+
+    /// Walks the file of `module` with `stack` in scope at its `mod` item. Returns the macros
+    /// that it leaves in scope at its end.
+    fn file(&mut self, module: u32, mut stack: Vec<Entry<'a>>) -> Vec<Entry<'a>> {
+        let laid = self.laid;
+        let file = laid.modules[module as usize].file;
+        let facts = laid.loaded.facts(file);
+        let first = stack.len();
+        let mut decided = Vec::new();
+        for (i, mark) in facts.marks.iter().enumerate() {
+            let i = i as u32;
+            match mark.kind {
+                MarkKind::Rules => {
+                    let d = &facts.defs[mark.item as usize];
+                    stack.push(Entry {
+                        name: facts.name(d.name),
+                        file,
+                        scope: mark.scope,
+                        def_file: file,
+                        mark: i,
+                        cfg: d.flags & CFG != 0,
+                    });
+                }
+                // The file's own `#![macro_use]`: its parent reads it.
+                MarkKind::Mod(_) if mark.item == NONE => {}
+                MarkKind::Mod(used) => {
+                    let d = &facts.defs[mark.item as usize];
+                    let cfg = d.flags & CFG != 0;
+                    if d.link != NONE {
+                        // The end of an inline module: its macros leave scope.
+                        let mut k = stack.len();
+                        while k > first
+                            && stack[k - 1].file == file
+                            && within(facts, stack[k - 1].scope, d.link)
+                        {
+                            k -= 1;
+                        }
+                        let inner: Vec<Entry> = stack.drain(k..).collect();
+                        let top = inner.into_iter().filter(|e| e.scope == d.link);
+                        promote(&mut stack, top, used, cfg, file, mark.scope);
+                        continue;
+                    }
+                    let child = laid.module_at(file, facts.module_of(mark.scope), self.krate);
+                    let child = child.and_then(|m| laid.child_of(m, file, mark.item));
+                    let Some(child) = child else {
+                        // A module that is not read may define any macro.
+                        let used = match used {
+                            MacroUse::No => MacroUse::No,
+                            _ => MacroUse::Maybe,
+                        };
+                        promote(&mut stack, std::iter::empty(), used, cfg, file, mark.scope);
+                        continue;
+                    };
+                    let view: Vec<Entry> = (stack.iter())
+                        .filter(|e| self.visible(e, file, mark.scope))
+                        .copied()
+                        .collect();
+                    let child_file = laid.modules[child as usize].file;
+                    let own =
+                        laid.loaded
+                            .facts(child_file)
+                            .marks
+                            .first()
+                            .and_then(|m| match m.kind {
+                                MarkKind::Mod(u) if m.item == NONE => Some(u),
+                                _ => None,
+                            });
+                    let left = self.file(child, view);
+                    let used = match (used, own) {
+                        (MacroUse::Yes, _) | (_, Some(MacroUse::Yes)) => MacroUse::Yes,
+                        (MacroUse::Maybe, _) | (_, Some(MacroUse::Maybe)) => MacroUse::Maybe,
+                        _ => MacroUse::No,
+                    };
+                    promote(&mut stack, left.into_iter(), used, cfg, file, mark.scope);
+                }
+                MarkKind::Call(_) => {
+                    if let Some((def_file, def)) = self.lookup(&stack, file, mark) {
+                        decided.push(Decision {
+                            file,
+                            call: i,
+                            def_file,
+                            def,
+                        });
+                    }
+                }
+            }
+        }
+        self.out.push((file, decided));
+        let left = stack.drain(first..);
+        left.filter(|e| e.file == file && e.scope == 0).collect()
+    }
+
+    /// The `macro_rules!` that a call names for certain: the last one of its name in scope,
+    /// unless a module with unknown macros comes after it, or it has a `cfg` and another one
+    /// is in scope before it.
+    fn lookup(&self, stack: &[Entry], file: u32, mark: &Mark) -> Option<(u32, u32)> {
+        let name = self.laid.loaded.facts(file).name(mark.item);
+        // rustc compares names in Unicode normal form C: two names that are not ASCII may be
+        // one.
+        let may_be =
+            |e: &Entry| e.mark == NONE || e.name == name || !(e.name.is_ascii() && name.is_ascii());
+        let mut found = stack
+            .iter()
+            .rev()
+            .filter(|e| self.visible(e, file, mark.scope) && may_be(e));
+        let last = found.next()?;
+        if last.mark == NONE || last.name != name || (last.cfg && found.next().is_some()) {
+            return None;
+        }
+        Some((last.def_file, last.mark))
+    }
+}
+
+/// Puts the macros that a module leaves in scope at its end into the scope of its `mod` item:
+/// all of them with `#[macro_use]`, unknown ones where an attribute may be `macro_use`.
+fn promote<'a>(
+    stack: &mut Vec<Entry<'a>>,
+    left: impl Iterator<Item = Entry<'a>>,
+    used: MacroUse,
+    cfg: bool,
+    file: u32,
+    scope: u32,
+) {
+    match used {
+        MacroUse::No => {}
+        MacroUse::Yes => stack.extend(left.map(|e| Entry {
+            file,
+            scope,
+            cfg: e.cfg || cfg,
+            ..e
+        })),
+        MacroUse::Maybe => stack.push(Entry {
+            name: "",
+            file,
+            scope,
+            def_file: NONE,
+            mark: NONE,
+            cfg,
+        }),
+    }
+}
+
+impl Laid {
+    /// The module of the crate `krate` at `(file, scope)`, if it is laid.
+    fn module_at(&self, file: u32, scope: u32, krate: u32) -> Option<u32> {
+        let place = |m: u32| {
+            let m = &self.modules[m as usize];
+            (m.file, m.scope, m.krate)
+        };
+        let i = self
+            .by_place
+            .binary_search_by(|&m| place(m).cmp(&(file, scope, krate)))
+            .ok()?;
+        Some(self.by_place[i])
+    }
+
+    /// The module that the `mod` item `def` of `file` declares in module `m`.
+    fn child_of(&self, m: u32, file: u32, def: u32) -> Option<u32> {
+        let decl = crate::resolve::DefId { file, def };
+        let i = (self.children)
+            .binary_search_by(|c| (c.0, c.1).cmp(&(m, decl)))
+            .ok()?;
+        Some(self.children[i].2)
+    }
+
+    /// The calls to expand, by file. A file that two crates walk with other answers expands
+    /// none.
+    fn decide(&self) -> Vec<Decision> {
+        let mut walked = Vec::new();
+        for krate in 0..self.roots.len() as u32 {
+            let root = self.roots[krate as usize];
+            if root == NONE || self.loaded.layout.crates[krate as usize].legacy {
+                continue;
+            }
+            let mut walk = Walk {
+                laid: self,
+                krate,
+                out: Vec::new(),
+            };
+            walk.file(root, Vec::new());
+            walked.extend(walk.out);
+        }
+        walked.sort();
+        let mut out = Vec::new();
+        for same in walked.chunk_by(|a, b| a.0 == b.0) {
+            if same.iter().all(|w| w.1 == same[0].1) {
+                out.extend_from_slice(&same[0].1);
+            }
+        }
+        out
+    }
+
+    /// Expands, round by round, the calls that [`Laid::decide`] gives, and lays the module
+    /// tree again after each round.
+    pub fn expand<S: ObjectSource>(self, ix: &mut Index<S>) -> io::Result<Laid> {
+        let base = (self.loaded.by_blob.len(), self.loaded.blob_of.clone());
+        match self.rounds(ix, None)? {
+            Ok(laid) => Ok(laid),
+            Err(mut laid) => {
+                // A record is missing: read every text.
+                laid.loaded.by_blob.truncate(base.0);
+                laid.loaded.blob_of = base.1;
+                laid.loaded.expanded.clear();
+                let texts = vec![None; laid.loaded.files.len()];
+                match laid.loaded.lay().rounds(ix, Some(texts))? {
+                    Ok(laid) | Err(laid) => Ok(laid),
+                }
+            }
+        }
+    }
+
+    /// The rounds of [`Laid::expand`]. Without `texts`, reads only stored records, and gives
+    /// `Err` at the first that is missing.
+    fn rounds<S: ObjectSource>(
+        mut self,
+        ix: &mut Index<S>,
+        mut texts: Option<Vec<Option<Text>>>,
+    ) -> io::Result<Result<Laid, Laid>> {
+        let mut keys: Vec<String> = self.loaded.files.iter().map(|f| f.blob.clone()).collect();
+        for _ in 0..MAX_ROUNDS {
+            let decided = self.decide();
+            if decided.is_empty() {
+                break;
+            }
+            let mut jobs: Vec<(u32, String, &[Decision])> = Vec::new();
+            for calls in decided.chunk_by(|a, b| a.file == b.file) {
+                let file = calls[0].file;
+                let mut h = blake3::Hasher::new();
+                h.update(b"nanoanalyzer macros 1\0");
+                h.update(keys[file as usize].as_bytes());
+                for d in calls {
+                    let facts = self.loaded.facts(file);
+                    let def = &self.loaded.facts(d.def_file).marks[d.def as usize];
+                    h.update(&facts.marks[d.call as usize].start.to_le_bytes());
+                    h.update(keys[d.def_file as usize].as_bytes());
+                    h.update(&def.start.to_le_bytes());
+                }
+                jobs.push((file, hex(h.finalize().as_bytes()), calls));
+            }
+            let mut read = Vec::with_capacity(jobs.len());
+            match texts.as_mut() {
+                None => {
+                    for (file, key, _) in &jobs {
+                        let facts = ix.store.get(Space::Facts, key)?;
+                        let facts = facts.map(|b| Facts::decode(&b)).transpose()?;
+                        match facts {
+                            Some(f) if ix.store.exists(Space::Api, key) => read.push((*file, f)),
+                            _ => return Ok(Err(self)),
+                        }
+                    }
+                }
+                Some(texts) => {
+                    let need: Vec<u32> = (jobs.iter())
+                        .flat_map(|(file, _, calls)| {
+                            std::iter::once(*file).chain(calls.iter().map(|d| d.def_file))
+                        })
+                        .collect();
+                    self.load(ix, texts, &need)?;
+                    let done = on_parse_stack(|| {
+                        (jobs.iter())
+                            .map(|(file, _, calls)| splice(&self, texts, *file, calls))
+                            .collect::<Vec<_>>()
+                    })?;
+                    for ((file, key, _), done) in jobs.iter().zip(done) {
+                        let Some((text, facts, surface)) = done else {
+                            continue;
+                        };
+                        ix.store.put(Space::Facts, key, &facts.encode())?;
+                        ix.store.put(Space::Api, key, &surface.encode())?;
+                        texts[*file as usize] = Some(text);
+                        read.push((*file, facts));
+                    }
+                }
+            }
+            for ((file, key, _), (_, facts)) in jobs.iter().zip(read) {
+                let loaded = &mut self.loaded;
+                loaded.blob_of[*file as usize] = loaded.by_blob.len() as u32;
+                loaded.by_blob.push(facts);
+                keys[*file as usize] = key.clone();
+                match loaded.expanded.binary_search_by_key(file, |e| e.file) {
+                    Ok(i) => loaded.expanded[i].key = key.clone(),
+                    Err(i) => loaded.expanded.insert(
+                        i,
+                        Expanded {
+                            file: *file,
+                            key: key.clone(),
+                        },
+                    ),
+                }
+            }
+            self = self.loaded.lay();
+        }
+        Ok(Ok(self))
+    }
+
+    /// Reads the texts of `files` that are not read yet.
+    fn load<S: ObjectSource>(
+        &self,
+        ix: &mut Index<S>,
+        texts: &mut [Option<Text>],
+        files: &[u32],
+    ) -> io::Result<()> {
+        let missing = |f: &&u32| texts[**f as usize].is_none();
+        let blobs: Vec<String> = (files.iter().filter(missing))
+            .map(|&f| self.loaded.files[f as usize].blob.clone())
+            .collect();
+        ix.prefetch_blobs(&blobs)?;
+        for &f in files {
+            if texts[f as usize].is_some() {
+                continue;
+            }
+            let bytes = ix.source.blob(&self.loaded.files[f as usize].blob)?;
+            // A file that cannot be parsed has no facts to expand in.
+            let Ok(text) = checked_text(&bytes) else {
+                continue;
+            };
+            texts[f as usize] = Some(Text {
+                lines: line_starts(&text),
+                text: text.into_owned(),
+                origins: None,
+            });
+        }
+        Ok(())
+    }
+}
+
+/// The text of a file as its facts were read: the file's own, or one with calls expanded.
+#[derive(Clone, Debug)]
+pub struct Text {
+    text: String,
+    origins: Option<Origins>,
+    /// The line starts of the file's own text.
+    lines: Vec<u32>,
+}
+
+/// The node of kind `kind` at exactly `range`.
+fn node_at(root: &SyntaxNode, start: u32, end: u32, kind: SyntaxKind) -> Option<SyntaxNode> {
+    let range = TextRange::new(start.into(), end.into());
+    if range.end() > root.text_range().end() {
+        return None;
+    }
+    let el = root.covering_element(range);
+    let node = el.as_node().cloned().or_else(|| el.parent())?;
+    node.ancestors()
+        .find(|n| n.kind() == kind && n.text_range() == range)
+}
+
+/// The text that replaces a call: its expansion, in parentheses in an expression. `origins`
+/// as in [`Code`], with offsets in `text`.
+struct Piece {
+    start: u32,
+    end: u32,
+    text: String,
+    origins: Vec<(u32, u32, u32)>,
+}
+
+impl Piece {
+    fn new(start: u32, end: u32, code: Code, kind: CallKind) -> Piece {
+        match kind {
+            CallKind::Expr => Piece {
+                start,
+                end,
+                text: format!("({})", code.text),
+                origins: (code.origins.iter())
+                    .map(|&(off, at, len)| (off + 1, at, len))
+                    .collect(),
+            },
+            CallKind::Items | CallKind::Stmt => Piece {
+                start,
+                end,
+                text: code.text,
+                origins: code.origins,
+            },
+        }
+    }
+}
+
+/// The text of `host` with each piece in place of its call, and the origins of its tokens.
+fn build(host: &Text, pieces: &[Piece]) -> Text {
+    let mut text = String::with_capacity(host.text.len());
+    let mut runs: Vec<(u32, u32, u32)> = Vec::new();
+    // The host's bytes `from..to`, put at the end of `text`.
+    let copy = |text: &mut String, runs: &mut Vec<(u32, u32, u32)>, from: u32, to: u32| {
+        let base = text.len() as u32;
+        match &host.origins {
+            None if from < to => runs.push((base, to - from, from)),
+            None => {}
+            Some(o) => {
+                let first = o.runs.partition_point(|r| r.0 + r.1 <= from);
+                for &(s, l, f) in o.runs[first..].iter().take_while(|r| r.0 < to) {
+                    let (a, b) = (s.max(from), (s + l).min(to));
+                    if a < b {
+                        runs.push((base + a - from, b - a, f + a - s));
+                    }
+                }
+            }
+        }
+        text.push_str(&host.text[from as usize..to as usize]);
+    };
+    let mut at = 0;
+    for p in pieces {
+        copy(&mut text, &mut runs, at, p.start);
+        let base = text.len() as u32;
+        for &(off, src, len) in &p.origins {
+            let from = match &host.origins {
+                None => Some(src),
+                Some(o) => o.map(src),
+            };
+            if let Some(from) = from {
+                runs.push((base + off, len, from));
+            }
+        }
+        text.push_str(&p.text);
+        at = p.end;
+    }
+    copy(&mut text, &mut runs, at, host.text.len() as u32);
+    Text {
+        text,
+        origins: Some(Origins { runs }),
+        lines: host.lines.clone(),
+    }
+}
+
+/// Where an offset of the host outside every piece is in the built text.
+fn moved(pieces: &[Piece], at: u32) -> u32 {
+    let grown: i64 = (pieces.iter().filter(|p| p.end <= at))
+        .map(|p| p.text.len() as i64 - i64::from(p.end - p.start))
+        .sum();
+    (i64::from(at) + grown) as u32
+}
+
+/// The parse errors of a text.
+fn errors(text: &str) -> usize {
+    SourceFile::parse(text, EDITION).errors().len()
+}
+
+/// Whether the text of an expansion parses where its call is, and keeps the names of its call
+/// apart from the locals of its transcriber. `None` if not.
+fn fits(code: &Code, kind: CallKind) -> Option<()> {
+    if nesting(&code.text).0 > MAX_NESTING {
+        return None;
+    }
+    let (head, tail) = match kind {
+        CallKind::Items => ("", ""),
+        CallKind::Stmt => ("fn f(){", "\n}"),
+        CallKind::Expr => ("fn f(){(", "\n);}"),
+    };
+    let text = format!("{head}{}{tail}", code.text);
+    let parse = SourceFile::parse(&text, EDITION);
+    if !parse.errors().is_empty() {
+        return None;
+    }
+    let from_call = |at: usize| {
+        let at = (at - head.len()) as u32;
+        let i = code.origins.partition_point(|o| o.0 <= at);
+        i > 0 && at < code.origins[i - 1].0 + code.origins[i - 1].2
+    };
+    let root = parse.tree().syntax().clone();
+    // The body of the function around a statement.
+    let body = root
+        .descendants()
+        .find(|n| n.kind() == SyntaxKind::STMT_LIST);
+    let mut locals = Vec::new();
+    let mut named = Vec::new();
+    for node in root.descendants() {
+        let at = usize::from(node.text_range().start());
+        match node.kind() {
+            SyntaxKind::IDENT_PAT => {
+                let Some(name) = ast::IdentPat::cast(node.clone()).and_then(|p| p.name()) else {
+                    continue;
+                };
+                let at = usize::from(name.syntax().text_range().start());
+                if at < head.len() || from_call(at) {
+                    continue;
+                }
+                // A local that a statement macro binds is in scope after the call, in rustc
+                // only for the transcriber.
+                let top = node
+                    .ancestors()
+                    .find(|a| a.kind() == SyntaxKind::LET_STMT)
+                    .and_then(|l| l.parent())
+                    .is_some_and(|p| Some(&p) == body.as_ref());
+                if top && kind == CallKind::Stmt {
+                    return None;
+                }
+                locals.push(name.text().to_string());
+            }
+            SyntaxKind::NAME_REF if at >= head.len() && from_call(at) => {
+                named.push(node.text().to_string());
+            }
+            _ => {}
+        }
+    }
+    locals.sort_unstable();
+    (!named.iter().any(|n| locals.binary_search(n).is_ok())).then_some(())
+}
+
+/// Expands the calls of `calls` in the text of `file`. Returns the new text, its facts and its
+/// surface; the calls that do not expand stay, and lose their marks.
+fn splice(
+    laid: &Laid,
+    texts: &[Option<Text>],
+    file: u32,
+    calls: &[Decision],
+) -> Option<(Text, Facts, Surface)> {
+    let host = texts[file as usize].as_ref()?;
+    let facts = laid.loaded.facts(file);
+    let root = SourceFile::parse(&host.text, EDITION)
+        .tree()
+        .syntax()
+        .clone();
+    // The rules of each macro, read once per definition.
+    let mut rules: Vec<((u32, u32), Option<MacroRules>)> = Vec::new();
+    let mut parsed: Vec<(u32, SyntaxNode)> = Vec::new();
+    // The calls that expand, in text order.
+    let mut done: Vec<Piece> = Vec::new();
+    let mut failed: Vec<u32> = Vec::new();
+    for d in calls {
+        let mark = &facts.marks[d.call as usize];
+        let MarkKind::Call(kind) = mark.kind else {
+            continue;
+        };
+        if done.last().is_some_and(|l| mark.start < l.end) {
+            // Inside the arguments of a call that expands: the next round sees it again.
+            continue;
+        }
+        let key = (d.def_file, d.def);
+        let i = match rules.iter().position(|r| r.0 == key) {
+            Some(i) => i,
+            None => {
+                let def_root = match parsed.iter().find(|p| p.0 == d.def_file) {
+                    Some(p) => p.1.clone(),
+                    None => {
+                        let text = &texts[d.def_file as usize].as_ref()?.text;
+                        let r = SourceFile::parse(text, EDITION).tree().syntax().clone();
+                        parsed.push((d.def_file, r.clone()));
+                        r
+                    }
+                };
+                let m = &laid.loaded.facts(d.def_file).marks[d.def as usize];
+                let read = node_at(&def_root, m.start, m.end, SyntaxKind::MACRO_RULES)
+                    .and_then(ast::MacroRules::cast)
+                    .and_then(|r| r.token_tree())
+                    .and_then(|t| MacroRules::parse(t.syntax()));
+                rules.push((key, read));
+                rules.len() - 1
+            }
+        };
+        let call = node_at(&root, mark.start, mark.end, SyntaxKind::MACRO_CALL)
+            .and_then(ast::MacroCall::cast);
+        let code = (rules[i].1.as_ref())
+            .zip(call.and_then(|c| c.token_tree()))
+            .and_then(|(r, args)| r.expand_code(args.syntax()))
+            .filter(|code| fits(code, kind).is_some());
+        match code {
+            Some(code) => done.push(Piece::new(mark.start, mark.end, code, kind)),
+            None => failed.push(mark.start),
+        }
+    }
+    // A call that breaks the parse of the file does not expand.
+    let before = errors(&host.text);
+    if !done.is_empty() && errors(&build(host, &done).text) > before {
+        let mut kept: Vec<Piece> = Vec::new();
+        for p in done {
+            kept.push(p);
+            if errors(&build(host, &kept).text) > before {
+                failed.push(kept.pop().expect("pushed").start);
+            }
+        }
+        done = kept;
+    }
+    let out = build(host, &done);
+    let origins = out.origins.as_ref().expect("built");
+    let mut new = facts::parse_expanded(&out.text, origins, &out.lines).ok()?;
+    let surface = api::parse_expanded(&out.text, origins, &out.lines).ok()?;
+    // The calls that did not expand are not tried again: their marks go.
+    let mut gone: Vec<u32> = failed.iter().map(|&at| moved(&done, at)).collect();
+    gone.sort_unstable();
+    new.marks
+        .retain(|m| !(matches!(m.kind, MarkKind::Call(_)) && gone.binary_search(&m.start).is_ok()));
+    Some((out, new, surface))
+}

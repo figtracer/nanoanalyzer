@@ -540,8 +540,23 @@ fn an_argument_that_a_macro_writes_in_place_is_code() {
     assert_eq!(calls(&w, "go"), vec!["k::A::go"; 3]);
     assert_eq!(calls(&w, "free"), vec!["k::free"; 2]);
     assert_eq!(calls(&w, "me"), vec!["k::A::me"; 3]);
-    // Not written, not in place, not for certain an expression, or two macros of the name.
-    assert_eq!(calls(&w, "b"), vec!["unknown: macro arguments"; 9]);
+    // Expanded where the expansion is certain: `held!`, `rules!`, `tokens!` and the outer
+    // `two!` (the one of `inner` is not in scope) call `A::b`; `moved!` puts it where `x` is
+    // not; `dropped!` drops it. `text!` gives it to `stringify!`, and `nowhere!` and the
+    // `same!` that matches no rule are not expanded.
+    assert_eq!(
+        calls(&w, "b"),
+        [
+            "unknown: macro arguments",
+            "k::A::b",
+            "unknown: method call",
+            "k::A::b",
+            "k::A::b",
+            "k::A::b",
+            "unknown: macro arguments",
+            "unknown: macro arguments"
+        ]
+    );
 }
 
 #[test]
@@ -1055,8 +1070,8 @@ fn a_method_that_a_macro_may_declare_is_not_external() {
     );
     assert_eq!(calls(&w, "lines"), ["unknown: method call"]);
     assert_eq!(calls(&w, "len"), ["external"]);
-    // `P` may have `go` from the macro's impl: it is not taken from `A`.
-    assert_eq!(calls(&w, "go"), ["unknown: method call"]);
+    // `any!` gives its impl back in place: `P` has `go`.
+    assert_eq!(calls(&w, "go"), ["k::P::go"]);
     assert_eq!(calls(&w, "me"), ["k::A::me"]);
 }
 
@@ -1527,13 +1542,8 @@ fn a_macro_statement_may_bind_the_names_that_it_is_given() {
          macro_rules! rebind { ($n:ident) => { let $n = B { a: A }; } }\n\
          fn f() { mk!(free); free(); let x = A; rebind!(x); x.go(); let y = A; y.go(); }\n",
     );
-    assert_eq!(
-        calls(&w, "free"),
-        [
-            "unknown: macro arguments",
-            "unknown: generic parameter or local"
-        ]
-    );
+    // `mk!(free)` binds `free`: no call.
+    assert_eq!(calls(&w, "free"), ["unknown: generic parameter or local"]);
     assert_eq!(calls(&w, "go"), ["unknown: method call", "k::A::go"]);
 }
 
@@ -1547,9 +1557,10 @@ fn an_item_of_a_macro_statement_is_in_the_block_of_the_call() {
          macro_rules! twice { ($x:expr) => { fn other() -> A { A } fn made2() -> A { $x } }; }\n\
          fn f() { beside!(free()); }\nat_top!(free());\ntwice!(free());\n",
     );
+    // The `fn free` that the macro writes has no place in the file.
     assert_eq!(
         calls(&w, "free"),
-        ["unknown: macro arguments", "k::free", "k::free"]
+        ["unknown: item written by a macro", "k::free", "k::free"]
     );
 }
 
@@ -1561,7 +1572,10 @@ fn a_macro_of_the_repository_named_like_a_standard_one_is_not_read_as_it() {
         "macro_rules! assert { ($x:expr) => { { fn free() -> A { A } $x } }; }\n\
          fn f() { assert!(free()); println!(\"{:?}\", free()); }\n",
     );
-    assert_eq!(calls(&w, "free"), ["unknown: macro arguments", "k::free"]);
+    assert_eq!(
+        calls(&w, "free"),
+        ["unknown: item written by a macro", "k::free"]
+    );
 }
 
 #[test]
@@ -1629,8 +1643,8 @@ fn an_item_of_a_macro_statement_is_in_the_whole_block() {
     assert_eq!(
         calls(&w, "lone"),
         [
-            "unknown: macro in scope",
-            "unknown: macro in scope",
+            "unknown: item written by a macro",
+            "unknown: item written by a macro",
             "k::m::lone",
             "k::m::lone"
         ]
@@ -1671,7 +1685,10 @@ fn a_macro_statement_with_attributes_is_one_of_the_block() {
          mod m { pub fn lone() {} }\nuse m::lone;\n\
          fn f() { lone(); #[cfg(all())] mk!(); }\n",
     );
-    assert_eq!(calls(&w, "lone"), ["unknown: macro in scope", "k::m::lone"]);
+    assert_eq!(
+        calls(&w, "lone"),
+        ["unknown: item written by a macro", "k::m::lone"]
+    );
 }
 
 #[test]

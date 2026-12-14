@@ -18,6 +18,7 @@ pub mod history;
 pub mod impact;
 pub mod json;
 pub mod layout;
+pub mod macros;
 pub mod marks;
 pub mod mcp;
 pub mod nesting;
@@ -33,4 +34,4 @@ pub mod worker;
 /// Version of the derived data. Bump it when the outline or node encoding, the token hashing
 /// rules, the parser, or the parse edition changes; the store keys include it, so old entries
 /// stop matching.
-pub const INDEX_VERSION: &str = "37-ra_ap_syntax-0.0.370-e2021";
+pub const INDEX_VERSION: &str = "38-ra_ap_syntax-0.0.370-e2021";

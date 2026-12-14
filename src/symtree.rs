@@ -475,6 +475,25 @@ impl<S: ObjectSource> Index<S> {
     }
 
     /// [`Index::prefetch_outlines`], for the records of `space`.
+    /// Makes `blobs` local in a partial clone, in one fetch, before they are read.
+    pub fn prefetch_blobs(&mut self, blobs: &[ObjectId]) -> io::Result<()> {
+        if !self.source.partial() || self.roots.is_empty() {
+            return Ok(());
+        }
+        let mut want: Vec<ObjectId> = (blobs.iter())
+            .filter(|b| !self.prefetched.contains(*b))
+            .cloned()
+            .collect();
+        want.sort_unstable();
+        want.dedup();
+        if want.is_empty() {
+            return Ok(());
+        }
+        self.source.prefetch(&self.roots, &want)?;
+        self.prefetched.extend(want);
+        Ok(())
+    }
+
     fn prefetch_records(&mut self, space: Space, blobs: &[ObjectId]) -> io::Result<()> {
         if !self.source.partial() || self.roots.is_empty() {
             return Ok(());
