@@ -10,6 +10,7 @@ pub mod cli;
 pub mod codec;
 pub mod commitgraph;
 pub mod context;
+pub mod coverage;
 pub mod edges;
 pub mod expand;
 pub mod facts;

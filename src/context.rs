@@ -209,6 +209,7 @@ pub enum Section {
     Types,
     Callers,
     Tests,
+    Coverage,
     History,
     PossibleCallers,
     PossibleTests,
@@ -223,6 +224,7 @@ impl Section {
             Section::Types => "types",
             Section::Callers => "callers",
             Section::Tests => "tests",
+            Section::Coverage => "coverage",
             Section::History => "history",
             Section::PossibleCallees => "possible callees",
             Section::PossibleCallers => "possible callers",
@@ -432,6 +434,28 @@ impl Found {
         }
         s.loads.give_back(selection);
         for f in &self.focus {
+            if let Some(it) = &f.item
+                && let Some(items) = crate::coverage::of_blob(s, &f.blob, &f.path)?
+                && let Some((_, c)) = items.iter().find(|(i, _)| i == it)
+            {
+                let tests = match c.tests.is_empty() {
+                    true => String::new(),
+                    false => format!("; run by {}", c.tests.join(", ")),
+                };
+                entries.push(Entry {
+                    section: Section::Coverage,
+                    distance: 1,
+                    item: it.qualified_name(),
+                    path: f.path.clone(),
+                    line: it.line,
+                    text: format!(
+                        "{} of {} instrumented lines run{tests}",
+                        c.covered, c.instrumented
+                    ),
+                    short: None,
+                    sure: false,
+                });
+            }
             if let Some(it) = &f.item
                 && let Err(e) = history(s, &self.rev, &f.path, it, &mut entries)
             {

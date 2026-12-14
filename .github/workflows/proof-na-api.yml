@@ -162,3 +162,28 @@ jobs:
           uptime
           python3 bench/api/score.py --rel "$RUNNER_TEMP/rel" --check -q
           uptime
+
+  coverage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal -c llvm-tools-preview && rustup default stable && cargo build --release --locked
+      - run: cargo install cargo-llvm-cov --locked --version 0.6.14 && cargo llvm-cov --version
+      - name: coverage of ripgrep, the whole suite and ten tests one by one
+        run: |
+          git clone --quiet https://github.com/BurntSushi/ripgrep "$RUNNER_TEMP/rg"
+          cd "$RUNNER_TEMP/rg" && git checkout --quiet 3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f
+          cargo llvm-cov --workspace --lcov --output-path "$RUNNER_TEMP/rg.lcov"
+          cargo llvm-cov report --json --output-path "$RUNNER_TEMP/rg.json"
+          mkdir -p "$RUNNER_TEMP/per-test"
+          for t in $(cargo test -p grep-searcher --lib -- --list 2>/dev/null | grep ': test$' | sed 's/: test$//' | head -10); do
+            cargo llvm-cov clean --workspace
+            cargo llvm-cov --no-report -p grep-searcher --lib -- --exact "$t" > /dev/null
+            cargo llvm-cov report --lcov --output-path "$RUNNER_TEMP/per-test/grep_searcher\$$t.info"
+          done
+          ls "$RUNNER_TEMP/per-test" | wc -l
+      - name: item coverage against line coverage
+        run: |
+          python3 bench/coverage/check.py --repo "$RUNNER_TEMP/rg" --lcov "$RUNNER_TEMP/rg.lcov" --json "$RUNNER_TEMP/rg.json" --per-test "$RUNNER_TEMP/per-test" --name ripgrep --update
+          cat bench/coverage/baseline.json

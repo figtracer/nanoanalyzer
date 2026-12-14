@@ -10,7 +10,7 @@ use std::{
 };
 
 use crate::{
-    api, budget, context,
+    api, budget, context, coverage,
     edges::{self, At, Occurrence, Refs},
     history,
     impact::{self, Level, Selection, Side, What},
@@ -57,6 +57,11 @@ commands:
   history <rev> <target>              the commits that changed an item, newest first: its
                                       signature, body or attributes, a rename, a move, its
                                       addition; a target as for context, but no range
+  coverage import <rev> <report>... [--test <name>]
+                                      store lcov or llvm-cov JSON line coverage of the
+                                      files at <rev>, by blob; as one test's with --test
+  coverage <rev> <path>               the coverage of each item of a file: lines run of
+                                      those instrumented, and the tests that ran it
   mcp                                 serve the commands as MCP tools over stdio
 
 An <item> is a name or the end of a path: `run`, `Type::new`, `krate::module::run`.
@@ -64,7 +69,7 @@ A context <target> is an item, <path>:<line>, or <from>..<to> for the items a ra
 impact and tests take `<from> <to>` too; with `<from>` alone they compare it with the working
 tree, and `<a>...<b>` starts at the merge base.
 --format json prints one JSON object for index, defs, refs, callers, callees, item-diff,
-swarm, impact, tests, api, context and history.
+swarm, impact, tests, api, context, history and coverage.
 --budget N cuts text output to N tokens (4 bytes each) at a line, and says what it cut.
 The store is $NANOANALYZER_STORE, else ~/.nanoanalyzer/store.";
 
@@ -152,6 +157,15 @@ pub enum Command {
         rev: OsString,
         target: String,
     },
+    CoverageImport {
+        rev: OsString,
+        reports: Vec<String>,
+        test: Option<String>,
+    },
+    Coverage {
+        rev: OsString,
+        path: String,
+    },
 }
 
 impl Command {
@@ -173,6 +187,7 @@ impl Command {
             Command::Api { .. } => "api",
             Command::Context { .. } => "context",
             Command::History { .. } => "history",
+            Command::CoverageImport { .. } | Command::Coverage { .. } => "coverage",
         }
     }
 
@@ -236,6 +251,7 @@ pub fn parse(mut args: Vec<OsString>) -> io::Result<Parsed> {
     let mut at = None;
     let mut resolved = false;
     let mut ref_patterns = Vec::new();
+    let mut test = None;
     // Each positional argument as text, and as given, for revisions.
     let mut rest = Vec::new();
     let mut raw = Vec::new();
@@ -274,6 +290,7 @@ pub fn parse(mut args: Vec<OsString>) -> io::Result<Parsed> {
                 at = Some(value().ok_or_else(|| usage_err("--at needs <path>:<line>[:<col>]"))?)
             }
             "--resolved" => resolved = true,
+            "--test" => test = Some(value().ok_or_else(|| usage_err("--test needs a name"))?),
             "--refs" => {
                 ref_patterns.push(value().ok_or_else(|| usage_err("--refs needs a pattern"))?)
             }
@@ -341,6 +358,15 @@ pub fn parse(mut args: Vec<OsString>) -> io::Result<Parsed> {
         ("context", 2) => Command::Context {
             rev: rev(),
             target: args[1].clone(),
+        },
+        ("coverage", 3..) if args[0] == "import" => Command::CoverageImport {
+            rev: raw[2].clone(),
+            reports: args[2..].to_vec(),
+            test: test.take(),
+        },
+        ("coverage", 2) => Command::Coverage {
+            rev: rev(),
+            path: args[1].clone(),
         },
         ("history", 2)
             if !matches!(context::Target::parse(&args[1]), context::Target::Range(..)) =>
@@ -512,6 +538,7 @@ impl Session {
             }
             Command::Impact { range } | Command::Tests { range } => {
                 let (from, to, range) = self.range(range)?;
+                let trees = (range.from.clone(), range.to.clone());
                 let selection = range
                     .load_with(&mut self.ix, |ix, tree| self.loads.take_side(ix, tree))?
                     .scope()
@@ -529,8 +556,13 @@ impl Session {
                     (_, false) => write_tests_text(out, &from, to, &selection)?,
                     (_, true) => write_tests_json(out, &from, to, &selection, ix)?,
                 }
+
                 if stats {
                     eprintln!("{}", impact_stats(&selection, ix, false));
+                }
+                if let (Command::Tests { .. }, false) = (&req.command, json) {
+                    let changed = coverage::of_range(self, &trees.0, &trees.1)?;
+                    coverage::write_changed_text(out, &changed)?;
                 }
                 self.loads.give_back(selection);
                 return Ok(None);
@@ -565,7 +597,9 @@ impl Session {
             | Command::Callees { rev, .. }
             | Command::Edges { rev }
             | Command::Context { rev, .. }
-            | Command::History { rev, .. } => ix.source.resolve_tree(rev)?,
+            | Command::History { rev, .. }
+            | Command::CoverageImport { rev, .. }
+            | Command::Coverage { rev, .. } => ix.source.resolve_tree(rev)?,
             Command::ItemDiff { from, .. } => ix.source.resolve_tree(from)?,
         };
         let edge = match &req.command {
@@ -591,6 +625,65 @@ impl Session {
             if stats {
                 let f = self.ix.fact_stats;
                 eprintln!("facts: parsed {}, reused {}", f.parsed, f.reused);
+            }
+            return Ok(None);
+        }
+        if let Command::CoverageImport { rev, reports, test } = &req.command {
+            let mut texts = Vec::new();
+            for r in reports {
+                let t = std::fs::read_to_string(r)
+                    .map_err(|e| io::Error::new(e.kind(), format!("{r}: {e}")))?;
+                texts.push(t);
+            }
+            let done = coverage::import(self, &tree, &texts, test.as_deref())?;
+            let mut blobs: Vec<&str> = done.files.iter().map(|f| f.2.as_str()).collect();
+            blobs.sort_unstable();
+            blobs.dedup();
+            let unmapped: Vec<String> = done.unmapped.iter().map(|u| js(u)).collect();
+            match json {
+                true => writeln!(
+                    out,
+                    "{{\"version\":{JSON_VERSION},\"command\":\"coverage import\",\"rev\":{},\"files\":{},\"blobs\":{},\"unmapped\":[{}]}}",
+                    js(&text(rev)),
+                    done.files.len(),
+                    blobs.len(),
+                    unmapped.join(",")
+                )?,
+                false => {
+                    let what = test
+                        .as_ref()
+                        .map_or(String::new(), |t| format!(" as test {t}"));
+                    writeln!(
+                        out,
+                        "imported {} files ({} blobs) at {}{what}",
+                        done.files.len(),
+                        blobs.len(),
+                        text(rev)
+                    )?;
+                    for u in &done.unmapped {
+                        writeln!(out, "  not in the tree: {u}")?;
+                    }
+                }
+            }
+            return Ok(None);
+        }
+        if let Command::Coverage { rev, path } = &req.command {
+            let found = coverage::of_file(self, &tree, path)?;
+            match json {
+                true => {
+                    let blob_text = match &found {
+                        Some((blob, _)) => Some(self.ix.blob(blob)?),
+                        None => None,
+                    };
+                    coverage::write_report_json(
+                        out,
+                        &text(rev),
+                        path,
+                        &found,
+                        blob_text.as_deref(),
+                    )?
+                }
+                false => coverage::write_report_text(out, &text(rev), path, &found)?,
             }
             return Ok(None);
         }

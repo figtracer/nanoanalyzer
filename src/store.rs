@@ -26,6 +26,8 @@ pub enum Space {
     Marks,
     /// Public API surface for `api`, keyed by blob id.
     Api,
+    /// Line coverage that `coverage import` stored, keyed by blob id.
+    Coverage,
 }
 
 impl Space {
@@ -37,6 +39,7 @@ impl Space {
             Space::Facts => "facts",
             Space::Marks => "marks",
             Space::Api => "api",
+            Space::Coverage => "coverage",
         }
     }
 }
