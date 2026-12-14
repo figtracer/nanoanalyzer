@@ -1117,19 +1117,22 @@ struct Expanding {
     in_crate: bool,
 }
 
-/// The uses of a name, in the order that the walk takes them.
+/// The uses of a name, in the order that the walk takes them: ranges of the arenas of
+/// [`Tables`]. A use is named by its index from `occs`.
 struct Uses {
-    occs: Vec<Occ>,
-    /// Indices into occs of the exact uses, by target unit and then index.
-    exact: Vec<u32>,
-    /// Indices into occs of the uses with no exact answer, in order.
-    wild: Vec<u32>,
-    /// The runs of `wild` whose units are in one file, in order.
-    runs: Vec<Run>,
-    /// `(class of a file, index into [`Tables::seen`])`: the runs whose uses can be uses of a
+    /// The start of the name's uses in [`Tables::occ`].
+    occs: u32,
+    /// The range of [`Tables::exact`]: the exact uses, by target unit and then index.
+    exact: (u32, u32),
+    /// The range of [`Tables::wild`]: the uses with no exact answer, in order.
+    wild: (u32, u32),
+    /// The range of [`Tables::runs`]: the runs of `wild` whose units are in one file, in
+    /// order.
+    runs: (u32, u32),
+    /// `(class of a file, range of [`Tables::seen`])`: the runs whose uses can be uses of a
     /// unit of a file of the class ([`Side::file_class`]), for the classes that walks asked,
     /// sorted.
-    seen_by: Vec<(u32, u32)>,
+    seen_by: Vec<(u32, (u32, u32))>,
 }
 
 /// What expanding a unit asks of the uses of one spelling of its names.
@@ -1139,17 +1142,17 @@ struct Ask {
     uses: u32,
     /// The spelling is of the unit's own name, not one that the unit may declare.
     own: bool,
-    /// The range of [`Uses::exact`] whose target is the unit.
+    /// The range of [`Tables::exact`] whose target is the unit.
     exact: (u32, u32),
-    /// The index into [`Tables::seen`] of the runs that can name the unit.
-    seen: u32,
+    /// The range of [`Tables::seen`] of the runs that can name the unit.
+    seen: (u32, u32),
 }
 
 /// Uses with no exact answer whose units are in one file.
 #[derive(Clone, Copy)]
 struct Run {
     file: u32,
-    /// The range of [`Uses::wild`].
+    /// The range of [`Uses::wild`], from its start.
     start: u32,
     end: u32,
     /// A unit of the run is an exported macro, which expands in the crates that call it: a
@@ -1175,24 +1178,27 @@ fn target_unit(o: &Occ) -> u32 {
     }
 }
 
-impl Uses {
-    fn new(side: &Side, occs: Vec<Occ>) -> Uses {
-        let (mut exact, mut wild, mut runs) = (Vec::new(), Vec::new(), Vec::<Run>::new());
-        for (i, o) in occs.iter().enumerate() {
+impl Tables {
+    /// Appends the uses `list` of a name to the arenas.
+    fn push_uses(&mut self, side: &Side, list: &[Occ]) -> Uses {
+        let base = self.occ.len() as u32;
+        self.occ.extend_from_slice(list);
+        let (exact, wild, runs) = (self.exact.len(), self.wild.len(), self.runs.len());
+        for (i, o) in list.iter().enumerate() {
             if let Target::Unit(_) = o.target {
-                exact.push(i as u32);
+                self.exact.push(i as u32);
                 continue;
             }
             let file = side.place(o.pred).0;
             let anywhere = side.unit(o.pred).flags & marks::EXPORTED_MACRO != 0;
-            let at = wild.len() as u32;
-            wild.push(i as u32);
-            match runs.last_mut() {
+            let at = (self.wild.len() - wild) as u32;
+            self.wild.push(i as u32);
+            match self.runs[runs..].last_mut() {
                 Some(r) if r.file == file => {
                     r.end = at + 1;
                     r.anywhere |= anywhere;
                 }
-                _ => runs.push(Run {
+                _ => self.runs.push(Run {
                     file,
                     start: at,
                     end: at + 1,
@@ -1200,29 +1206,33 @@ impl Uses {
                 }),
             }
         }
-        exact.sort_unstable_by_key(|&i| (target_unit(&occs[i as usize]), i));
+        self.exact[exact..].sort_unstable_by_key(|&i| (target_unit(&list[i as usize]), i));
+        let range = |from: usize, to: usize| (from as u32, to as u32);
         Uses {
-            occs,
-            exact,
-            wild,
-            runs,
+            occs: base,
+            exact: range(exact, self.exact.len()),
+            wild: range(wild, self.wild.len()),
+            runs: range(runs, self.runs.len()),
             seen_by: Vec::new(),
         }
     }
 
-    /// The index into `seen` of the runs whose uses can be uses of a unit of `file`.
-    fn seen_by(&mut self, side: &Side, file: u32, seen: &mut Vec<Vec<u32>>) -> u32 {
+    /// The range of `seen` of the runs of the uses `i` that can be uses of a unit of `file`.
+    fn seen_by(&mut self, side: &Side, i: usize, file: u32) -> (u32, u32) {
         let class = side.file_class[file as usize];
-        let j = self.seen_by.partition_point(|s| s.0 < class);
-        if let Some(s) = self.seen_by.get(j).filter(|s| s.0 == class) {
+        let uses = &self.uses[i];
+        let j = uses.seen_by.partition_point(|s| s.0 < class);
+        if let Some(s) = uses.seen_by.get(j).filter(|s| s.0 == class) {
             return s.1;
         }
-        let runs = self.runs.iter().enumerate();
+        let from = self.seen.len();
+        let runs = self.runs[uses.runs.0 as usize..uses.runs.1 as usize].iter();
+        let runs = runs.enumerate();
         let runs = runs.filter(|(_, r)| r.anywhere || side.can_name(r.file, file));
-        seen.push(runs.map(|(i, _)| i as u32).collect());
-        let k = seen.len() as u32 - 1;
-        self.seen_by.insert(j, (class, k));
-        k
+        self.seen.extend(runs.map(|(i, _)| i as u32));
+        let range = (from as u32, self.seen.len() as u32);
+        self.uses[i].seen_by.insert(j, (class, range));
+        range
     }
 }
 
@@ -1232,13 +1242,19 @@ impl Uses {
 struct Tables {
     /// For each file that was asked, `(offset, site, segment)` of each site segment, sorted.
     site_at: Vec<Option<Vec<(u32, u32, u32)>>>,
-    /// For each file that was asked, its tokens by offset.
-    by_at: Vec<Option<Vec<marks::Tok>>>,
+    /// For each file that was asked, the indices of its tokens by offset.
+    by_at: Vec<Option<Vec<u32>>>,
     /// `(hash of a name, index into uses)` of each name that was asked, sorted.
     occs: Vec<(u64, u32)>,
     uses: Vec<Uses>,
-    /// Lists of runs of [`Uses::runs`]: those that can name a class of files.
-    seen: Vec<Vec<u32>>,
+    /// The arenas of [`Uses`]: the uses of each name, then of each name the indices of its
+    /// exact uses, of its other uses, and its runs of those.
+    occ: Vec<Occ>,
+    exact: Vec<u32>,
+    wild: Vec<u32>,
+    runs: Vec<Run>,
+    /// Lists of runs of [`Uses::runs`], from its start: those that can name a class of files.
+    seen: Vec<u32>,
     /// For each unit, the range of `asks` that expanding it asks; `(NONE, 0)` until asked.
     plans: Vec<(u32, u32)>,
     asks: Vec<Ask>,
@@ -1414,7 +1430,8 @@ impl<'a> Walk<'a> {
             }
         }
         let id = self.t.uses.len();
-        self.t.uses.push(Uses::new(side, list));
+        let uses = self.t.push_uses(side, &list);
+        self.t.uses.push(uses);
         self.t.occs.insert(i, (name, id as u32));
         id
     }
@@ -1422,14 +1439,15 @@ impl<'a> Walk<'a> {
     /// The tokens of a file from `from` to `to`, by offset.
     fn toks_in(&mut self, file: u32, from: u32, to: u32) -> Vec<marks::Tok> {
         let side = self.side;
-        let toks = self.t.by_at[file as usize].get_or_insert_with(|| {
-            let mut toks = side.marks(file).toks.clone();
-            toks.sort_unstable_by_key(|t| t.at);
-            toks
+        let toks = &side.marks(file).toks;
+        let by_at = self.t.by_at[file as usize].get_or_insert_with(|| {
+            let mut by_at: Vec<u32> = (0..toks.len() as u32).collect();
+            by_at.sort_unstable_by_key(|&i| (toks[i as usize].at, i));
+            by_at
         });
-        let a = toks.partition_point(|t| t.at < from);
-        let b = toks.partition_point(|t| t.at < to);
-        toks[a..b].to_vec()
+        let a = by_at.partition_point(|&i| toks[i as usize].at < from);
+        let b = by_at.partition_point(|&i| toks[i as usize].at < to);
+        by_at[a..b].iter().map(|&i| toks[i as usize]).collect()
     }
 
     /// The units that the tokens of a unit from `from` to `to` name: exact ones, and for a
@@ -1551,7 +1569,7 @@ impl<'a> Walk<'a> {
             at_most,
             in_crate,
         } = *x;
-        let occ = self.t.uses[i].occs[k as usize];
+        let occ = self.t.occ[(self.t.uses[i].occs + k) as usize];
         if occ.pred == unit || (!own && occ.local) {
             return;
         }
@@ -1659,9 +1677,11 @@ impl<'a> Walk<'a> {
             for spelling in side.spellings(name) {
                 let i = self.occs(spelling);
                 let t = &mut self.t;
-                let seen = t.uses[i].seen_by(side, file, &mut t.seen);
-                let (exact, occs) = (&t.uses[i].exact, &t.uses[i].occs);
-                let target = |e: &u32| target_unit(&occs[*e as usize]);
+                let seen = t.seen_by(side, i, file);
+                let uses = &t.uses[i];
+                let (base, (a, b)) = (uses.occs as usize, uses.exact);
+                let exact = &t.exact[a as usize..b as usize];
+                let target = |e: &u32| target_unit(&t.occ[base + *e as usize]);
                 let from = exact.partition_point(|e| target(e) < unit);
                 let to = from
                     + exact[from..]
@@ -1671,7 +1691,7 @@ impl<'a> Walk<'a> {
                 t.asks.push(Ask {
                     uses: i as u32,
                     own,
-                    exact: (from as u32, to as u32),
+                    exact: (a + from as u32, a + to as u32),
                     seen,
                 });
             }
@@ -1707,28 +1727,35 @@ impl<'a> Walk<'a> {
                 self.pending.resize(i + 1, None);
             }
             let uses = &self.t.uses[i];
-            let mut pending = self.pending[i].take().unwrap_or_else(|| Pending {
-                wild: uses.wild.clone(),
-                left: uses.runs.iter().map(|r| r.end - r.start).collect(),
+            let (base, runs) = (uses.occs as usize, uses.runs.0 as usize);
+            let mut pending = self.pending[i].take().unwrap_or_else(|| {
+                let t = &self.t;
+                Pending {
+                    wild: t.wild[uses.wild.0 as usize..uses.wild.1 as usize].to_vec(),
+                    left: t.runs[runs..uses.runs.1 as usize]
+                        .iter()
+                        .map(|r| r.end - r.start)
+                        .collect(),
+                }
             });
             // The exact uses of this unit and the pending uses of the runs that can name it,
             // in the order of the uses, dropping those whose unit is reached: the others
             // cannot step to it.
             let (mut next, end) = (ask.exact.0 as usize, ask.exact.1 as usize);
             self.out.counters.uses += (end - next) as u64;
-            for n in 0..self.t.seen[ask.seen as usize].len() {
-                let r = self.t.seen[ask.seen as usize][n] as usize;
-                let start = self.t.uses[i].runs[r].start as usize;
+            for n in ask.seen.0 as usize..ask.seen.1 as usize {
+                let r = self.t.seen[n] as usize;
+                let start = self.t.runs[runs + r].start as usize;
                 let left = pending.left[r] as usize;
                 self.out.counters.uses += left as u64;
                 let mut keep = start;
                 for p in start..start + left {
                     let k = pending.wild[p];
-                    while next < end && self.t.uses[i].exact[next] < k {
-                        self.step(i, self.t.uses[i].exact[next], &x, out);
+                    while next < end && self.t.exact[next] < k {
+                        self.step(i, self.t.exact[next], &x, out);
                         next += 1;
                     }
-                    let pred = self.t.uses[i].occs[k as usize].pred;
+                    let pred = self.t.occ[base + k as usize].pred;
                     if self.out.level[pred as usize] != Level::No {
                         continue;
                     }
@@ -1739,7 +1766,7 @@ impl<'a> Walk<'a> {
                 pending.left[r] = (keep - start) as u32;
             }
             while next < end {
-                self.step(i, self.t.uses[i].exact[next], &x, out);
+                self.step(i, self.t.exact[next], &x, out);
                 next += 1;
             }
             self.pending[i] = Some(pending);
