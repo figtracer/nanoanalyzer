@@ -445,15 +445,47 @@ pub fn parse_text(text: &str) -> io::Result<Outline> {
 /// Runs `f` on a thread with a [`PARSE_STACK`] stack.
 pub fn on_parse_stack<T: Send>(f: impl FnOnce() -> T + Send) -> io::Result<T> {
     // A stack of its own, so that parsing needs nothing of the caller's thread.
+    std::thread::scope(|s| Ok(join(parse_thread(s, f)?)))
+}
+
+/// `f` of each item, in order, on up to 8 threads with [`PARSE_STACK`] stacks; thread `t` of
+/// `n` takes items `t`, `t + n`, .., so that large items next to each other spread.
+pub fn on_parse_stacks<I: Sync, R: Send>(
+    items: &[I],
+    f: impl Fn(&I) -> R + Sync,
+) -> io::Result<Vec<R>> {
+    let n = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+    let n = n.min(items.len()).max(1);
+    let f = &f;
     std::thread::scope(|s| {
-        let t = std::thread::Builder::new()
-            .stack_size(PARSE_STACK)
-            .spawn_scoped(s, f)
-            .map_err(|e| {
-                io::Error::new(e.kind(), format!("cannot start a thread to parse: {e}"))
-            })?;
-        Ok(t.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
+        let mut threads = Vec::with_capacity(n);
+        for t in 0..n {
+            threads.push(parse_thread(s, move || {
+                items.iter().skip(t).step_by(n).map(f).collect::<Vec<R>>()
+            })?);
+        }
+        let mut runs: Vec<std::vec::IntoIter<R>> =
+            threads.into_iter().map(|t| join(t).into_iter()).collect();
+        Ok((0..items.len())
+            .filter_map(|i| runs[i % n].next())
+            .collect())
     })
+}
+
+/// A scoped thread with a [`PARSE_STACK`] stack that runs `f`.
+pub fn parse_thread<'s, 'e, T: Send + 's>(
+    s: &'s std::thread::Scope<'s, 'e>,
+    f: impl FnOnce() -> T + Send + 's,
+) -> io::Result<std::thread::ScopedJoinHandle<'s, T>> {
+    std::thread::Builder::new()
+        .stack_size(PARSE_STACK)
+        .spawn_scoped(s, f)
+        .map_err(|e| io::Error::new(e.kind(), format!("cannot start a thread to parse: {e}")))
+}
+
+/// The result of a scoped thread; its panic goes on in the caller.
+pub fn join<T>(t: std::thread::ScopedJoinHandle<'_, T>) -> T {
+    t.join().unwrap_or_else(|p| std::panic::resume_unwind(p))
 }
 
 fn build(text: &str) -> Outline {
