@@ -357,18 +357,20 @@ pub fn parse(bytes: &[u8]) -> io::Result<Surface> {
 
 /// The surface of text that [`checked_text`] gave.
 pub fn parse_text(text: &str) -> io::Result<Surface> {
-    on_parse_stack(|| build(text, None, line_starts(text)))
+    on_parse_stack(|| {
+        let file = SourceFile::parse(text, EDITION).tree();
+        of_tree(&file, None, line_starts(text))
+    })
 }
 
 /// The surface of a file's text with macro calls expanded in it, as
-/// [`crate::facts::parse_expanded`] reads its facts.
-pub fn parse_expanded(text: &str, origins: &Origins, line_starts: &[u32]) -> io::Result<Surface> {
-    on_parse_stack(|| build(text, Some(origins), line_starts.to_vec()))
+/// [`crate::facts::of_expanded`] reads its facts.
+pub fn of_expanded(file: &SourceFile, origins: &Origins, line_starts: &[u32]) -> Surface {
+    of_tree(file, Some(origins), line_starts.to_vec())
 }
 
-fn build(text: &str, origins: Option<&Origins>, line_starts: Vec<u32>) -> Surface {
+fn of_tree(file: &SourceFile, origins: Option<&Origins>, line_starts: Vec<u32>) -> Surface {
     {
-        let file = SourceFile::parse(text, EDITION).tree();
         let mut x = Extract {
             origins,
             line_starts,
