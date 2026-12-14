@@ -897,11 +897,13 @@ pub fn import_suite(
             .map_err(|e| io::Error::new(e.kind(), format!("{report}: {e}")))?;
         out.report_bytes += text.len() as u64;
         for f in parse(&text)? {
-            let Some(path) = map_path(&f.path, &root, &paths) else {
+            // Only the repository's files: under its root, or a relative path of the tree.
+            let rel = f.path.strip_prefix(&root).unwrap_or(&f.path);
+            let Ok(k) = paths.binary_search_by(|p| p.as_str().cmp(rel)) else {
                 out.unmapped.push(f.path);
                 continue;
             };
-            let k = paths.binary_search(&path).expect("listed in the tree");
+            let path = paths[k].clone();
             let blob = &files[k].1;
             let at = match pending.binary_search_by(|p| p.blob.as_str().cmp(blob)) {
                 Ok(at) => at,
