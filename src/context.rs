@@ -744,11 +744,12 @@ fn history(
 ) -> io::Result<()> {
     let commit = s.ix.source.resolve_commit(rev)?;
     let found = crate::history::walk(s, &commit, path, it, usize::MAX, HISTORY)?;
-    for (n, step) in found.steps.into_iter().enumerate() {
+    for step in found.steps {
         entries.push(Entry {
             section: Section::History,
-            // The newest change first, after the direct callers and callees.
-            distance: 2 + n as u32,
+            // The newest change first, after the direct callers and callees, as far as its
+            // commit is down the file's log.
+            distance: 2 + step.file_commit as u32,
             item: it.qualified_name(),
             path: path.to_string(),
             line: it.line,

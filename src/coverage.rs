@@ -371,11 +371,7 @@ pub fn items(text: &[u8], outline: &Outline, rec: &Record) -> Vec<(Item, ItemCov
 pub type FileCoverage = (String, Vec<(Item, ItemCoverage)>);
 
 /// The coverage of the items of `path` at `tree`, if a record holds its blob.
-pub fn of_file(
-    s: &mut Session,
-    tree: &str,
-    path: &str,
-) -> io::Result<Option<FileCoverage>> {
+pub fn of_file(s: &mut Session, tree: &str, path: &str) -> io::Result<Option<FileCoverage>> {
     let Some(blob) = s.ix.find_file(tree, path)? else {
         return Ok(None);
     };

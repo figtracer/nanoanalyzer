@@ -75,6 +75,8 @@ pub struct Step {
     pub path: String,
     pub name: String,
     pub how: How,
+    /// How many file commits the walk read before this one.
+    pub file_commit: usize,
 }
 
 /// What [`walk`] found, and why it stopped.
@@ -138,6 +140,7 @@ pub fn walk(
                 path: at.path.clone(),
                 name: at.name.clone(),
                 how: how.clone(),
+                file_commit: out.file_commits - 1,
             });
             match (how, next, &c.parent) {
                 (How::Added, ..) => {

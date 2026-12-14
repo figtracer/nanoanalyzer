@@ -1313,10 +1313,10 @@ fn context_history_distance_is_the_file_commit() {
         &[],
         &["--format", "json", "context", "HEAD", "f"],
     ));
-    let at = out
-        .find("\"section\":\"history\",\"distance\":")
-        .expect("a history entry")
-        + 33;
     // `f` changed in c1, the third commit of the file from the newest: index 2.
-    assert!(out[at..].starts_with("4,"), "{out}");
+    let first = out
+        .find("\"section\":\"history\"")
+        .expect("a history entry");
+    let want = "\"section\":\"history\",\"distance\":4,";
+    assert!(out[first..].starts_with(want), "{out}");
 }
