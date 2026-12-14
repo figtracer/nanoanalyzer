@@ -2,7 +2,26 @@
 
 Calls of the repository's `macro_rules!` expand where rustc's textual scope gives the macro
 for certain; what they write (items, modules, imports, impls, calls) is facts and API rows.
-Branch `swarm/na-macros`, rebased on `origin/main` ab9ac6b; before is 7b7b1f1. Code tip c6f9c06.
+Branch `swarm/na-macros`, rebased on `origin/main` ad41764 (code as 0c71c4d); before is
+7b7b1f1. Code tip 24674f2.
+
+Expansion is opt-in: `--macros` on the CLI, `macros` on the MCP tools. Without it the output,
+cold time, store and peak RSS equal main's; the claims below are of `--macros`. Linux run
+49237266916 (`proof`: suite, 16 fuzz shards in both modes, edges and callers `--check` in
+both modes, speed of main, default and `--macros` in one job) and 49237266903
+(`proof-na-api`: every scorer, the MCP latency check on its current baseline, `api --check`
+in both modes) are green at 24674f2.
+
+| Repository | Cold `callers`, main / default / `--macros` | Store | Cold peak RSS |
+| --- | --- | --- | --- |
+| syn | 0.20 / 0.20 / 1.37 s | 0.86 / 0.86 / 1.93 MB | 11.5 / 11.9 / 25.1 MB |
+| tokio | 0.49 / 0.49 / 0.90 s | 1.94 / 1.94 / 2.42 MB | 22.4 / 22.7 / 29.1 MB |
+| serde | 0.07 / 0.07 / 0.29 s | 0.46 / 0.46 / 0.98 MB | 9.0 / 9.3 / 20.2 MB |
+| axum | 0.16 / 0.15 / 0.44 s | 0.68 / 0.68 / 1.33 MB | 11.0 / 11.2 / 18.4 MB |
+| ripgrep | 0.10 / 0.10 / 0.36 s | 0.70 / 0.70 / 1.18 MB | 10.5 / 10.6 / 19.0 MB |
+
+Median of 5 cold runs each, alternating. The default's peak RSS is 0.1 to 0.4 MB over main's
+in every repository, the size of the larger binary; time and store are equal.
 
 | Claim | Result |
 | --- | --- |
@@ -36,6 +55,9 @@ format 18 the marks of `macro_rules!`, `mod` items and calls.
 | The fuzzer writes `macro_rules!` that declare functions, impls and modules, directly, through another macro, from a `#[macro_use]` module, or with `cfg` twins | 86b8fe0 | |
 | A call that did not expand is not tried again | 028219c (test), a5658b5 | with 2244a9b: syn rounds 8 to 5, cold 1.47 to 0.64 s, store 5.49 to 3.18 MB |
 | A macro's calls of itself expand in the same round; one parse per expanded text; splices on parse stacks; surfaces once | 2244a9b | |
+| Expansion is opt-in: `--macros` on the CLI, `macros` on the MCP tools, one value (`Index::macros`) checked once in `World::build`; held worlds are keyed by tree and that value | acdffc9 (test), 2467222 | without it, `edges` and `impact` output equal main's on every repository |
+| The default facts carry no marks; `--macros` reads facts with marks into `macro-facts/`, beside the expanded facts | 2e3274f | default store equal to main's (syn 1216 to 1188 KB) |
+| `edges.py`, `callers.py`, `api/score.py` and the fuzzer take `--macros`, with `*-macros.json` baselines | 00ae856 | |
 
 A name that a macro's transcriber writes has no place in the file: a site that resolves to
 such an item is `unknown: item written by a macro`, and a call token that the macro writes
@@ -167,6 +189,10 @@ of `tokio/tests/udp.rs`, where SCIP records no occurrence; none is refuted.
   205 to 214.
 
 ## Rejected
+
+- Marks in every facts record: only expansion reads them, and they made the default store
+  1.5 to 2.5% larger than main's (tokio 4116 against 4056 KB).
+- Expansion on by default: its cold cost is 1.5 to 7 times main's ([speed bar](#speed-bar)).
 
 - Storing only the last round's facts: the next round's calls are decided from each round's
   facts of every file, so a warm run would read every text.

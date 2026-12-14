@@ -90,21 +90,31 @@ crates. syn's precision is low for both: most of its methods share a name.
 ### Resolved edges
 
 Every site (a path, a method call or an operator) that nanoanalyzer resolves, against the
-rust-analyzer SCIP occurrence at the same line and column (`bench/compare/edges.py`). Linux
-run 49219108011 (na-macros, f16c6f3) builds the indexes again; the five held-out repositories
-pass `--check`, and it adds stateless. Before (in parentheses) is run 49128423659 (ec7b4b2).
-Calls of the repository's `macro_rules!` now expand where the macro is certain
-([proof](proofs/na-macros.md)): syn's 85 new disagreements are functions that a macro writes
-with a struct's name, which SCIP does not define.
+rust-analyzer SCIP occurrence at the same line and column (`bench/compare/edges.py`). Two
+rows per repository: the default, and `--macros`, which expands the calls of the
+repository's `macro_rules!` where the macro is certain ([proof](proofs/na-macros.md)).
+`--macros` resolves more, and costs 1.5 to 7 times the cold time and 1.2 to 2.2 times the
+store: it stays opt-in until that cost is within the speed bar. Linux run 49237266916
+(24674f2), `--check` against `edges-baseline.json` and `edges-baseline-macros.json`; the
+default output equals main's (0c71c4d) on every repository. Cold is `callers` on an empty
+store, the median of 5 runs, with main built in the same job; main's cold, store and peak
+RSS equal the default's within 0.01 s, 0.1% and 0.4 MB. syn's 85 more disagreements with
+`--macros` are functions that a macro writes with a struct's name, which SCIP does not define.
 
-| Repository | Sites scored | Resolved | Disagree | Precision | Recall (before) | Recall, functions (before) | Unknown (before) | Largest unknown reasons |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| tokio | 103201 | 31234 | 6 | 0.9998 | 0.519 (0.504) | 0.517 (0.508) | 0.371 (0.372) | method call, macro in scope, macro arguments |
-| serde | 30805 | 6036 | 0 | 1.0000 | 0.449 (0.316) | 0.471 (0.379) | 0.363 (0.479) | file in no crate 5527, generic parameter or local 2900, method call 1006 |
-| ripgrep | 39364 | 20361 | 0 | 1.0000 | 0.853 (0.840) | 0.927 (0.914) | 0.164 (0.178) | method call, operator, generic parameter or local |
-| axum | 32402 | 10214 | 0 | 1.0000 | 0.742 (0.670) | 0.828 (0.687) | 0.400 (0.471) | method call, macro in scope, generic parameter or local |
-| syn | 51185 | 24928 | 87 | 0.9965 | 0.662 (0.305) | 0.789 (0.668) | 0.244 (0.512) | method call, macro in scope, generic parameter or local |
-| stateless | 7661 | 2042 | 0 | 1.0000 | 0.810 (0.804) | 0.760 (0.786) | 0.257 (0.264) | method call, generic parameter or local, operator |
+| Repository | Mode | Sites scored | Resolved | Disagree | Precision | Recall | Recall, functions | Unknown | Cold `callers` | Store | Cold peak RSS |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| tokio | default | 103201 | 30500 | 6 | 0.9998 | 0.504 | 0.508 | 0.372 | 0.49 s | 1.94 MB | 22.7 MB |
+| tokio | `--macros` | 103201 | 31234 | 6 | 0.9998 | 0.519 | 0.517 | 0.371 | 0.90 s (1.8x) | 2.42 MB | 29.1 MB |
+| serde | default | 30805 | 4340 | 0 | 1.0000 | 0.316 | 0.379 | 0.479 | 0.07 s | 0.46 MB | 9.3 MB |
+| serde | `--macros` | 30805 | 6036 | 0 | 1.0000 | 0.449 | 0.471 | 0.363 | 0.29 s (4.1x) | 0.98 MB | 20.2 MB |
+| ripgrep | default | 39364 | 20151 | 0 | 1.0000 | 0.840 | 0.914 | 0.178 | 0.10 s | 0.70 MB | 10.6 MB |
+| ripgrep | `--macros` | 39364 | 20361 | 0 | 1.0000 | 0.853 | 0.927 | 0.164 | 0.36 s (3.6x) | 1.18 MB | 19.0 MB |
+| axum | default | 32402 | 9282 | 0 | 1.0000 | 0.670 | 0.687 | 0.471 | 0.15 s | 0.68 MB | 11.2 MB |
+| axum | `--macros` | 32402 | 10214 | 0 | 1.0000 | 0.742 | 0.828 | 0.400 | 0.44 s (2.9x) | 1.33 MB | 18.4 MB |
+| syn | default | 51185 | 12066 | 2 | 0.9998 | 0.305 | 0.668 | 0.512 | 0.20 s | 0.86 MB | 11.9 MB |
+| syn | `--macros` | 51185 | 24928 | 87 | 0.9965 | 0.662 | 0.789 | 0.244 | 1.37 s (6.9x) | 1.93 MB | 25.1 MB |
+| stateless | default | 7661 | 2065 | 0 | 1.0000 | 0.804 | 0.786 | 0.264 | 0.02 s | 0.13 MB | 6.4 MB |
+| stateless | `--macros` | 7661 | 2042 | 0 | 1.0000 | 0.810 | 0.760 | 0.257 | 0.03 s | 0.18 MB | 7.2 MB |
 
 On the five held-out repositories 76331 of 76339 resolved sites agree (99.990%; before:
 54855 of 54862). In the 8 that disagree the reference is the one that is off: 6 are in code
