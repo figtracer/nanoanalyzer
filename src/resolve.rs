@@ -847,26 +847,33 @@ impl Laid {
                 continue;
             };
             let name = facts.name(d.name);
-            let found = match (m.opaque, m.path) {
-                (true, _) => continue,
-                (false, NONE) => {
-                    let flat = join(dir, &format!("{name}.rs"));
-                    let nested = join(dir, &format!("{name}/mod.rs"));
-                    let files = &self.loaded.files;
-                    match (layout::find(files, &flat), layout::find(files, &nested)) {
-                        (Some(f), None) | (None, Some(f)) => Some((f, Some(join(dir, name)))),
-                        _ => None,
-                    }
+            let files = &self.loaded.files;
+            let plain = || {
+                let flat = join(dir, &format!("{name}.rs"));
+                let nested = join(dir, &format!("{name}/mod.rs"));
+                match (layout::find(files, &flat), layout::find(files, &nested)) {
+                    (Some(f), None) | (None, Some(f)) => Some((f, Some(join(dir, name)))),
+                    _ => None,
                 }
-                (false, attr) => {
-                    // At the top of a file the path is relative to the file's directory;
-                    // inside an inline module, to the module's.
-                    let base = if scope == 0 { file_dir } else { dir.as_str() };
-                    resolve_path(base, facts.name(attr)).and_then(|p| {
-                        let dir = p.rsplit_once('/').map_or("", |(d, _)| d).to_string();
-                        layout::find(&self.loaded.files, &p).map(|f| (f, Some(dir)))
-                    })
-                }
+            };
+            let attr = || {
+                // At the top of a file the path is relative to the file's directory; inside
+                // an inline module, to the module's.
+                let base = if scope == 0 { file_dir } else { dir.as_str() };
+                resolve_path(base, facts.name(m.path)).and_then(|p| {
+                    let dir = p.rsplit_once('/').map_or("", |(d, _)| d).to_string();
+                    layout::find(files, &p).map(|f| (f, Some(dir)))
+                })
+            };
+            let found = match (m.opaque, m.path, m.cfg) {
+                (true, _, _) => continue,
+                (false, NONE, _) => plain(),
+                // A `cfg_attr` path: the module is where the one file that exists is.
+                (false, _, true) => match (plain(), attr()) {
+                    (Some(f), None) | (None, Some(f)) => Some(f),
+                    _ => None,
+                },
+                (false, _, false) => attr(),
             };
             if let Some((f, dir)) = found {
                 let decl = DefId { file, def: m.def };
