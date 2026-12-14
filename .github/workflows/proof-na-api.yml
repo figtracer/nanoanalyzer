@@ -191,5 +191,4 @@ jobs:
           ls "$RUNNER_TEMP/per-test" | wc -l
       - name: item coverage against line coverage
         run: |
-          python3 bench/coverage/check.py --repo "$RUNNER_TEMP/rg" --lcov "$RUNNER_TEMP/rg.lcov" --json "$RUNNER_TEMP/rg.json" --per-test "$RUNNER_TEMP/per-test" --name ripgrep --update
-          cat bench/coverage/baseline.json
+          python3 bench/coverage/check.py --repo "$RUNNER_TEMP/rg" --lcov "$RUNNER_TEMP/rg.lcov" --json "$RUNNER_TEMP/rg.json" --per-test "$RUNNER_TEMP/per-test" --name ripgrep --check

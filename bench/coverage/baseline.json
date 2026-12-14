@@ -1,0 +1,11 @@
+{
+ "ripgrep": {
+  "files": 68,
+  "instrumented_items": 2563,
+  "items": 3725,
+  "json_mismatch": 0,
+  "lcov_mismatch": 0,
+  "test_mismatch": 0,
+  "tested_items": 44
+ }
+}
