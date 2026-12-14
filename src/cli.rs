@@ -45,9 +45,11 @@ commands:
                                       overlap of branches off a base, and a merge order
   impact <from>..<to> | <from>        the items that can reach a changed item, each with its
                                       first step there, certain or possible
-  tests <from>..<to> | <from>         the tests that can reach a changed item, with a nextest
+  tests <from>..<to> | <from> [--coverage <rev>]
+                                      the tests that can reach a changed item, with a nextest
                                       filter and cargo commands; whole packages for what the
-                                      items do not show
+                                      items do not show; --coverage drops the tests whose
+                                      coverage at <rev> rules out every change they reach
   api <from>..<to> | <from> <to>      the public API changes of each library crate, each
                                       major, minor or unknown by a named rule, and the
                                       version bump they need against the manifest's
@@ -60,6 +62,9 @@ commands:
   coverage import <rev> <report>... [--test <name>]
                                       store lcov or llvm-cov JSON line coverage of the
                                       files at <rev>, by blob; as one test's with --test
+  coverage import <rev> --suite <list>
+                                      store the coverage of each test of a suite: <list>
+                                      has `<binary id>$<test>\t<report>` lines
   coverage <rev> <path>               the coverage of each item of a file: lines run of
                                       those instrumented, and the tests that ran it
   mcp                                 serve the commands as MCP tools over stdio
@@ -145,6 +150,8 @@ pub enum Command {
     },
     Tests {
         range: Vec<String>,
+        /// Narrow the selection by the per-test coverage imported at this revision.
+        coverage: Option<String>,
     },
     Api {
         range: Vec<String>,
@@ -161,6 +168,11 @@ pub enum Command {
         rev: OsString,
         reports: Vec<String>,
         test: Option<String>,
+    },
+    /// `coverage import <rev> --suite <list>`: per-test coverage of a whole suite.
+    CoverageSuite {
+        rev: OsString,
+        list: String,
     },
     Coverage {
         rev: OsString,
@@ -187,7 +199,9 @@ impl Command {
             Command::Api { .. } => "api",
             Command::Context { .. } => "context",
             Command::History { .. } => "history",
-            Command::CoverageImport { .. } | Command::Coverage { .. } => "coverage",
+            Command::CoverageImport { .. }
+            | Command::CoverageSuite { .. }
+            | Command::Coverage { .. } => "coverage",
         }
     }
 
@@ -252,6 +266,8 @@ pub fn parse(mut args: Vec<OsString>) -> io::Result<Parsed> {
     let mut resolved = false;
     let mut ref_patterns = Vec::new();
     let mut test = None;
+    let mut suite = None;
+    let mut coverage = None;
     // Each positional argument as text, and as given, for revisions.
     let mut rest = Vec::new();
     let mut raw = Vec::new();
@@ -291,6 +307,10 @@ pub fn parse(mut args: Vec<OsString>) -> io::Result<Parsed> {
             }
             "--resolved" => resolved = true,
             "--test" => test = Some(value().ok_or_else(|| usage_err("--test needs a name"))?),
+            "--suite" => suite = Some(value().ok_or_else(|| usage_err("--suite needs a list"))?),
+            "--coverage" => {
+                coverage = Some(value().ok_or_else(|| usage_err("--coverage needs a revision"))?)
+            }
             "--refs" => {
                 ref_patterns.push(value().ok_or_else(|| usage_err("--refs needs a pattern"))?)
             }
@@ -359,6 +379,12 @@ pub fn parse(mut args: Vec<OsString>) -> io::Result<Parsed> {
             rev: rev(),
             target: args[1].clone(),
         },
+        ("coverage", 2) if args[0] == "import" && test.is_none() && suite.is_some() => {
+            Command::CoverageSuite {
+                rev: raw[2].clone(),
+                list: suite.take().expect("matched"),
+            }
+        }
         ("coverage", 3..) if args[0] == "import" => Command::CoverageImport {
             rev: raw[2].clone(),
             reports: args[2..].to_vec(),
@@ -386,7 +412,10 @@ pub fn parse(mut args: Vec<OsString>) -> io::Result<Parsed> {
             patterns: std::mem::take(&mut ref_patterns),
         },
         ("impact", 1 | 2) => Command::Impact { range: args },
-        ("tests", 1 | 2) => Command::Tests { range: args },
+        ("tests", 1 | 2) => Command::Tests {
+            range: args,
+            coverage: coverage.take(),
+        },
         ("api", 1 | 2) => Command::Api { range: args },
         _ => return Ok(Parsed::Usage),
     };
@@ -395,7 +424,7 @@ pub fn parse(mut args: Vec<OsString>) -> io::Result<Parsed> {
         Command::Refs { .. } | Command::Resolved { .. } => at.is_some(),
         _ => resolved || at.is_some(),
     };
-    if used(&command) || !ref_patterns.is_empty() {
+    if used(&command) || !ref_patterns.is_empty() || suite.is_some() || coverage.is_some() {
         return Ok(Parsed::Usage);
     }
     Ok(Parsed::Run {
@@ -536,14 +565,47 @@ impl Session {
                 }
                 return Ok(None);
             }
-            Command::Impact { range } | Command::Tests { range } => {
+            Command::Impact { range } | Command::Tests { range, .. } => {
                 let (from, to, range) = self.range(range)?;
                 let trees = (range.from.clone(), range.to.clone());
-                let selection = range
+                let suite = match &req.command {
+                    Command::Tests {
+                        coverage: Some(rev),
+                        ..
+                    } => Some(coverage::SuiteView::load(self, rev)?),
+                    _ => None,
+                };
+                // Coverage of another revision than the base: the changes since it, too.
+                let stale = match &suite {
+                    Some(suite) if suite.tree != range.from => {
+                        let since = impact::Range {
+                            from: suite.tree.clone(),
+                            to: range.from.clone(),
+                        };
+                        let mut sel = since
+                            .load_with(&mut self.ix, |ix, tree| self.loads.take_side(ix, tree))?
+                            .scope()
+                            .walk()
+                            .select();
+                        let ruling = coverage::Ruling::of(self, &mut sel, suite)?;
+                        self.loads.give_back(sel);
+                        Some(ruling)
+                    }
+                    _ => None,
+                };
+                let mut selection = range
                     .load_with(&mut self.ix, |ix, tree| self.loads.take_side(ix, tree))?
                     .scope()
                     .walk()
                     .select();
+                let narrowed = match &suite {
+                    Some(suite) => {
+                        let ruling = coverage::Ruling::of(self, &mut selection, suite)?;
+                        Some(coverage::Narrowed::of(suite, &ruling, stale.as_ref()))
+                    }
+                    None => None,
+                };
+                let narrowed = narrowed.as_ref();
                 let ix = &self.ix;
                 let to = to.as_deref().unwrap_or("(working tree)");
                 match (&req.command, json) {
@@ -553,8 +615,8 @@ impl Session {
                     (Command::Impact { .. }, true) => {
                         write_impact_json(out, &from, to, &selection, ix)?
                     }
-                    (_, false) => write_tests_text(out, &from, to, &selection)?,
-                    (_, true) => write_tests_json(out, &from, to, &selection, ix)?,
+                    (_, false) => write_tests_text(out, &from, to, &selection, narrowed)?,
+                    (_, true) => write_tests_json(out, &from, to, &selection, narrowed, ix)?,
                 }
 
                 if stats {
@@ -599,6 +661,7 @@ impl Session {
             | Command::Context { rev, .. }
             | Command::History { rev, .. }
             | Command::CoverageImport { rev, .. }
+            | Command::CoverageSuite { rev, .. }
             | Command::Coverage { rev, .. } => ix.source.resolve_tree(rev)?,
             Command::ItemDiff { from, .. } => ix.source.resolve_tree(from)?,
         };
@@ -625,6 +688,49 @@ impl Session {
             if stats {
                 let f = self.ix.fact_stats;
                 eprintln!("facts: parsed {}, reused {}", f.parsed, f.reused);
+            }
+            return Ok(None);
+        }
+        if let Command::CoverageSuite { rev, list } = &req.command {
+            let listed = std::fs::read_to_string(list)
+                .map_err(|e| io::Error::new(e.kind(), format!("{list}: {e}")))?;
+            let mut tests = Vec::new();
+            for line in listed.lines().filter(|l| !l.trim().is_empty()) {
+                let Some((name, report)) = line.split_once('\t') else {
+                    return Err(usage_err("--suite lines are `<test>\\t<report>`"));
+                };
+                tests.push((name.to_string(), report.to_string()));
+            }
+            let done = coverage::import_suite(self, &tree, &tests)?;
+            match json {
+                true => writeln!(
+                    out,
+                    "{{\"version\":{JSON_VERSION},\"command\":\"coverage import\",\"rev\":{},\"tests\":{},\"report_bytes\":{},\"files\":{},\"blobs\":{},\"rows\":{},\"record_bytes\":{},\"unmapped\":{},\"mismatched\":{}}}",
+                    js(&text(rev)),
+                    done.tests,
+                    done.report_bytes,
+                    done.files,
+                    done.blobs,
+                    done.rows,
+                    done.record_bytes,
+                    done.unmapped.len(),
+                    js_list(&done.mismatched)
+                )?,
+                false => {
+                    writeln!(
+                        out,
+                        "imported {} tests at {}: {} blobs, {} test rows, {} bytes stored from {} bytes of reports",
+                        done.tests,
+                        text(rev),
+                        done.blobs,
+                        done.rows,
+                        done.record_bytes,
+                        done.report_bytes
+                    )?;
+                    for m in &done.mismatched {
+                        writeln!(out, "  report lines past the end of the file: {m}")?;
+                    }
+                }
             }
             return Ok(None);
         }
@@ -2221,7 +2327,14 @@ fn what_parts(what: &What) -> (&'static str, &str) {
     }
 }
 
-fn write_tests_text(out: &mut impl Write, from: &str, to: &str, s: &Selection) -> io::Result<()> {
+fn write_tests_text(
+    out: &mut impl Write,
+    from: &str,
+    to: &str,
+    s: &Selection,
+    narrowed: Option<&coverage::Narrowed>,
+) -> io::Result<()> {
+    let dropped = narrowed.map_or(&[][..], |n| &n.dropped);
     let certain = s.picks.iter().filter(|p| p.certain).count();
     writeln!(
         out,
@@ -2247,9 +2360,16 @@ fn write_tests_text(out: &mut impl Write, from: &str, to: &str, s: &Selection) -
         }
     }
     write_widened_text(out, s)?;
+    if let Some(n) = narrowed {
+        n.write_text(out)?;
+    }
     writeln!(out, "run:")?;
-    writeln!(out, "  cargo nextest run -E '{}'", s.nextest())?;
-    for c in s.cargo() {
+    writeln!(
+        out,
+        "  cargo nextest run -E '{}'",
+        s.nextest_without(dropped)
+    )?;
+    for c in s.cargo_without(dropped) {
         writeln!(out, "  {c}")?;
     }
     Ok(())
@@ -2260,15 +2380,22 @@ fn write_tests_json(
     from: &str,
     to: &str,
     s: &Selection,
+    narrowed: Option<&coverage::Narrowed>,
     ix: &Index<GitSource>,
 ) -> io::Result<()> {
+    let dropped = narrowed.map_or(&[][..], |n| &n.dropped);
     let tests: Vec<String> = s
         .picks
         .iter()
-        .map(|p| {
+        .enumerate()
+        .map(|(i, p)| {
             let (select, name) = what_parts(&p.what);
+            let gone = match dropped.get(i) {
+                Some(d) => format!(",\"dropped\":{}", js_list(d.clone())),
+                None => String::new(),
+            };
             format!(
-                "{{\"package\":{},\"target\":{},\"select\":\"{select}\",\"name\":{},\"certain\":{},\"place\":{},\"reason\":{}}}",
+                "{{\"package\":{},\"target\":{},\"select\":\"{select}\",\"name\":{},\"certain\":{},\"place\":{},\"reason\":{}{gone}}}",
                 js(&p.package),
                 js(&p.bin.text()),
                 js(name),
@@ -2278,15 +2405,16 @@ fn write_tests_json(
             )
         })
         .collect();
+    let coverage = narrowed.map_or(String::new(), |n| format!("\"coverage\":{},", n.json()));
     writeln!(
         out,
-        "{{\"version\":{JSON_VERSION},\"command\":\"tests\",\"from\":{},\"to\":{},\"tests\":[{}],{},\"nextest\":{},\"cargo\":{},\"stats\":{}}}",
+        "{{\"version\":{JSON_VERSION},\"command\":\"tests\",\"from\":{},\"to\":{},\"tests\":[{}],{},{coverage}\"nextest\":{},\"cargo\":{},\"stats\":{}}}",
         js(from),
         js(to),
         tests.join(","),
         widened_json(s),
-        js(&s.nextest()),
-        js_list(s.cargo()),
+        js(&s.nextest_without(dropped)),
+        js_list(s.cargo_without(dropped)),
         impact_stats(s, ix, true)
     )
 }

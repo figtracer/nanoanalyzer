@@ -28,6 +28,9 @@ pub enum Space {
     Api,
     /// Line coverage that `coverage import` stored, keyed by blob id.
     Coverage,
+    /// Per-test coverage of a suite: its tests keyed by the tree it was taken at, and the
+    /// items each test ran keyed by a hash of that tree and a blob id.
+    Suite,
 }
 
 impl Space {
@@ -40,6 +43,7 @@ impl Space {
             Space::Marks => "marks",
             Space::Api => "api",
             Space::Coverage => "coverage",
+            Space::Suite => "suite",
         }
     }
 }

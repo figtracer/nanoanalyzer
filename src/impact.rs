@@ -310,7 +310,28 @@ pub struct Scoped {
     pub new_seeds: Vec<Seed>,
     /// With the side that the package index is of: `true` for the new one.
     pub widened: Vec<(Widen, Reach, bool)>,
+    /// The changes that act only when their code runs: per-test coverage can rule them out.
+    pub softs: Vec<Soft>,
+    /// `(unit, soft)` of each seed that only soft changes made, sorted, on each side.
+    old_soft: Vec<(u32, u32)>,
+    new_soft: Vec<(u32, u32)>,
 }
+
+/// A change of a function's body and nothing else, where the body acts only when it runs: no
+/// `const fn`, no attribute macro, and no item inside but functions. A test that runs none of
+/// its old code cannot see it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Soft {
+    pub old_path: String,
+    pub old: Item,
+    pub path: String,
+    pub new: Item,
+}
+
+/// Flags of a unit or of a unit around it that make code act without running: generated,
+/// linked or called from outside the crate's own code.
+const NOT_SOFT: u16 =
+    marks::ATTR_MACRO | marks::STARTUP | marks::NO_MANGLE | marks::FOREIGN | marks::PROC_MACRO;
 
 /// What one side's walk reached: for each global unit, its level and its step to the next
 /// unit on the way to a change.
@@ -1873,10 +1894,14 @@ impl Sides {
             old_seeds: Vec::new(),
             new_seeds: Vec::new(),
             widened: Vec::new(),
+            softs: Vec::new(),
+            old_soft: Vec::new(),
+            new_soft: Vec::new(),
             sides: self,
         };
         let sides = &s.sides;
         let (mut old_seeds, mut new_seeds, mut widened) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut softs, mut old_soft, mut new_soft) = (Vec::new(), Vec::new(), Vec::new());
         for f in &sides.diff.files {
             let old_path = match &f.status {
                 FileStatus::Renamed { from, .. } => from.as_str(),
@@ -1916,8 +1941,33 @@ impl Sides {
                         ..
                     } => {
                         let deep = *signature || *attrs;
-                        item(false, old_path, old, SeedWhy::Changed, deep);
-                        item(true, &f.path, new, SeedWhy::Changed, deep);
+                        let (mut o, mut n) = (Vec::new(), Vec::new());
+                        sides
+                            .old
+                            .seed_item(old_path, old, SeedWhy::Changed, deep, &mut o);
+                        sides
+                            .new
+                            .seed_item(&f.path, new, SeedWhy::Changed, deep, &mut n);
+                        let soft = !deep
+                            && sides.old.soft(old_path, old, &o)
+                            && sides.new.soft(&f.path, new, &n);
+                        match soft {
+                            true => {
+                                let k = softs.len() as u32;
+                                old_soft.extend(o.iter().map(|x| (x.unit, k)));
+                                new_soft.extend(n.iter().map(|x| (x.unit, k)));
+                                softs.push(Soft {
+                                    old_path: old_path.to_string(),
+                                    old: old.clone(),
+                                    path: f.path.clone(),
+                                    new: new.clone(),
+                                });
+                            }
+                            false => {
+                                old_seeds.extend(o);
+                                new_seeds.extend(n);
+                            }
+                        }
                         if *attrs {
                             let sides = [(&sides.old, old_path, old), (&sides.new, &f.path, new)];
                             for (i, (side, path, it)) in sides.into_iter().enumerate() {
@@ -2032,7 +2082,19 @@ impl Sides {
                 }
             }
         }
-        for seeds in [&mut old_seeds, &mut new_seeds] {
+        for (seeds, soft) in [
+            (&mut old_seeds, &mut old_soft),
+            (&mut new_seeds, &mut new_soft),
+        ] {
+            // A unit that another change seeds too is not soft.
+            seeds.sort_unstable_by_key(|s| s.unit);
+            soft.sort_unstable();
+            soft.dedup();
+            soft.retain(|x| seeds.binary_search_by_key(&x.0, |s| s.unit).is_err());
+            seeds.extend(soft.iter().map(|&(unit, _)| Seed {
+                unit,
+                why: SeedWhy::Changed,
+            }));
             // One seed per unit: the first reason in the order of `SeedWhy`.
             seeds.sort_unstable();
             seeds.dedup_by_key(|s| s.unit);
@@ -2040,6 +2102,7 @@ impl Sides {
         widened.sort();
         widened.dedup();
         (s.old_seeds, s.new_seeds, s.widened) = (old_seeds, new_seeds, widened);
+        (s.softs, s.old_soft, s.new_soft) = (softs, old_soft, new_soft);
         s
     }
 }
@@ -2154,9 +2217,52 @@ impl Side {
             old_seeds: Vec::new(),
             new_seeds: seeds,
             widened: Vec::new(),
+            softs: Vec::new(),
+            old_soft: Vec::new(),
+            new_soft: Vec::new(),
         }
         .walk()
         .select()
+    }
+
+    /// Whether a change of the body of `it`, which seeds `seeds`, is soft: a function in a
+    /// crate's code that is neither a `const fn` nor generated, and whose units and the units
+    /// around them are only functions and documentation tests without [`NOT_SOFT`] flags.
+    fn soft(&self, path: &str, it: &Item, seeds: &[Seed]) -> bool {
+        let Some(file) = self.file(path) else {
+            return false;
+        };
+        let words = it
+            .signature
+            .split(|c: char| !c.is_alphanumeric() && c != '_');
+        let plain =
+            it.kind == Kind::Fn && !it.generated && !words.into_iter().any(|w| w == "const");
+        let layout = self.layout();
+        let code = self.crates_of(file).next().is_some()
+            && self.file_macro_package[file as usize] == NONE
+            && self
+                .crates_of(file)
+                .all(|c| layout.crates[c as usize].kind != TargetKind::Build);
+        let m = self.marks(file);
+        let unit_ok = |local: u32| {
+            let mut at = local;
+            loop {
+                let u = &m.units[at as usize];
+                if u.flags & NOT_SOFT != 0 {
+                    return false;
+                }
+                match u.parent {
+                    NONE => return true,
+                    p => at = p,
+                }
+            }
+        };
+        let kinds = seeds.iter().all(|s| {
+            let (_, local) = self.place(s.unit);
+            let u = &m.units[local as usize];
+            matches!(u.kind, UnitKind::Fn | UnitKind::Doc) && unit_ok(local)
+        });
+        plain && code && !seeds.is_empty() && kinds
     }
 
     /// Whether the item's unit has a `#[cfg]`, and then what its change reaches.
@@ -2862,6 +2968,49 @@ impl Cone {
     }
 }
 
+impl Selection {
+    /// The targets and tests that the changes reach with the soft changes of `ruled_out` left
+    /// out, at any level: what per-test coverage cannot narrow.
+    pub fn hard(&mut self, ruled_out: &[bool]) -> Vec<(String, Bin, What)> {
+        let scoped = &mut self.cone.scoped;
+        let (mut found, mut widened) = (Vec::new(), Vec::new());
+        let sides = [
+            (
+                &mut scoped.sides.old,
+                &scoped.old_seeds,
+                &scoped.old_soft,
+                false,
+            ),
+            (
+                &mut scoped.sides.new,
+                &scoped.new_seeds,
+                &scoped.new_soft,
+                true,
+            ),
+        ];
+        for (side, seeds, soft, new_side) in sides {
+            let soft_only = |unit: u32| {
+                let from = soft.partition_point(|x| x.0 < unit);
+                let mut of = soft[from..].iter().take_while(|x| x.0 == unit).peekable();
+                of.peek().is_some() && of.all(|x| ruled_out[x.1 as usize])
+            };
+            let hard: Vec<Seed> = seeds
+                .iter()
+                .filter(|s| !soft_only(s.unit))
+                .copied()
+                .collect();
+            let tables = take(&mut side.tables);
+            let (reached, tables) = Walk::new(side, tables).run(&hard);
+            side.tables = tables;
+            side.pick(&reached, new_side, &mut found, &mut widened);
+        }
+        found
+            .into_iter()
+            .map(|f| (f.package, f.bin, f.what))
+            .collect()
+    }
+}
+
 impl Pick {
     /// Whether this pick runs every test that `what` selects in `package` and `bin`.
     pub fn covers(&self, package: &str, bin: &Bin, what: &What) -> bool {
@@ -2871,7 +3020,7 @@ impl Pick {
 
 /// Whether a pick of `what` in `package` and `bin` runs every test that `of` selects in
 /// `of_package` and `of_bin`.
-fn covers(
+pub fn covers(
     package: &str,
     bin: &Bin,
     what: &What,
@@ -2992,6 +3141,11 @@ impl Selection {
     /// A nextest filter expression for the selection: `cargo nextest run -E '<this>'`.
     /// Nextest runs no documentation tests and no benches; [`Selection::cargo`] has those.
     pub fn nextest(&self) -> String {
+        self.nextest_without(&[])
+    }
+
+    /// [`Selection::nextest`] without the tests named in `dropped[i]` for pick `i`.
+    pub fn nextest_without(&self, dropped: &[Vec<String>]) -> String {
         if self.all.is_some() {
             return "all()".to_string();
         }
@@ -3000,7 +3154,7 @@ impl Selection {
             .iter()
             .map(|w| format!("package(={})", w.package))
             .collect();
-        for p in &self.picks {
+        for (i, p) in self.picks.iter().enumerate() {
             let Some(bin) = p.bin.nextest() else { continue };
             let test = match &p.what {
                 What::All => String::new(),
@@ -3008,7 +3162,14 @@ impl Selection {
                 What::Under(m) => format!(" & test(/^{m}::/)"),
                 What::Test(n) => format!(" & (test(={n}) | test(/^{n}::/))"),
             };
-            terms.push(format!("(package(={}) & {bin}{test})", p.package));
+            let skip = match dropped.get(i) {
+                Some(d) if !d.is_empty() => {
+                    let names: Vec<String> = d.iter().map(|n| format!("test(={n})")).collect();
+                    format!(" & !({})", names.join(" | "))
+                }
+                _ => String::new(),
+            };
+            terms.push(format!("(package(={}) & {bin}{test}{skip})", p.package));
         }
         match terms.is_empty() {
             true => "none()".to_string(),
@@ -3020,6 +3181,12 @@ impl Selection {
     /// run as a whole, one for the tests by name, one for the documentation tests, and one
     /// per bench. A name filter of `cargo test` matches any test that contains it.
     pub fn cargo(&self) -> Vec<String> {
+        self.cargo_without(&[])
+    }
+
+    /// [`Selection::cargo`] without the picks of a single test that `dropped` names: a name
+    /// filter of `cargo test` cannot leave out the tests of a module.
+    pub fn cargo_without(&self, dropped: &[Vec<String>]) -> Vec<String> {
         if self.all.is_some() {
             return vec!["cargo test --workspace".to_string()];
         }
@@ -3028,7 +3195,15 @@ impl Selection {
             .iter()
             .map(|w| format!("cargo test -p {}", w.package))
             .collect();
-        for group in self.picks.chunk_by(|a, b| a.package == b.package) {
+        let gone = |i: usize, p: &Pick| match &p.what {
+            What::Test(n) => dropped.get(i).is_some_and(|d| d.contains(n)),
+            _ => false,
+        };
+        let picks: Vec<&Pick> = (self.picks.iter().enumerate())
+            .filter(|(i, p)| !gone(*i, p))
+            .map(|(_, p)| p)
+            .collect();
+        for group in picks.chunk_by(|a, b| a.package == b.package) {
             let package = &group[0].package;
             // `(whole targets, targets with filters, filters)` for the tests, then the same
             // for the documentation tests.

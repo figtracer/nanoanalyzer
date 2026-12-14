@@ -612,6 +612,7 @@ pub fn request(tool: &str, args: &Value) -> Result<Request, String> {
         },
         "tests" => Command::Tests {
             range: vec![req("range")],
+            coverage: None,
         },
         "api" => Command::Api {
             range: vec![req("range")],
